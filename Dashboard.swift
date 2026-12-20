@@ -149,7 +149,7 @@ final class DashboardViewController: NSViewController {
         coreBars.setAccessibilityLabel("Per-core CPU utilization")
         coreBars.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            coreBars.widthAnchor.constraint(equalToConstant: 176),
+            coreBars.widthAnchor.constraint(equalToConstant: 196),
             coreBars.heightAnchor.constraint(equalToConstant: 26),
         ])
         cpuClusterLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
@@ -376,8 +376,8 @@ final class DashboardViewController: NSViewController {
         sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            sparkline.widthAnchor.constraint(equalToConstant: 112),
-            sparkline.heightAnchor.constraint(equalToConstant: 38),
+            sparkline.widthAnchor.constraint(equalToConstant: 136),
+            sparkline.heightAnchor.constraint(equalToConstant: 44),
         ])
 
         valueLabel = valueField
@@ -574,6 +574,8 @@ final class DashboardViewController: NSViewController {
         // Storage
         diskFreeLabel.setText(format("%.0f GB free", m.diskFreeGB))
         diskBar.progress = m.diskPercent / 100
+        diskBar.fillColor = m.diskPercent >= 90 ? Theme.hot
+            : m.diskPercent >= 75 ? Theme.warn : Theme.storage
         diskUsedLabel.setText(format("%.0f GB used", m.diskUsedGB))
         diskTotalLabel.setText(format("%.0f GB total", m.diskTotalGB))
 

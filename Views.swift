@@ -47,8 +47,8 @@ final class SparklineView: NSView {
             maxValue = max(autoScaleFloor, points.max() ?? 0) * 1.12
         }
 
-        let padTop: CGFloat = 2.5
-        let padBottom: CGFloat = 1.5
+        let padTop: CGFloat = 3.0
+        let padBottom: CGFloat = 3.0
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
         let step = width / CGFloat(Self.historyLength - 1)
@@ -66,6 +66,17 @@ final class SparklineView: NSView {
                                y: padBottom + CGFloat(norm) * usableHeight)
             }
         }
+
+        // Faint baseline and mid gridline so the chart area reads as a
+        // chart even with only a few history points.
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.10).cgColor)
+        context.setLineWidth(1)
+        for fraction in [0.0, 0.5] {
+            let y = padBottom + CGFloat(fraction) * usableHeight
+            context.move(to: CGPoint(x: 0, y: y))
+            context.addLine(to: CGPoint(x: width, y: y))
+        }
+        context.strokePath()
 
         // Area gradient under the curve.
         let areaPath = CGMutablePath()
@@ -99,6 +110,15 @@ final class SparklineView: NSView {
         context.setLineJoin(.round)
         context.addPath(linePath)
         context.strokePath()
+
+        // Latest-value dot anchors the eye at the live edge.
+        if let last = drawPoints.last {
+            let r: CGFloat = 2.6
+            let cx = min(max(last.x, r), width - r)
+            let cy = min(max(last.y, r), bounds.height - r)
+            context.setFillColor(lineColor.cgColor)
+            context.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+        }
     }
 
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -178,7 +198,9 @@ final class CoreBarsView: NSView {
 // MARK: - Pill progress bar (storage)
 
 final class PillBarView: NSView {
-    var fillColor: NSColor = Theme.storage
+    var fillColor: NSColor = Theme.storage {
+        didSet { if fillColor !== oldValue { needsDisplay = true } }
+    }
 
     var progress: Double = 0 {
         didSet {
