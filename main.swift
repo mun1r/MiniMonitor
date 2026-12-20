@@ -5,8 +5,18 @@ import Darwin
 // already holds the lock, activate it and exit cleanly.
 let lockPath = (NSTemporaryDirectory() as NSString)
     .appendingPathComponent("com.local.MiniMonitor.\(getuid()).lock")
-let instanceLockFD = open(lockPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-if instanceLockFD >= 0, flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0 {
+let instanceLockFD = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+let lockHeldByOther = instanceLockFD >= 0
+    && flock(instanceLockFD, LOCK_EX | LOCK_NB) != 0
+    && errno == EWOULDBLOCK
+// If the lock file cannot be opened at all, fall back to checking for a
+// running instance instead of running unguarded.
+let fallbackDuplicate = instanceLockFD < 0
+    && Bundle.main.bundleIdentifier.map { bundleID in
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    } == true
+if lockHeldByOther || fallbackDuplicate {
     close(instanceLockFD)
     if let bundleID = Bundle.main.bundleIdentifier {
         let myPID = ProcessInfo.processInfo.processIdentifier

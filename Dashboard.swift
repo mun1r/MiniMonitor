@@ -686,6 +686,9 @@ private final class ProcessRow {
 
     init() {
         view.translatesAutoresizingMaskIntoConstraints = false
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.button)
+        view.setAccessibilityLabel("Top process, opens Activity Monitor")
 
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.translatesAutoresizingMaskIntoConstraints = false

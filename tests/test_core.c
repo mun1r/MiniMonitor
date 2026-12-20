@@ -81,6 +81,29 @@ static void test_clamp(void) {
     assert_near(mm_clamp(-5.0, 0.0, 100.0), 0.0, 1e-9);
     assert_near(mm_clamp(42.5, 0.0, 100.0), 42.5, 1e-9);
     assert_near(mm_clamp(150.0, 0.0, 100.0), 100.0, 1e-9);
+    assert_near(mm_clamp(NAN, 0.0, 100.0), 0.0, 1e-9);
+    assert_near(mm_clamp(INFINITY, 0.0, 100.0), 100.0, 1e-9);
+    assert_near(mm_clamp(-INFINITY, 0.0, 100.0), 0.0, 1e-9);
+}
+
+static void test_edge_cases(void) {
+    char buf[64];
+    mm_format_rate(INFINITY, buf, sizeof(buf));
+    assert(strcmp(buf, "0 B/s") == 0);
+    mm_format_rate(NAN, buf, sizeof(buf));
+    assert(strcmp(buf, "0 B/s") == 0);
+    mm_format_proc_mem(INFINITY, buf, sizeof(buf));
+    assert(strcmp(buf, "0M") == 0);
+    // Unknown units must not guess a scale: mJ default, not microjoules.
+    assert_near(mm_energy_unit_scale("kJ"), 1e-3, 1e-12);
+    assert(mm_natural_cmp(NULL, NULL) == 0);
+    assert(mm_natural_cmp(NULL, "a") < 0);
+    assert(mm_natural_cmp("a", NULL) > 0);
+    // Wi-Fi label boundaries are inclusive.
+    assert(strcmp(mm_wifi_quality_label(true, true, -50), "Excellent") == 0);
+    assert(strcmp(mm_wifi_quality_label(true, true, -65), "Good") == 0);
+    assert(strcmp(mm_wifi_quality_label(true, true, -75), "Fair") == 0);
+    assert(strcmp(mm_wifi_quality_label(true, true, -76), "Weak") == 0);
 }
 
 int main(void) {
@@ -90,6 +113,7 @@ int main(void) {
     test_natural_cmp();
     test_formatters_and_labels();
     test_clamp();
+    test_edge_cases();
     printf("All MiniMonitor CoreHelpers unit tests passed.\n");
     return 0;
 }

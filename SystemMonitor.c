@@ -29,6 +29,22 @@
 #define MM_IO_MAIN_PORT MACH_PORT_NULL
 #endif
 
+// Subsystem logger so Console.app can filter without text search.
+static os_log_t mm_log(void) {
+    static os_log_t log = NULL;
+    if (!log) log = os_log_create("com.local.MiniMonitor", "sampler");
+    return log;
+}
+
+// Log availability transitions once per change, so a sensor that stops
+// answering mid-run leaves a trace instead of silently vanishing from UI.
+static void mm_log_availability(bool *prev, bool now, const char *what) {
+    if (*prev == now) return;
+    *prev = now;
+    os_log_info(mm_log(), "%{public}s %{public}s", what,
+                now ? "available" : "unavailable");
+}
+
 #define MM_MAX_NET_IFACES 64
 #define MM_MAX_TEMP_SVCS  4
 
@@ -99,6 +115,7 @@ typedef struct {
     uint64_t curr_in;
     uint64_t curr_out;
     uint64_t baudrate;
+    double   last_seen_uptime;
 } MMNetIfaceEntry;
 
 typedef struct {
@@ -158,6 +175,10 @@ struct MMSystemMonitor {
     io_service_t gpu_service;
     io_connect_t smc_conn;
     int          smc_fan_count;
+    bool         logged_temp_ok;
+    bool         logged_fan_ok;
+    bool         logged_gpu_ok;
+    bool         logged_power_ok;
     double       smc_fan_max_rpm[10];
 
     // Cached IOHID temperature client (maks 4 sensor tersebar merata -> hemat IPC hidd)
@@ -253,7 +274,8 @@ static void mm_setup_smc_fan(MMSystemMonitor *m);
 static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
     void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     if (!handle) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOKit dlopen failed for IOHID temperature");
+        os_log_info(mm_log(), "IOKit dlopen failed for IOHID temperature: %{public}s",
+                    dlerror() ? dlerror() : "unknown");
         return;
     }
 
@@ -282,10 +304,10 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
         kCFAllocatorDefault, keys, vals, 2,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 
-    set_matching_fn(client, matching);
-    CFRelease(matching);
-    CFRelease(page_num);
-    CFRelease(usage_num);
+    if (matching) set_matching_fn(client, matching);
+    if (matching) CFRelease(matching);
+    if (page_num) CFRelease(page_num);
+    if (usage_num) CFRelease(usage_num);
     m->hid_client = client;
 
     CFArrayRef services = copy_services_fn(client);
@@ -621,6 +643,7 @@ static void mm_update_temperature(MMSystemMonitor *m) {
     } else {
         m->snap.hasCpuTemp = false;
     }
+    mm_log_availability(&m->logged_temp_ok, m->snap.hasCpuTemp, "SoC temperature");
 }
 
 
@@ -742,6 +765,7 @@ static void mm_update_fan(MMSystemMonitor *m) {
         m->snap.hasFan = false;
         m->snap.fanRPM = 0.0;
     }
+    mm_log_availability(&m->logged_fan_ok, m->snap.hasFan, "Fan speed");
 }
 
 // MARK: - IOReport SoC power (desktop)
@@ -749,7 +773,8 @@ static void mm_update_fan(MMSystemMonitor *m) {
 static void mm_setup_ioreport(MMSystemMonitor *m) {
     void *lib = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: libIOReport.dylib unavailable; SoC power disabled");
+        os_log_info(mm_log(), "libIOReport.dylib unavailable; SoC power disabled: %{public}s",
+                    dlerror() ? dlerror() : "unknown");
         return;
     }
     MMIOReportCopyChannelsInGroupFunc copy_channels =
@@ -786,6 +811,7 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
     CFRelease(desired);
     if (!subscription || !subbed) {
         if (subbed) CFRelease(subbed);
+        if (subscription) CFRelease((CFTypeRef)subscription);
         os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReportCreateSubscription failed");
         return;
     }
@@ -896,6 +922,7 @@ static void mm_update_battery_and_power(MMSystemMonitor *m) {
         m->snap.batteryPluggedIn = false;
         m->snap.batteryCharging = false;
         mm_update_ioreport_power(m);
+        mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower, "System power");
         return;
     }
 
@@ -982,6 +1009,7 @@ static void mm_update_battery_and_power(MMSystemMonitor *m) {
         m->snap.hasSystemPower = false;
         m->snap.systemPowerW = 0.0;
     }
+    mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower, "System power");
 }
 
 static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
@@ -1001,6 +1029,7 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
         }
     }
     m->snap.gpuAvailable = found;
+    mm_log_availability(&m->logged_gpu_ok, found, "GPU utilization");
     if (!found) m->snap.gpuUsage = 0.0;
     // Always push when asked, even with no GPU service, so the GPU count
     // can never diverge from the other series.
@@ -1151,19 +1180,45 @@ static void mm_update_disk(MMSystemMonitor *m) {
     m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
 }
 
-static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index) {
-    for (int i = 0; i < m->net_iface_count; i++) {
-        if (m->net_ifaces[i].index == index) return &m->net_ifaces[i];
-    }
-    if (m->net_iface_count >= MM_MAX_NET_IFACES) return NULL;
+static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
+                                             double now_uptime) {
     char name_buf[IFNAMSIZ] = {0};
     if (!if_indextoname((unsigned int)index, name_buf)) return NULL;
-
+    for (int i = 0; i < m->net_iface_count; i++) {
+        MMNetIfaceEntry *e = &m->net_ifaces[i];
+        if (e->index != index) continue;
+        if (strcmp(e->name, name_buf) != 0) {
+            // Index reused by a different interface: drop the old identity
+            // and counter baseline instead of misclassifying forever.
+            memset(e, 0, sizeof(*e));
+            e->index = index;
+            strncpy(e->name, name_buf, sizeof(e->name) - 1);
+            e->is_physical = mm_is_physical_iface(e->name);
+        }
+        e->last_seen_uptime = now_uptime;
+        return e;
+    }
+    if (m->net_iface_count >= MM_MAX_NET_IFACES) {
+        // Evict the stalest entry not seen this tick so transient
+        // interfaces (VPN/bridge churn) cannot lock out physical ones.
+        int victim = -1;
+        double oldest = now_uptime;
+        for (int i = 0; i < m->net_iface_count; i++) {
+            MMNetIfaceEntry *e = &m->net_ifaces[i];
+            if (!e->seen_this_tick && e->last_seen_uptime < oldest) {
+                oldest = e->last_seen_uptime;
+                victim = i;
+            }
+        }
+        if (victim < 0) return NULL;
+        m->net_ifaces[victim] = m->net_ifaces[--m->net_iface_count];
+    }
     MMNetIfaceEntry *e = &m->net_ifaces[m->net_iface_count++];
     memset(e, 0, sizeof(*e));
     e->index = index;
     strncpy(e->name, name_buf, sizeof(e->name) - 1);
     e->is_physical = mm_is_physical_iface(e->name);
+    e->last_seen_uptime = now_uptime;
     return e;
 }
 
@@ -1365,7 +1420,8 @@ static void mm_update_network(MMSystemMonitor *m,
                               bool commit_baseline,
                               double now_uptime) {
     double elapsed = (m->last_net_uptime > 0.0) ? (now_uptime - m->last_net_uptime) : 0.0;
-    if (commit_baseline) m->last_net_uptime = now_uptime;
+    // Baseline timestamp advances only after a successful sysctl below;
+    // moving it first would inflate the next tick's rate after a failure.
 
     int mib[6] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
     size_t len = 0;
@@ -1392,6 +1448,7 @@ static void mm_update_network(MMSystemMonitor *m,
         rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
     }
     if (rc != 0 || len == 0) goto finish_history;
+    if (commit_baseline) m->last_net_uptime = now_uptime;
 
     for (int i = 0; i < m->net_iface_count; i++) m->net_ifaces[i].seen_this_tick = false;
 
@@ -1410,7 +1467,7 @@ static void mm_update_network(MMSystemMonitor *m,
             memcpy(&if2m, m->net_sysctl_buf + offset, sizeof(if2m));
             uint32_t flags = (uint32_t)if2m.ifm_flags;
             if ((flags & lo_flag) == 0 && (flags & req_flags) == req_flags) {
-                MMNetIfaceEntry *e = mm_find_or_add_iface(m, if2m.ifm_index);
+                MMNetIfaceEntry *e = mm_find_or_add_iface(m, if2m.ifm_index, now_uptime);
                 if (e) {
                     e->seen_this_tick = true;
                     e->curr_in  = if2m.ifm_data.ifi_ibytes;
@@ -1544,8 +1601,7 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     uint64_t now_mach = mach_absolute_time();
     uint64_t prev_mach = m->last_proc_mach_time;
     double elapsed_uptime = (m->last_proc_uptime > 0.0) ? (now_uptime - m->last_proc_uptime) : 0.0;
-    m->last_proc_mach_time = now_mach;
-    m->last_proc_uptime = now_uptime;
+    // Baselines advance only after proc_listpids succeeds below.
 
     bool valid_delta = (prev_mach > 0 && now_mach > prev_mach && elapsed_uptime >= 0.1 && elapsed_uptime <= 15.0);
     double dt_mach = valid_delta ? (double)(now_mach - prev_mach) : 0.0;
@@ -1567,6 +1623,8 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
 
     int ret_bytes = proc_listpids(list_type, list_arg, m->pids_buf, (int)(m->pids_buf_cap * sizeof(pid_t)));
     if (ret_bytes <= 0) return;
+    m->last_proc_mach_time = now_mach;
+    m->last_proc_uptime = now_uptime;
     size_t actual_count = (size_t)ret_bytes / sizeof(pid_t);
     if (actual_count > m->pids_buf_cap) actual_count = m->pids_buf_cap;
 

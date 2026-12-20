@@ -1,11 +1,13 @@
 #include "SystemMonitor.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 double mm_clamp(double v, double lo, double hi) {
+    if (isnan(v)) return lo;
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
@@ -14,6 +16,7 @@ double mm_clamp(double v, double lo, double hi) {
 void mm_history_push(double *arr, int *count, double value) {
     if (!arr || !count) return;
     if (*count < 0) *count = 0;
+    if (*count > MM_HISTORY_LEN) *count = MM_HISTORY_LEN;
     if (*count < MM_HISTORY_LEN) {
         arr[(*count)++] = value;
     } else {
@@ -23,6 +26,7 @@ void mm_history_push(double *arr, int *count, double value) {
 }
 
 int mm_natural_cmp(const char *a, const char *b) {
+    if (!a || !b) return (a == b) ? 0 : (a ? 1 : -1);
     while (*a && *b) {
         if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
             char *ea = NULL, *eb = NULL;
@@ -54,11 +58,12 @@ double mm_energy_unit_scale(const char *unit) {
     if (strcmp(unit, "J") == 0) return 1.0;
     if (strcmp(unit, "mJ") == 0) return 1e-3;
     if (strcmp(unit, "nJ") == 0) return 1e-9;
-    if (strcmp(unit, "uJ") == 0 || mm_has_suffix(unit, "J")) {
-        // µJ arrives as UTF-8 ("\xC2\xB5J" or "\xCE\xBCJ"); anything else
-        // ending in J that is not J/mJ/nJ is treated as microjoules.
+    if (strcmp(unit, "uJ") == 0 || strcmp(unit, "\xC2\xB5J") == 0 ||
+        strcmp(unit, "\xCE\xBCJ") == 0) {
         return 1e-6;
     }
+    // Unknown units (e.g. "kJ") fall through to the mJ default below rather
+    // than guessing a scale that could be off by orders of magnitude.
     return 1e-3;
 }
 
@@ -75,7 +80,7 @@ int mm_ioreport_channel_kind(const char *name) {
 
 void mm_format_rate(double bps, char *buf, size_t len) {
     if (!buf || len == 0) return;
-    if (bps < 0.0) bps = 0.0;
+    if (!isfinite(bps) || bps < 0.0) bps = 0.0;
     if (bps >= 1048576.0) {
         snprintf(buf, len, "%.1f MB/s", bps / 1048576.0);
     } else if (bps >= 1024.0) {
@@ -87,7 +92,7 @@ void mm_format_rate(double bps, char *buf, size_t len) {
 
 void mm_format_proc_mem(double mb, char *buf, size_t len) {
     if (!buf || len == 0) return;
-    if (mb < 0.0) mb = 0.0;
+    if (!isfinite(mb) || mb < 0.0) mb = 0.0;
     if (mb >= 1024.0) {
         snprintf(buf, len, "%.1fG", mb / 1024.0);
     } else {

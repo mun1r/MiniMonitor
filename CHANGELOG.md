@@ -1,0 +1,46 @@
+# Changelog
+
+## Unreleased
+
+- Interface table revalidates reused `ifm_index` entries and evicts stale
+  transient interfaces instead of locking out physical ones.
+- Network/process baselines advance only after a successful sample, so a
+  failed tick no longer inflates the next rate.
+- Threading contract documented in `SystemMonitor.h`.
+- Availability transitions (temperature, fan, GPU, power) logged once per
+  change under the `com.local.MiniMonitor` subsystem; dlopen failures now
+  include `dlerror()`.
+- `mm_clamp`/formatters are NaN/Inf-safe; unknown energy units no longer
+  guess a microjoule scale.
+- Unit tests cover edge cases and run with ASan/UBSan from `build.sh`;
+  Swift sources are globbed instead of listed by hand.
+- Process rows expose a button accessibility role; single-instance guard
+  falls back to a running-instance check when the lock file cannot open.
+- Added README and this changelog.
+
+## 0.2.2
+
+- Fix inconsistent vertical scroller (overlay style, ceil fittingSize,
+  toggle only on overflow).
+
+## 0.2.1
+
+- flock single-instance guard, multi-fan SMC, network delta ordering,
+  clickable process rows, documentation sync.
+
+## 0.2.0
+
+- UserDefaults, per-interface traffic, SMC fan RPM, 60-point history,
+  single-instance guard, accessibility, unit tests.
+
+## 0.1.6
+
+- macOS squircle AppIcon.
+
+## 0.1.5
+
+- Fix header clipping on process drawer; remove Wi-Fi graph.
+
+## 0.1.4
+
+- Initial release (Swift + AppKit UI, C sampler core).
