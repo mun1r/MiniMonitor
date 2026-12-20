@@ -476,19 +476,6 @@ MMSystemMonitor *mm_monitor_create(void) {
         if (ncpu < 1) ncpu = 1;
     }
     m->snap.coreCount = ncpu;
-    // Apple Silicon cluster sizes: perflevel0 = Performance,
-    // perflevel1 = Efficiency. Absent on Intel; only trusted when the
-    // two levels add up to the logical CPU count.
-    {
-        int perf = 0, eff = 0;
-        size_t perf_sz = sizeof(perf), eff_sz = sizeof(eff);
-        if (sysctlbyname("hw.perflevel0.logicalcpu", &perf, &perf_sz, NULL, 0) == 0 &&
-            sysctlbyname("hw.perflevel1.logicalcpu", &eff, &eff_sz, NULL, 0) == 0 &&
-            perf > 0 && eff > 0 && perf + eff == ncpu) {
-            m->snap.perfCoreCount = perf;
-            m->snap.effCoreCount = eff;
-        }
-    }
     m->snap.memoryPressure = MMMemoryPressureNormal;
     strncpy(m->snap.netInterface, "-", sizeof(m->snap.netInterface) - 1);
     strncpy(m->snap.netIPAddress, "-", sizeof(m->snap.netIPAddress) - 1);

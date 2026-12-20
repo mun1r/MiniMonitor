@@ -49,15 +49,9 @@ typedef struct {
     double cpuSysPercent;
     int    cpuHistoryCount;
     double cpuHistory[MM_HISTORY_LEN];
-    // Per-core usage in Mach processor order. On Apple Silicon the
-    // efficiency cores come first, then performance cores (the grouping
-    // Activity Monitor shows); perfCoreCount/effCoreCount come from
-    // hw.perflevel0/1.logicalcpu and are 0 when unavailable or when they
-    // do not add up to coreCount (e.g. Intel).
+    // Per-core usage in Mach processor order (Mac mini M4: 6 E + 4 P).
     int    cpuCoreCount;
     double cpuCorePercent[MM_MAX_CORES];
-    int    perfCoreCount;
-    int    effCoreCount;
 
     // GPU
     bool   gpuAvailable;

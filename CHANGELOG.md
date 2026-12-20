@@ -17,6 +17,17 @@
 - Process rows expose a button accessibility role; single-instance guard
   falls back to a running-instance check when the lock file cannot open.
 - Added README and this changelog.
+- Header/footer buttons (`Processes`, `Activity Monitor`, `Quit`) have resting
+  pill affordance, hover highlight, and pointing-hand cursor.
+- Tightened menu bar fixed width and centered status item alignment.
+- Optimized popover height for 1366×768 displays (690 pt cap), balanced
+  3-column Ethernet/Wi-Fi layout, equal-weight Network ↓/↑ rates, WCAG
+  secondary text contrast (`Theme.secondaryText`), and `2m` sparkline badge.
+- Tailored strictly for Mac mini M4: removed all battery code/fields,
+  hardcoded 6 E + 4 P core bars with cluster labels, added SoC power color
+  thresholds + left-side power tooltip, dropped legacy SF Symbol fallbacks.
+- Kept 2-minute sparkline histories continuously populated on a uniform 2s
+  background cadence (no reset on popover open).
 
 ## 0.2.2
 

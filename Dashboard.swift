@@ -664,8 +664,8 @@ final class DashboardViewController: NSViewController {
             powerValueLabel.setText(format("SoC %.0f°C", m.cpuTempC))
             powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Temp")
         } else {
-            powerValueLabel.setText("AC")
-            powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Power")
+            powerValueLabel.setText("SoC --")
+            powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Unavailable")
         }
 
         var powerTooltipParts: [String] = []
