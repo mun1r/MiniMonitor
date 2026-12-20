@@ -274,8 +274,9 @@ static void mm_setup_smc_fan(MMSystemMonitor *m);
 static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
     void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     if (!handle) {
+        const char *err = dlerror();
         os_log_info(mm_log(), "IOKit dlopen failed for IOHID temperature: %{public}s",
-                    dlerror() ? dlerror() : "unknown");
+                    err ? err : "unknown");
         return;
     }
 
@@ -288,7 +289,7 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
 
     if (!create_fn || !set_matching_fn || !copy_services_fn || !copy_prop_fn ||
         !m->hid_copy_event || !m->hid_get_float_value) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOHID private symbols unavailable; SoC temperature disabled");
+        os_log_info(mm_log(), "IOHID private symbols unavailable; SoC temperature disabled");
         return;
     }
 
@@ -709,14 +710,14 @@ static bool mm_smc_read_float(io_connect_t conn, const char key_str[4], double *
 static void mm_setup_smc_fan(MMSystemMonitor *m) {
     io_service_t svc = IOServiceGetMatchingService(MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
     if (svc == 0) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: AppleSMC service unavailable; fan speed disabled");
+        os_log_info(mm_log(), "AppleSMC service unavailable; fan speed disabled");
         return;
     }
     io_connect_t conn = 0;
     kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
     IOObjectRelease(svc);
     if (kr != KERN_SUCCESS || conn == 0) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: AppleSMC open failed (%d); fan speed disabled", kr);
+        os_log_info(mm_log(), "AppleSMC open failed (%d); fan speed disabled", kr);
         return;
     }
     double fnum = 0.0;
@@ -773,8 +774,9 @@ static void mm_update_fan(MMSystemMonitor *m) {
 static void mm_setup_ioreport(MMSystemMonitor *m) {
     void *lib = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) {
+        const char *err = dlerror();
         os_log_info(mm_log(), "libIOReport.dylib unavailable; SoC power disabled: %{public}s",
-                    dlerror() ? dlerror() : "unknown");
+                    err ? err : "unknown");
         return;
     }
     MMIOReportCopyChannelsInGroupFunc copy_channels =
@@ -794,12 +796,12 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
     if (!copy_channels || !create_subscription || !m->ioreport_create_samples ||
         !m->ioreport_create_samples_delta || !m->ioreport_channel_name ||
         !m->ioreport_simple_value) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReport symbols missing; SoC power disabled");
+        os_log_info(mm_log(), "IOReport symbols missing; SoC power disabled");
         return;
     }
     CFDictionaryRef channels = copy_channels(CFSTR("Energy Model"), NULL, 0, 0, 0);
     if (!channels) {
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReport Energy Model group unavailable");
+        os_log_info(mm_log(), "IOReport Energy Model group unavailable");
         return;
     }
     CFMutableDictionaryRef desired =
@@ -812,7 +814,7 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
     if (!subscription || !subbed) {
         if (subbed) CFRelease(subbed);
         if (subscription) CFRelease((CFTypeRef)subscription);
-        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReportCreateSubscription failed");
+        os_log_info(mm_log(), "IOReportCreateSubscription failed");
         return;
     }
     m->ioreport_subscription = subscription;

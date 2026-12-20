@@ -676,6 +676,7 @@ final class DashboardViewController: NSViewController {
             row.valueLabel.setText(text)
             row.valueLabel.setColor(color)
             row.view.setToolTipText("\(item.processName) (PID \(item.pid)) · Click for Activity Monitor")
+            row.view.setAccessibilityLabel("\(item.processName), \(text), opens Activity Monitor")
         }
     }
 }
@@ -685,54 +686,92 @@ final class DashboardViewController: NSViewController {
 /// Borderless button with hover highlight and pointing-hand cursor, so
 /// header/footer actions read as clickable without a bezel.
 private final class HoverButton: NSButton {
+    private var hoverArea: NSTrackingArea?
+    private var isHovering = false
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds,
-                                       options: [.mouseEnteredAndExited, .activeInActiveApp],
-                                       owner: self, userInfo: nil))
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
     }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
     }
 
-    override func mouseEntered(with event: NSEvent) { setHover(true) }
-    override func mouseExited(with event: NSEvent) { setHover(false) }
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        updateHoverBackground()
+    }
 
-    private func setHover(_ hovering: Bool) {
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        updateHoverBackground()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if isHovering { updateHoverBackground() }
+    }
+
+    private func updateHoverBackground() {
         wantsLayer = true
         layer?.cornerRadius = 5
-        layer?.backgroundColor = hovering
-            ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
-            : NSColor.clear.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovering
+                ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                : NSColor.clear.cgColor
+        }
     }
 }
 
 /// Row view with hover highlight and pointing-hand cursor so the click
 /// target is discoverable without relying on the tooltip alone.
 private final class ProcessRowView: NSView {
+    private var hoverArea: NSTrackingArea?
+    private var isHovering = false
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds,
-                                       options: [.mouseEnteredAndExited, .activeInActiveApp],
-                                       owner: self, userInfo: nil))
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
     }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .pointingHand)
     }
 
-    override func mouseEntered(with event: NSEvent) { setHover(true) }
-    override func mouseExited(with event: NSEvent) { setHover(false) }
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        updateHoverBackground()
+    }
 
-    private func setHover(_ hovering: Bool) {
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        updateHoverBackground()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if isHovering { updateHoverBackground() }
+    }
+
+    private func updateHoverBackground() {
         wantsLayer = true
         layer?.cornerRadius = 4
-        layer?.backgroundColor = hovering
-            ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
-            : NSColor.clear.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovering
+                ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                : NSColor.clear.cgColor
+        }
     }
 }
 
