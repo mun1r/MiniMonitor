@@ -10,8 +10,8 @@ final class DashboardViewController: NSViewController {
     private(set) var processesVisible = false
 
     private let innerWidth: CGFloat = 286
-    private var wifiExpanded = false
 
+    private var docView: FlippedView!
     private var listButton: NSButton!
 
     private var cpuValueLabel: NSTextField!
@@ -43,13 +43,12 @@ final class DashboardViewController: NSViewController {
     private var ethIfaceLabel: NSTextField!
     private var lastEthSymbol = "cable.connector"
 
-    private var wifiSection: NSStackView!
+    private var wifiRow: NSStackView!
     private var wifiIcon: NSImageView!
     private var wifiRssiLabel: NSTextField!
     private var wifiQualityLabel: NSTextField!
-    private var wifiChart: SparklineView!
-    private var wifiChevronButton: NSButton!
-    private var wifiDetailLabel: NSTextField!
+    private var wifiIPLabel: NSTextField!
+    private var wifiSubRightLabel: NSTextField!
 
     private var diskFreeLabel: NSTextField!
     private var diskBar: PillBarView!
@@ -78,6 +77,12 @@ final class DashboardViewController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    var preferredContentSizeForPopover: NSSize {
+        if !isViewLoaded { _ = view }
+        docView.layoutSubtreeIfNeeded()
+        return docView.fittingSize
+    }
+
     // MARK: Layout
 
     override func loadView() {
@@ -86,7 +91,7 @@ final class DashboardViewController: NSViewController {
         root.blendingMode = .behindWindow
         root.state = .followsWindowActiveState
 
-        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 10)
+        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 8)
         outer.translatesAutoresizingMaskIntoConstraints = false
 
         // Header
@@ -170,7 +175,7 @@ final class DashboardViewController: NSViewController {
         ethRow = makeRow([ethLeft, NSView(), ethRight], width: innerWidth)
         ethRow.isHidden = true
 
-        // Wi-Fi
+        // Wi-Fi (same layout as Ethernet: no graph, inline IP + iface/rate on right)
         wifiIcon = Symbol.iconView(name: "wifi", color: Theme.wifi, size: 14)
         let wifiTitle = makeLabel("Wi-Fi", font: .systemFont(ofSize: 13, weight: .medium))
         wifiTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -183,36 +188,18 @@ final class DashboardViewController: NSViewController {
         let wifiLeft = makeStack([wifiIcon, wifiTitle, wifiStats],
                                  orientation: .horizontal, alignment: .centerY, spacing: 7)
 
-        wifiChart = SparklineView()
-        wifiChart.lineColor = Theme.wifi
-        wifiChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            wifiChart.widthAnchor.constraint(equalToConstant: 92),
-            wifiChart.heightAnchor.constraint(equalToConstant: 24),
-        ])
+        wifiIPLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+        wifiIPLabel.alignment = .right
+        wifiIPLabel.lineBreakMode = .byTruncatingMiddle
+        wifiSubRightLabel = makeLabel("en1", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+                                      color: .secondaryLabelColor)
+        wifiSubRightLabel.alignment = .right
+        let wifiRight = makeStack([wifiIPLabel, wifiSubRightLabel],
+                                  orientation: .vertical, alignment: .trailing, spacing: 1)
+        wifiRow = makeRow([wifiLeft, NSView(), wifiRight], width: innerWidth)
 
-        wifiChevronButton = NSButton(image: Symbol.image(name: "chevron.down", size: 10.5, weight: .semibold) ?? NSImage(),
-                                     target: self,
-                                     action: #selector(toggleWifiClicked))
-        wifiChevronButton.isBordered = false
-        wifiChevronButton.imagePosition = .imageOnly
-        wifiChevronButton.contentTintColor = .secondaryLabelColor
-        wifiChevronButton.toolTip = "Toggle Wi-Fi details"
-
-        let wifiRight = makeStack([wifiChart, wifiChevronButton],
-                                  orientation: .horizontal, alignment: .centerY, spacing: 6)
-        let wifiTopRow = makeRow([wifiLeft, NSView(), wifiRight], width: innerWidth)
-
-        wifiDetailLabel = makeLabel("en0 · -", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                    color: .secondaryLabelColor)
-        wifiDetailLabel.isHidden = true
-
-        wifiSection = makeStack([wifiTopRow, wifiDetailLabel],
-                                orientation: .vertical, alignment: .leading, spacing: 4)
-        wifiSection.translatesAutoresizingMaskIntoConstraints = false
-
-        let connectionSection = makeStack([ethRow, wifiSection],
-                                          orientation: .vertical, alignment: .leading, spacing: 8)
+        let connectionSection = makeStack([ethRow, wifiRow],
+                                          orientation: .vertical, alignment: .leading, spacing: 6)
         connectionSection.translatesAutoresizingMaskIntoConstraints = false
 
         // Storage
@@ -298,12 +285,33 @@ final class DashboardViewController: NSViewController {
             outer.addArrangedSubview(section)
         }
 
-        root.addSubview(outer)
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(outer)
         NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            outer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            outer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            outer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            outer.topAnchor.constraint(equalTo: doc.topAnchor, constant: 12),
+            outer.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
+            outer.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -16),
+            outer.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -10),
+        ])
+        docView = doc
+
+        let scrollView = NSScrollView()
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = doc
+
+        root.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            doc.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
         ])
 
         view = root
@@ -370,14 +378,6 @@ final class DashboardViewController: NSViewController {
         processDrawer.isHidden = !processesVisible
         listButton.contentTintColor = processesVisible ? Theme.cpu : .secondaryLabelColor
         onProcessesToggled?(processesVisible)
-        onLayoutChanged?()
-    }
-
-    @objc private func toggleWifiClicked() {
-        wifiExpanded.toggle()
-        wifiDetailLabel.isHidden = !wifiExpanded
-        wifiChevronButton.image = Symbol.image(name: wifiExpanded ? "chevron.up" : "chevron.down",
-                                               size: 10.5, weight: .semibold)
         onLayoutChanged?()
     }
 
@@ -480,7 +480,7 @@ final class DashboardViewController: NSViewController {
 
         // Wi-Fi row (shown whenever Wi-Fi is on/connected, or as fallback when wired is absent).
         let showWifi = !showEth || m.wifiPowerOn || m.wifiConnected
-        let prevWifiHidden = wifiSection.isHidden
+        let prevWifiHidden = wifiRow.isHidden
         if showWifi {
             let wifiColor: NSColor = (!m.wifiPowerOn || !m.wifiConnected)
                 ? .secondaryLabelColor
@@ -496,23 +496,24 @@ final class DashboardViewController: NSViewController {
                 ? "\(m.wifiQualityText) · Primary"
                 : m.wifiQualityText
             wifiQualityLabel.setText(qual)
-            wifiChart.lineColor = wifiColor
-            wifiChart.autoScale = false
-            wifiChart.update(values: m.wifiPoints)
 
             if m.wifiConnected {
-                let detail = m.wifiIPAddressText != "-"
-                    ? "\(m.wifiInterfaceName) · \(m.wifiIPAddressText) · Noise \(m.wifiNoise) dBm · \(format("%.0f", m.wifiTxRateMbps)) Mbps"
-                    : "\(m.wifiInterfaceName) · Noise \(m.wifiNoise) dBm · \(format("%.0f", m.wifiTxRateMbps)) Mbps"
-                wifiDetailLabel.setText(detail)
+                wifiIPLabel.setText(m.wifiIPAddressText)
+                let rightSub = m.wifiTxRateMbps > 0
+                    ? "\(m.wifiInterfaceName) · \(format("%.0f", m.wifiTxRateMbps)) Mbps"
+                    : m.wifiInterfaceName
+                wifiSubRightLabel.setText(rightSub)
+                wifiRow.setToolTipText("Noise \(m.wifiNoise) dBm")
             } else {
-                wifiDetailLabel.setText(m.wifiPowerOn ? "Not connected" : "Wi-Fi off")
+                wifiIPLabel.setText("-")
+                wifiSubRightLabel.setText(m.wifiPowerOn ? "Not connected" : "Off")
+                wifiRow.setToolTipText(nil)
             }
         }
         if prevWifiHidden != !showWifi {
-            wifiSection.isHidden = !showWifi
+            wifiRow.isHidden = !showWifi
         }
-        if prevEthHidden != ethRow.isHidden || prevWifiHidden != wifiSection.isHidden {
+        if prevEthHidden != ethRow.isHidden || prevWifiHidden != wifiRow.isHidden {
             onLayoutChanged?()
         }
 
@@ -650,4 +651,8 @@ private final class ProcessRow {
             valueLabel.widthAnchor.constraint(equalToConstant: 44),
         ])
     }
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
 }

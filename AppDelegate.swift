@@ -415,10 +415,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.terminate(nil)
     }
 
+    private func fittedPopoverSize(for dashboard: DashboardViewController) -> NSSize {
+        let fitting = dashboard.preferredContentSizeForPopover
+        let screenHeight = (statusItem.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+        let maxHeight = max(360, screenHeight - 36)
+        return NSSize(width: fitting.width, height: min(fitting.height, maxHeight))
+    }
+
     private func resizePopoverToFit() {
         guard let dashboard = dashboard, popover.isShown else { return }
-        dashboard.view.layoutSubtreeIfNeeded()
-        popover.contentSize = dashboard.view.fittingSize
+        popover.contentSize = fittedPopoverSize(for: dashboard)
     }
 
     // MARK: Popover
@@ -481,8 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             initial.wifiHistoryCount = 0
             viewController.update(with: initial)
         }
-        viewController.view.layoutSubtreeIfNeeded()
-        popover.contentSize = viewController.view.fittingSize
+        popover.contentSize = fittedPopoverSize(for: viewController)
 
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
