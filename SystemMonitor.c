@@ -14,6 +14,7 @@
 #include <net/if.h>
 #include <net/route.h>
 #include <netdb.h>
+#include <os/log.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,43 @@
 
 #define MM_MAX_NET_IFACES 64
 #define MM_MAX_TEMP_SVCS  4
+
+// AppleSMC user-client ABI (80 bytes, selector kSMCHandleYPCEvent = 2)
+typedef struct {
+    char     major;
+    char     minor;
+    char     build;
+    char     reserved[1];
+    uint16_t release;
+} MMSMCVers;
+
+typedef struct {
+    uint16_t version;
+    uint16_t length;
+    uint32_t cpuPLimit;
+    uint32_t gpuPLimit;
+    uint32_t memPLimit;
+} MMSMCPLimitData;
+
+typedef struct {
+    uint32_t dataSize;
+    uint32_t dataType;
+    uint8_t  dataAttributes;
+} MMSMCKeyInfo;
+
+typedef struct {
+    uint32_t        key;
+    MMSMCVers       vers;
+    MMSMCPLimitData pLimitData;
+    MMSMCKeyInfo    keyInfo;
+    uint8_t         result;
+    uint8_t         status;
+    uint8_t         data8;
+    uint32_t        data32;
+    uint8_t         bytes[32];
+} MMSMCKeyData;
+
+_Static_assert(sizeof(MMSMCKeyData) == 80, "AppleSMC key data struct must be 80 bytes");
 
 typedef CFTypeRef (*MMIOHIDCreateFunc)(CFAllocatorRef);
 typedef void (*MMIOHIDSetMatchingFunc)(CFTypeRef, CFDictionaryRef);
@@ -118,6 +156,8 @@ struct MMSystemMonitor {
     // Cached IOKit services
     io_service_t battery_service;
     io_service_t gpu_service;
+    io_connect_t smc_conn;
+    int          smc_fan_count;
 
     // Cached IOHID temperature client (maks 4 sensor tersebar merata -> hemat IPC hidd)
     CFTypeRef                hid_client;
@@ -138,23 +178,8 @@ struct MMSystemMonitor {
     MMIOReportSimpleGetIntegerValueFunc    ioreport_simple_value;
 };
 
-static inline double mm_clamp(double v, double lo, double hi) {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
-
 static inline double mm_uptime_seconds(void) {
     return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
-}
-
-static void mm_history_push(double *arr, int *count, double value) {
-    if (*count < MM_HISTORY_LEN) {
-        arr[(*count)++] = value;
-    } else {
-        memmove(arr, arr + 1, (MM_HISTORY_LEN - 1) * sizeof(double));
-        arr[MM_HISTORY_LEN - 1] = value;
-    }
 }
 
 static bool mm_is_physical_iface(const char *name) {
@@ -175,25 +200,6 @@ static bool mm_read_sysctl_string(const char *key, char *out, size_t out_len) {
     while (out[start] && isspace((unsigned char)out[start])) start++;
     if (start > 0) memmove(out, out + start, strlen(out + start) + 1);
     return out[0] != '\0';
-}
-
-static int mm_natural_cmp(const char *a, const char *b) {
-    while (*a && *b) {
-        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
-            char *ea = NULL, *eb = NULL;
-            unsigned long long na = strtoull(a, &ea, 10);
-            unsigned long long nb = strtoull(b, &eb, 10);
-            if (na != nb) return (na < nb) ? -1 : 1;
-            a = ea; b = eb;
-        } else {
-            int ca = tolower((unsigned char)*a);
-            int cb = tolower((unsigned char)*b);
-            if (ca != cb) return (ca < cb) ? -1 : 1;
-            a++; b++;
-        }
-    }
-    if (*a == *b) return 0;
-    return *a ? 1 : -1;
 }
 
 static int mm_sensor_cmp(const void *pa, const void *pb) {
@@ -241,10 +247,14 @@ static io_service_t mm_find_best_gpu_service(void) {
 }
 
 static void mm_setup_ioreport(MMSystemMonitor *m);
+static void mm_setup_smc_fan(MMSystemMonitor *m);
 
 static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
     void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-    if (!handle) return;
+    if (!handle) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOKit dlopen failed for IOHID temperature");
+        return;
+    }
 
     MMIOHIDCreateFunc create_fn = (MMIOHIDCreateFunc)dlsym(handle, "IOHIDEventSystemClientCreate");
     MMIOHIDSetMatchingFunc set_matching_fn = (MMIOHIDSetMatchingFunc)dlsym(handle, "IOHIDEventSystemClientSetMatching");
@@ -255,6 +265,7 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
 
     if (!create_fn || !set_matching_fn || !copy_services_fn || !copy_prop_fn ||
         !m->hid_copy_event || !m->hid_get_float_value) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOHID private symbols unavailable; SoC temperature disabled");
         return;
     }
 
@@ -495,6 +506,7 @@ MMSystemMonitor *mm_monitor_create(void) {
     }
 
     mm_setup_hid_temp_client(m);
+    mm_setup_smc_fan(m);
     if (m->battery_service == 0) mm_setup_ioreport(m);
     return m;
 }
@@ -507,6 +519,7 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
     }
     if (m->battery_service != 0) IOObjectRelease(m->battery_service);
     if (m->gpu_service != 0) IOObjectRelease(m->gpu_service);
+    if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
     if (m->host_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self_, m->host_port);
     for (int i = 0; i < m->temp_service_count; i++) {
         if (m->temp_services[i]) CFRelease(m->temp_services[i]);
@@ -527,7 +540,6 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
     m->snap.gpuHistoryCount = 0;
     m->snap.memHistoryCount = 0;
     m->snap.netHistoryCount = 0;
-    m->snap.wifiHistoryCount = 0;
 }
 
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m) {
@@ -559,8 +571,7 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
                             int rssi,
                             int noise,
                             double tx_rate_mbps,
-                            const char *iface_name,
-                            bool push_history) {
+                            const char *iface_name) {
     if (!m) return;
     m->snap.wifiPowerOn = power_on;
     m->snap.wifiConnected = connected;
@@ -578,14 +589,6 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
     if (!power_on || !connected) {
         strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
         m->snap.wifiIPAddress[sizeof(m->snap.wifiIPAddress) - 1] = '\0';
-    }
-    if (push_history) {
-        double norm = 0.0;
-        if (power_on && connected && rssi < 0) {
-            // Map -100 dBm .. -30 dBm -> 0 .. 100
-            norm = mm_clamp(((double)(rssi + 100) / 70.0) * 100.0, 5.0, 100.0);
-        }
-        mm_history_push(m->snap.wifiHistory, &m->snap.wifiHistoryCount, norm);
     }
 }
 
@@ -620,11 +623,114 @@ static void mm_update_temperature(MMSystemMonitor *m) {
 }
 
 
+// MARK: - AppleSMC Fan Speed (Mac mini / Macs with fans)
+
+static uint32_t mm_smc_fourcc(const char s[4]) {
+    return ((uint32_t)(uint8_t)s[0] << 24) |
+           ((uint32_t)(uint8_t)s[1] << 16) |
+           ((uint32_t)(uint8_t)s[2] << 8)  |
+           ((uint32_t)(uint8_t)s[3]);
+}
+
+static bool mm_smc_read_key(io_connect_t conn, const char key_str[4], MMSMCKeyData *out_data) {
+    if (conn == 0 || !out_data) return false;
+    MMSMCKeyData in;
+    memset(&in, 0, sizeof(in));
+    in.key = mm_smc_fourcc(key_str);
+    in.data8 = 9; // kSMCGetKeyInfo
+    size_t out_sz = sizeof(*out_data);
+    memset(out_data, 0, sizeof(*out_data));
+    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), out_data, &out_sz) != KERN_SUCCESS ||
+        out_data->result != 0 || out_data->keyInfo.dataSize == 0 || out_data->keyInfo.dataSize > 32) {
+        return false;
+    }
+
+    in.keyInfo.dataSize = out_data->keyInfo.dataSize;
+    in.data8 = 5; // kSMCReadKey
+    out_sz = sizeof(*out_data);
+    uint32_t data_type = out_data->keyInfo.dataType;
+    uint32_t data_size = out_data->keyInfo.dataSize;
+    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), out_data, &out_sz) != KERN_SUCCESS ||
+        out_data->result != 0) {
+        return false;
+    }
+    out_data->keyInfo.dataType = data_type;
+    out_data->keyInfo.dataSize = data_size;
+    return true;
+}
+
+static bool mm_smc_read_float(io_connect_t conn, const char key_str[4], double *out_val) {
+    MMSMCKeyData data;
+    if (!mm_smc_read_key(conn, key_str, &data)) return false;
+    uint32_t dt = data.keyInfo.dataType;
+    if (dt == mm_smc_fourcc("flt ") && data.keyInfo.dataSize == 4) {
+        float f = 0.0f;
+        memcpy(&f, data.bytes, 4);
+        if (!isfinite(f)) return false;
+        *out_val = (double)f;
+        return true;
+    }
+    if (dt == mm_smc_fourcc("fpe2") && data.keyInfo.dataSize == 2) {
+        uint16_t raw = ((uint16_t)data.bytes[0] << 8) | (uint16_t)data.bytes[1];
+        *out_val = (double)raw / 4.0;
+        return true;
+    }
+    if (dt == mm_smc_fourcc("ui8 ") && data.keyInfo.dataSize >= 1) {
+        *out_val = (double)data.bytes[0];
+        return true;
+    }
+    return false;
+}
+
+static void mm_setup_smc_fan(MMSystemMonitor *m) {
+    io_service_t svc = IOServiceGetMatchingService(MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
+    if (svc == 0) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: AppleSMC service unavailable; fan speed disabled");
+        return;
+    }
+    io_connect_t conn = 0;
+    kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
+    IOObjectRelease(svc);
+    if (kr != KERN_SUCCESS || conn == 0) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: AppleSMC open failed (%d); fan speed disabled", kr);
+        return;
+    }
+    double fnum = 0.0;
+    if (!mm_smc_read_float(conn, "FNum", &fnum) || fnum < 1.0) {
+        IOServiceClose(conn);
+        return;
+    }
+    m->smc_conn = conn;
+    m->smc_fan_count = (int)fnum;
+    double max_rpm = 0.0;
+    if (mm_smc_read_float(conn, "F0Mx", &max_rpm) && max_rpm > 0.0 && max_rpm < 20000.0) {
+        m->snap.fanMaxRPM = max_rpm;
+    }
+}
+
+static void mm_update_fan(MMSystemMonitor *m) {
+    if (m->smc_conn == 0 || m->smc_fan_count <= 0) {
+        m->snap.hasFan = false;
+        return;
+    }
+    double rpm = 0.0;
+    if (mm_smc_read_float(m->smc_conn, "F0Ac", &rpm) && rpm >= 0.0 && rpm < 20000.0) {
+        m->snap.hasFan = true;
+        m->snap.fanRPM = rpm;
+    } else {
+        m->snap.hasFan = false;
+        m->snap.fanRPM = 0.0;
+    }
+}
+
 // MARK: - IOReport SoC power (desktop)
 
 static void mm_setup_ioreport(MMSystemMonitor *m) {
     void *lib = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
-    if (!lib) return;
+    if (!lib) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: libIOReport.dylib unavailable; SoC power disabled");
+        return;
+    }
     MMIOReportCopyChannelsInGroupFunc copy_channels =
         (MMIOReportCopyChannelsInGroupFunc)dlsym(lib, "IOReportCopyChannelsInGroup");
     MMIOReportCreateSubscriptionFunc create_subscription =
@@ -642,10 +748,14 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
     if (!copy_channels || !create_subscription || !m->ioreport_create_samples ||
         !m->ioreport_create_samples_delta || !m->ioreport_channel_name ||
         !m->ioreport_simple_value) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReport symbols missing; SoC power disabled");
         return;
     }
     CFDictionaryRef channels = copy_channels(CFSTR("Energy Model"), NULL, 0, 0, 0);
-    if (!channels) return;
+    if (!channels) {
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReport Energy Model group unavailable");
+        return;
+    }
     CFMutableDictionaryRef desired =
         CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
     CFRelease(channels);
@@ -655,6 +765,7 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
     CFRelease(desired);
     if (!subscription || !subbed) {
         if (subbed) CFRelease(subbed);
+        os_log_info(OS_LOG_DEFAULT, "MiniMonitor: IOReportCreateSubscription failed");
         return;
     }
     m->ioreport_subscription = subscription;
@@ -662,28 +773,6 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
     // Prime the baseline so the first power update has a delta.
     m->ioreport_prev_sample = m->ioreport_create_samples(subscription, subbed, NULL);
     m->ioreport_prev_uptime = mm_uptime_seconds();
-}
-
-static bool mm_has_suffix(const char *s, const char *suffix) {
-    size_t sl = strlen(s), xl = strlen(suffix);
-    return sl >= xl && strcmp(s + sl - xl, suffix) == 0;
-}
-
-// Joules per unit for an Energy Model channel. Units differ per channel
-// (GPU Energy reports nJ, CPU/ANE/DRAM report mJ), so the channel's own
-// unit label decides; mJ is the documented default on M1-M4 when absent.
-static double mm_energy_unit_scale(const char *unit) {
-    if (!unit || unit[0] == '\0') return 1e-3;
-    if (strcmp(unit, "J") == 0) return 1.0;
-    if (strcmp(unit, "mJ") == 0) return 1e-3;
-    if (strcmp(unit, "uJ") == 0 || strstr(unit, "J") == unit + strlen(unit) - 1) {
-        // µJ arrives as UTF-8; anything else ending in J that is not
-        // J/mJ/nJ is treated as microjoules.
-        if (strcmp(unit, "nJ") == 0) return 1e-9;
-        return 1e-6;
-    }
-    if (strcmp(unit, "nJ") == 0) return 1e-9;
-    return 1e-3;
 }
 
 static void mm_update_ioreport_power(MMSystemMonitor *m) {
@@ -733,13 +822,8 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
             char name[128];
             if (!CFStringGetCString(name_ref, name, sizeof(name), kCFStringEncodingUTF8)) continue;
 
-            int kind = 0; // 1 CPU, 2 GPU, 3 ANE, 4 DRAM, 5 GPU fallback
-            if (mm_has_suffix(name, "CPU Energy")) kind = 1;
-            else if (strcmp(name, "GPU Energy") == 0) kind = 2;
-            else if (strncmp(name, "ANE", 3) == 0) kind = 3;
-            else if (strncmp(name, "DRAM", 4) == 0) kind = 4;
-            else if (strcmp(name, "GPU") == 0) kind = 5;
-            else continue;
+            int kind = mm_ioreport_channel_kind(name);
+            if (kind == 0) continue;
 
             double scale = 1e-3;
             if (m->ioreport_channel_unit) {
@@ -1319,6 +1403,8 @@ static void mm_update_network(MMSystemMonitor *m,
     }
 
     uint64_t delta_in = 0, delta_out = 0;
+    uint64_t eth_delta_in = 0, eth_delta_out = 0;
+    uint64_t wifi_delta_in = 0, wifi_delta_out = 0;
     for (int i = 0; i < m->net_iface_count; i++) {
         MMNetIfaceEntry *e = &m->net_ifaces[i];
         if (!e->seen_this_tick) {
@@ -1327,9 +1413,20 @@ static void mm_update_network(MMSystemMonitor *m,
         }
         if (has_physical && !e->is_physical) continue;
 
+        uint64_t di = 0, do_ = 0;
         if (m->has_prev_net && e->has_prev) {
-            if (e->curr_in >= e->prev_in)   delta_in  += (e->curr_in  - e->prev_in);
-            if (e->curr_out >= e->prev_out) delta_out += (e->curr_out - e->prev_out);
+            if (e->curr_in >= e->prev_in)   di  = (e->curr_in  - e->prev_in);
+            if (e->curr_out >= e->prev_out) do_ = (e->curr_out - e->prev_out);
+            delta_in  += di;
+            delta_out += do_;
+            if (m->snap.ethConnected && strcmp(e->name, m->snap.ethInterface) == 0) {
+                eth_delta_in += di;
+                eth_delta_out += do_;
+            }
+            if (m->snap.wifiConnected && strcmp(e->name, m->snap.wifiInterface) == 0) {
+                wifi_delta_in += di;
+                wifi_delta_out += do_;
+            }
         }
         if (commit_baseline) {
             e->prev_in = e->curr_in;
@@ -1342,12 +1439,24 @@ static void mm_update_network(MMSystemMonitor *m,
         if (commit_baseline) m->has_prev_net = true;
         m->snap.netInBps = 0.0;
         m->snap.netOutBps = 0.0;
+        m->snap.ethInBps = 0.0;
+        m->snap.ethOutBps = 0.0;
+        m->snap.wifiInBps = 0.0;
+        m->snap.wifiOutBps = 0.0;
     } else if (elapsed >= 0.1 && elapsed <= 15.0) {
         m->snap.netInBps  = (double)delta_in / elapsed;
         m->snap.netOutBps = (double)delta_out / elapsed;
+        m->snap.ethInBps  = (double)eth_delta_in / elapsed;
+        m->snap.ethOutBps = (double)eth_delta_out / elapsed;
+        m->snap.wifiInBps  = (double)wifi_delta_in / elapsed;
+        m->snap.wifiOutBps = (double)wifi_delta_out / elapsed;
     } else {
         m->snap.netInBps = 0.0;
         m->snap.netOutBps = 0.0;
+        m->snap.ethInBps = 0.0;
+        m->snap.ethOutBps = 0.0;
+        m->snap.wifiInBps = 0.0;
+        m->snap.wifiOutBps = 0.0;
     }
 
     if (refresh_ip) {
@@ -1505,6 +1614,7 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSn
 
     if (force_sensors || m->light_tick_count == 0 || (now - m->last_temp_uptime) >= 6.0) {
         mm_update_temperature(m);
+        mm_update_fan(m);
         m->last_temp_uptime = now;
     }
     if (force_sensors || m->light_tick_count == 0 || (now - m->last_battery_uptime) >= 6.0) {
@@ -1538,6 +1648,7 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
 
     if (force_all || (now - m->last_temp_uptime) >= 4.0) {
         mm_update_temperature(m);
+        mm_update_fan(m);
         m->last_temp_uptime = now;
     }
     if (force_all || (now - m->last_battery_uptime) >= 5.0) {
@@ -1568,42 +1679,4 @@ void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap
     double now = mm_uptime_seconds();
     mm_update_processes(m, now, 0.1);
     if (out_snap) *out_snap = m->snap;
-}
-
-// MARK: - Zero-Allocation Formatters
-
-void mm_format_rate(double bps, char *buf, size_t len) {
-    if (bps >= 1048576.0) {
-        snprintf(buf, len, "%.1f MB/s", bps / 1048576.0);
-    } else if (bps >= 1024.0) {
-        snprintf(buf, len, "%.0f KB/s", bps / 1024.0);
-    } else {
-        snprintf(buf, len, "%.0f B/s", bps);
-    }
-}
-
-void mm_format_proc_mem(double mb, char *buf, size_t len) {
-    if (mb >= 1024.0) {
-        snprintf(buf, len, "%.1fG", mb / 1024.0);
-    } else {
-        snprintf(buf, len, "%.0fM", mb);
-    }
-}
-
-const char *mm_memory_pressure_label(MMMemoryPressure p) {
-    switch (p) {
-        case MMMemoryPressureWarning:  return "Warning";
-        case MMMemoryPressureCritical: return "Critical";
-        case MMMemoryPressureNormal:
-        default:                       return "Normal";
-    }
-}
-
-const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
-    if (!power_on)  return "Off";
-    if (!connected || rssi >= 0) return "Disconnected";
-    if (rssi >= -50) return "Excellent";
-    if (rssi >= -65) return "Good";
-    if (rssi >= -75) return "Fair";
-    return "Weak";
 }

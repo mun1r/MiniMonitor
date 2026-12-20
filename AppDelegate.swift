@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var isPopoverOpen = false
     private var isSleeping = false
     private let includeProcesses = AtomicFlag()
+    private static let detailedMenuBarKey = "detailedMenuBar"
+
     private var detailedMenuBar = false
     private var menuBarHasTemp = false
     private var menuBarHasPower = false
@@ -37,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     override init() {
         super.init()
+        detailedMenuBar = UserDefaults.standard.bool(forKey: Self.detailedMenuBarKey)
         monitor = mm_monitor_create()
     }
 
@@ -134,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             mm_monitor_handle_wake(monitor)
             var snap = MMMonitorSnapshot()
             if open {
-                self.sampleWiFi(pushHistory: true)
+                self.sampleWiFi()
                 mm_monitor_sample_full(monitor, true, self.includeProcesses.value, true, &snap)
             } else {
                 mm_monitor_sample_light(monitor, true, &snap)
@@ -176,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self, let monitor = self.monitor else { return }
             var snap = MMMonitorSnapshot()
             if fullMode {
-                self.sampleWiFi(pushHistory: true)
+                self.sampleWiFi()
                 mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, &snap)
             } else {
                 mm_monitor_sample_light(monitor, false, &snap)
@@ -217,9 +220,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         samplerQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    /// Same idea for the process drawer: a processes-only refresh 0.5s after
-    /// the baseline, so top-CPU percentages appear quickly without touching
-    /// chart history or the 2s timer phase.
+    /// Processes-only refresh 1.0s after baseline so initial top-CPU% is
+    /// steadier than a 0.5s window without touching chart history or timer phase.
     private func scheduleProcWarmup(session: Int) {
         procWarmup?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -236,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         procWarmup = work
-        samplerQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
+        samplerQueue.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
     private func cancelWarmups() {
@@ -249,17 +251,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// CoreWLAN read; must run on the sampler queue (cross-process IPC must
     /// never block the main thread). No location permission needed for
     /// RSSI/noise/tx-rate.
-    private func sampleWiFi(pushHistory: Bool) {
+    private func sampleWiFi() {
         autoreleasepool {
             guard let monitor = self.monitor else { return }
             guard let interface = CWWiFiClient.shared().interface() else {
-                mm_monitor_record_wifi(monitor, false, false, 0, 0, 0, "", pushHistory)
+                mm_monitor_record_wifi(monitor, false, false, 0, 0, 0, "")
                 return
             }
             let powerOn = interface.powerOn()
             guard powerOn else {
                 mm_monitor_record_wifi(monitor, false, false, 0, 0, 0,
-                                       interface.interfaceName ?? "en0", pushHistory)
+                                       interface.interfaceName ?? "en0")
                 return
             }
             let rssi = interface.rssiValue()
@@ -267,8 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             mm_monitor_record_wifi(monitor, true, connected,
                                    Int32(rssi), Int32(interface.noiseMeasurement()),
                                    interface.transmitRate(),
-                                   interface.interfaceName ?? "en0",
-                                   pushHistory)
+                                   interface.interfaceName ?? "en0")
         }
     }
 
@@ -369,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc private func toggleMenuBarStyle() {
         detailedMenuBar.toggle()
+        UserDefaults.standard.set(detailedMenuBar, forKey: Self.detailedMenuBarKey)
         lastMenuTitle = ""
         updateStatusItemLength()
         if let latestSnapshot = latestSnapshot {
@@ -484,7 +486,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             initial.gpuHistoryCount = 0
             initial.memHistoryCount = 0
             initial.netHistoryCount = 0
-            initial.wifiHistoryCount = 0
             viewController.update(with: initial)
         }
         popover.contentSize = fittedPopoverSize(for: viewController)
@@ -497,7 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self, let monitor = self.monitor else { return }
             mm_monitor_reset_histories(monitor)
             let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
-            self.sampleWiFi(pushHistory: true)
+            self.sampleWiFi()
             var snap = MMMonitorSnapshot()
             mm_monitor_sample_full(monitor, true, false, true, &snap)
             let snapshot = snap

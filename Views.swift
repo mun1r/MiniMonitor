@@ -3,8 +3,8 @@ import AppKit
 // MARK: - Sparkline (area gradient + crisp line, right-aligned history)
 
 final class SparklineView: NSView {
-    /// Points in a full history; the C core records at most this many.
-    static let historyLength = 32
+    /// Points in a full history; matches MM_HISTORY_LEN (60 pts = 2 min at 2s).
+    static let historyLength = 60
 
     var lineColor: NSColor = Theme.cpu {
         didSet { if lineColor !== oldValue { needsDisplay = true } }
@@ -19,11 +19,16 @@ final class SparklineView: NSView {
     private var points: [Double] = []
 
     override var isOpaque: Bool { false }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
 
     func update(values: [Double]) {
         let clamped = Array(values.prefix(Self.historyLength))
         guard clamped != points else { return }
         points = clamped
+        if let latest = clamped.last {
+            setAccessibilityValue(autoScale ? formatRate(latest) : format("%.0f%%", latest))
+        }
         needsDisplay = true
     }
 
@@ -48,7 +53,7 @@ final class SparklineView: NSView {
         let width = bounds.width
         let step = width / CGFloat(Self.historyLength - 1)
 
-        // Right-aligned on a fixed 32-slot grid: partial history keeps its
+        // Right-aligned on a fixed 60-slot grid: partial history keeps its
         // final point spacing instead of stretching to fill the width.
         let drawPoints: [CGPoint]
         if points.count == 1 {
@@ -109,11 +114,17 @@ final class CoreBarsView: NSView {
     private var efficiencyCount = 0
 
     override var isOpaque: Bool { false }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
 
     func update(values: [Double], efficiencyCount: Int) {
         guard values != self.values || efficiencyCount != self.efficiencyCount else { return }
         self.values = values
         self.efficiencyCount = efficiencyCount
+        if !values.isEmpty {
+            let avg = values.reduce(0, +) / Double(values.count)
+            setAccessibilityValue(format("%.0f%% average across %d cores", avg, values.count))
+        }
         needsDisplay = true
     }
 
@@ -176,6 +187,7 @@ final class PillBarView: NSView {
             let quantized = Int((clamped * 1000).rounded())
             if quantized != lastQuantized {
                 lastQuantized = quantized
+                setAccessibilityValue(format("%.0f%% used", clamped * 100))
                 needsDisplay = true
             }
         }
@@ -184,6 +196,8 @@ final class PillBarView: NSView {
     private var lastQuantized = -1
 
     override var isOpaque: Bool { false }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .progressIndicator }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

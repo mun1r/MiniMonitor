@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define MM_HISTORY_LEN    32
+#define MM_HISTORY_LEN    60
 #define MM_MAX_TOP_PROCS  5
 #define MM_PROC_NAME_MAX  64
 #define MM_MAX_CORES      64
@@ -95,6 +95,8 @@ typedef struct {
     char   ethInterface[32];
     char   ethIPAddress[64];
     double ethLinkSpeedBps;
+    double ethInBps;
+    double ethOutBps;
     double netInBps;
     double netOutBps;
     int    netHistoryCount;
@@ -108,8 +110,8 @@ typedef struct {
     double wifiTxRateMbps;
     char   wifiInterface[32];
     char   wifiIPAddress[64];
-    int    wifiHistoryCount;
-    double wifiHistory[MM_HISTORY_LEN]; // normalized 0..100
+    double wifiInBps;
+    double wifiOutBps;
 
     // Storage
     double diskUsedGB;
@@ -131,9 +133,12 @@ typedef struct {
     double anePowerW;
     double dramPowerW;
 
-    // Thermal (SoC temperature from IOHID)
+    // Thermal (SoC temperature from IOHID + fan speed from AppleSMC)
     bool   hasCpuTemp;
     double cpuTempC;
+    bool   hasFan;
+    double fanRPM;
+    double fanMaxRPM;
 
     // Optional Top Processes (only sampled when user expands drawer)
     int           topCPUCount;
@@ -157,8 +162,7 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
                             int rssi,
                             int noise,
                             double tx_rate_mbps,
-                            const char *iface_name,
-                            bool push_history);
+                            const char *iface_name);
 
 void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_full(MMSystemMonitor *m,
@@ -169,6 +173,12 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 
+// Pure platform-independent helpers (shared with unit tests)
+double mm_clamp(double v, double lo, double hi);
+void mm_history_push(double *arr, int *count, double value);
+int mm_natural_cmp(const char *a, const char *b);
+double mm_energy_unit_scale(const char *unit);
+int mm_ioreport_channel_kind(const char *name);
 void mm_format_rate(double bps, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
 const char *mm_memory_pressure_label(MMMemoryPressure p);

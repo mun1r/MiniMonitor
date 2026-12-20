@@ -22,7 +22,6 @@ extension MMMonitorSnapshot {
     var gpuPoints: [Double] { doubles(gpuHistory, count: gpuHistoryCount) }
     var memPoints: [Double] { doubles(memHistory, count: memHistoryCount) }
     var netPoints: [Double] { doubles(netHistory, count: netHistoryCount) }
-    var wifiPoints: [Double] { doubles(wifiHistory, count: wifiHistoryCount) }
 
     var topCPUProcesses: [MMProcessItem] { processes(topCPU, count: topCPUCount) }
     var topRAMProcesses: [MMProcessItem] { processes(topRAM, count: topRAMCount) }

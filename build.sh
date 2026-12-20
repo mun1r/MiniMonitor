@@ -27,6 +27,8 @@ echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 15+, -mcpu=$MCPU)..."
 # Sampler core: plain C, the hot path.
 clang -O3 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
     -c SystemMonitor.c -o "$TMP_DIR/SystemMonitor.o"
+clang -O3 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
+    -c CoreHelpers.c -o "$TMP_DIR/CoreHelpers.o"
 
 # App layer: Swift. The Swift runtime ships with macOS, so there is nothing
 # extra to bundle. -import-objc-header exposes the C core.
@@ -34,7 +36,7 @@ swiftc -O -whole-module-optimization \
     -target arm64-apple-macosx15.0 \
     -import-objc-header SystemMonitor.h \
     main.swift AppDelegate.swift Dashboard.swift Views.swift Theme.swift CInterop.swift LoginItem.swift \
-    "$TMP_DIR/SystemMonitor.o" \
+    "$TMP_DIR/SystemMonitor.o" "$TMP_DIR/CoreHelpers.o" \
     -framework AppKit \
     -framework CoreWLAN \
     -framework IOKit \

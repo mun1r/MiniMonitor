@@ -126,6 +126,7 @@ final class DashboardViewController: NSViewController {
 
         // Per-core bars + cluster averages under the CPU row
         coreBars = CoreBarsView()
+        coreBars.setAccessibilityLabel("Per-core CPU utilization")
         coreBars.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             coreBars.widthAnchor.constraint(equalToConstant: 176),
@@ -213,6 +214,7 @@ final class DashboardViewController: NSViewController {
 
         diskBar = PillBarView()
         diskBar.fillColor = Theme.storage
+        diskBar.setAccessibilityLabel("Storage usage")
         diskBar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             diskBar.widthAnchor.constraint(equalToConstant: innerWidth),
@@ -299,7 +301,8 @@ final class DashboardViewController: NSViewController {
         let scrollView = NSScrollView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
-        scrollView.hasVerticalScroller = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
         scrollView.hasHorizontalScroller = false
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -345,6 +348,7 @@ final class DashboardViewController: NSViewController {
         let sparkline = SparklineView()
         sparkline.lineColor = color
         sparkline.autoScale = autoScale
+        sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             sparkline.widthAnchor.constraint(equalToConstant: 112),
@@ -443,20 +447,31 @@ final class DashboardViewController: NSViewController {
                                            m.memCachedGB, m.memFreeGB))
         }
 
-        // Network
+        // Network (tag active interface when Ethernet & Wi-Fi are both up)
         netDownLabel.setText("↓ \(formatRate(m.netInBps))")
-        netUpLabel.setText("↑ \(formatRate(m.netOutBps))")
+        var netUpText = "↑ \(formatRate(m.netOutBps))"
+        if m.ethConnected && m.wifiConnected {
+            let ethTotal = m.ethInBps + m.ethOutBps
+            let wifiTotal = m.wifiInBps + m.wifiOutBps
+            if ethTotal >= 1024 && ethTotal >= wifiTotal * 2 {
+                netUpText += " · Eth"
+            } else if wifiTotal >= 1024 && wifiTotal >= ethTotal * 2 {
+                netUpText += " · Wi-Fi"
+            }
+        }
+        netUpLabel.setText(netUpText)
         netChart.update(values: m.netPoints)
 
         // Ethernet / wired connection row (no graph; inline IP + interface on right).
         let primaryType = m.netInterfaceType
         let hasPrimaryIP = m.netIPAddressText != "-"
-        let showWiredPrimary = !m.ethConnected && hasPrimaryIP
+        let showWiredPrimary = hasPrimaryIP
             && (primaryType == MMNetInterfaceCellular || primaryType == MMNetInterfaceOther)
         let showEth = m.ethConnected || showWiredPrimary
         let prevEthHidden = ethRow.isHidden
         if showEth {
-            let isEthernet = m.ethConnected || primaryType == MMNetInterfaceEthernet
+            let useOtherPrimary = showWiredPrimary && !m.ethConnected
+            let isEthernet = !useOtherPrimary
             let symbol = isEthernet ? "cable.connector"
                 : primaryType == MMNetInterfaceCellular ? "antenna.radiowaves.left.and.right" : "network"
             if symbol != lastEthSymbol {
@@ -465,14 +480,22 @@ final class DashboardViewController: NSViewController {
             }
             ethTitleLabel.setText(isEthernet ? "Ethernet"
                                   : primaryType == MMNetInterfaceCellular ? "Cellular" : "Network")
-            let iface = m.ethConnected ? m.ethInterfaceName : m.netInterfaceName
-            let ip = m.ethConnected ? m.ethIPAddressText : m.netIPAddressText
-            let speed = m.ethConnected ? m.ethLinkSpeedBps : m.netLinkSpeedBps
+            let iface = isEthernet ? m.ethInterfaceName : m.netInterfaceName
+            let ip = isEthernet ? m.ethIPAddressText : m.netIPAddressText
+            let speed = isEthernet ? m.ethLinkSpeedBps : m.netLinkSpeedBps
             ethSpeedLabel.setText(speed > 0 ? formatLinkSpeed(speed) : "Connected")
-            let isPrimary = (isEthernet && primaryType == MMNetInterfaceEthernet) || showWiredPrimary
-            ethStatusLabel.setText(isPrimary && m.wifiConnected ? "Primary" : "Connected")
+            let isPrimary = (isEthernet && primaryType == MMNetInterfaceEthernet) || useOtherPrimary
+            let ethStatus = isPrimary && m.wifiConnected
+                ? "Primary"
+                : (showWiredPrimary && isEthernet ? "Secondary" : "Connected")
+            ethStatusLabel.setText(ethStatus)
             ethIPLabel.setText(ip)
             ethIfaceLabel.setText(iface)
+            if isEthernet {
+                ethRow.setToolTipText("↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))")
+            } else {
+                ethRow.setToolTipText(nil)
+            }
         }
         if prevEthHidden != !showEth {
             ethRow.isHidden = !showEth
@@ -503,7 +526,7 @@ final class DashboardViewController: NSViewController {
                     ? "\(m.wifiInterfaceName) · \(format("%.0f", m.wifiTxRateMbps)) Mbps"
                     : m.wifiInterfaceName
                 wifiSubRightLabel.setText(rightSub)
-                wifiRow.setToolTipText("Noise \(m.wifiNoise) dBm")
+                wifiRow.setToolTipText("Noise \(m.wifiNoise) dBm · ↓ \(formatRate(m.wifiInBps)) · ↑ \(formatRate(m.wifiOutBps))")
             } else {
                 wifiIPLabel.setText("-")
                 wifiSubRightLabel.setText(m.wifiPowerOn ? "Not connected" : "Off")
@@ -523,7 +546,7 @@ final class DashboardViewController: NSViewController {
         diskUsedLabel.setText(format("%.0f GB used", m.diskUsedGB))
         diskTotalLabel.setText(format("%.0f GB total", m.diskTotalGB))
 
-        // Battery
+        // Battery / Desktop SoC Power + Temp + Fan
         if m.hasBattery {
             let symbol: String
             switch (m.batteryCharging, m.batteryPercent) {
@@ -552,20 +575,23 @@ final class DashboardViewController: NSViewController {
                                                  size: 13, weight: .medium)
             }
             batteryIcon.setTint(Theme.good)
+            let fanSuffix = m.hasFan ? format(" · %.0f RPM", m.fanRPM) : ""
             if m.hasSystemPower {
                 batteryPercentLabel.setText(format("%.1fW", m.systemPowerW))
-                batteryStatusLabel.setText(m.hasCpuTemp
-                                           ? format("SoC %.0f°C", m.cpuTempC) : "SoC")
+                let sub = m.hasCpuTemp
+                    ? format("SoC %.0f°C", m.cpuTempC) + fanSuffix
+                    : (m.hasFan ? format("%.0f RPM", m.fanRPM) : "SoC")
+                batteryStatusLabel.setText(sub)
             } else if m.hasCpuTemp {
                 batteryPercentLabel.setText(format("%.0f°C", m.cpuTempC))
-                batteryStatusLabel.setText("SoC")
+                batteryStatusLabel.setText("SoC" + fanSuffix)
             } else {
                 batteryPercentLabel.setText("AC")
                 batteryStatusLabel.setText("Power")
             }
         }
 
-        // Thermal state + SoC temperature/power tooltip
+        // Thermal state + SoC power / fan tooltip
         let (thermalText, thermalColor): (String, NSColor)
         switch ProcessInfo.processInfo.thermalState {
         case .fair: (thermalText, thermalColor) = ("Fair", Theme.warn)
@@ -576,17 +602,23 @@ final class DashboardViewController: NSViewController {
         thermalIcon.setTint(thermalColor)
         thermalLabel.setText(thermalText)
 
+        var tooltipParts: [String] = []
         if m.hasSystemPower, m.cpuPowerW + m.gpuPowerW + m.anePowerW + m.dramPowerW > 0 {
-            thermalBox.setToolTipText(format(
-                "CPU %.1fW · GPU %.1fW · ANE %.1fW · DRAM %.1fW",
-                m.cpuPowerW, m.gpuPowerW, m.anePowerW, m.dramPowerW))
+            tooltipParts.append(format("CPU %.1fW · GPU %.1fW · ANE %.1fW · DRAM %.1fW",
+                                       m.cpuPowerW, m.gpuPowerW, m.anePowerW, m.dramPowerW))
         } else if m.hasCpuTemp, m.hasSystemPower {
-            thermalBox.setToolTipText(format("SoC %.0f°C · %.1fW", m.cpuTempC, m.systemPowerW))
+            tooltipParts.append(format("SoC %.0f°C · %.1fW", m.cpuTempC, m.systemPowerW))
         } else if m.hasCpuTemp {
-            thermalBox.setToolTipText(format("SoC %.0f°C", m.cpuTempC))
-        } else {
-            thermalBox.setToolTipText(nil)
+            tooltipParts.append(format("SoC %.0f°C", m.cpuTempC))
         }
+        if m.hasFan {
+            if m.fanMaxRPM > 0 {
+                tooltipParts.append(format("Fan %.0f / %.0f RPM", m.fanRPM, m.fanMaxRPM))
+            } else {
+                tooltipParts.append(format("Fan %.0f RPM", m.fanRPM))
+            }
+        }
+        thermalBox.setToolTipText(tooltipParts.isEmpty ? nil : tooltipParts.joined(separator: "\n"))
 
         // Top processes drawer
         if processesVisible {
@@ -615,6 +647,7 @@ final class DashboardViewController: NSViewController {
             let (text, color) = value(item)
             row.valueLabel.setText(text)
             row.valueLabel.setColor(color)
+            row.view.setToolTipText("\(item.processName) (PID \(item.pid))")
         }
     }
 }
