@@ -13,7 +13,7 @@ final class DashboardViewController: NSViewController {
 
     private var scrollView: NSScrollView!
     private var docView: FlippedView!
-    private var listButton: NSButton!
+    private var listButton: HoverButton!
 
     private var cpuValueLabel: NSTextField!
     private var cpuSubLabel: NSTextField!
@@ -118,10 +118,12 @@ final class DashboardViewController: NSViewController {
             orientation: .horizontal, alignment: .centerY, spacing: 7)
 
         listButton = HoverButton(image: Symbol.image(name: "list.bullet", size: 13.5, weight: .medium) ?? NSImage(),
-                              target: self,
-                              action: #selector(toggleProcessesClicked))
+                                 target: self,
+                                 action: #selector(toggleProcessesClicked))
         listButton.isBordered = false
         listButton.imagePosition = .imageOnly
+        listButton.horizontalPadding = 6
+        listButton.verticalPadding = 4
         listButton.contentTintColor = .secondaryLabelColor
         listButton.toolTip = "Toggle top processes"
         listButton.setAccessibilityLabel("Toggle top processes")
@@ -408,6 +410,7 @@ final class DashboardViewController: NSViewController {
     @objc private func toggleProcessesClicked() {
         processesVisible.toggle()
         processDrawer.isHidden = !processesVisible
+        listButton.isActive = processesVisible
         listButton.contentTintColor = processesVisible ? Theme.cpu : .secondaryLabelColor
         onProcessesToggled?(processesVisible)
         onLayoutChanged?()
@@ -683,11 +686,23 @@ final class DashboardViewController: NSViewController {
 
 // MARK: - One top-process row
 
-/// Borderless button with hover highlight and pointing-hand cursor, so
-/// header/footer actions read as clickable without a bezel.
+/// Borderless button with a subtle resting pill, hover highlight, and
+/// pointing-hand cursor so header/footer actions read as clickable on first open.
 private final class HoverButton: NSButton {
+    var horizontalPadding: CGFloat = 8
+    var verticalPadding: CGFloat = 3
+    var isActive = false {
+        didSet { if isActive != oldValue { updateHoverBackground() } }
+    }
+
     private var hoverArea: NSTrackingArea?
     private var isHovering = false
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: base.width + horizontalPadding * 2,
+                      height: base.height + verticalPadding * 2)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -713,13 +728,11 @@ private final class HoverButton: NSButton {
         updateHoverBackground()
     }
 
-    // If the popover opens with the cursor already over this view, no
-    // mouseEntered fires until the cursor leaves and re-enters. Reconcile
-    // once after the window is onscreen and arm .assumeInside so mouseExited
-    // fires cleanly when the cursor leaves.
+    // Reconcile hover state once onscreen and paint the resting pill immediately.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            updateHoverBackground()
             DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
         } else if isHovering {
             isHovering = false
@@ -747,16 +760,20 @@ private final class HoverButton: NSButton {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if isHovering { updateHoverBackground() }
+        updateHoverBackground()
     }
 
     private func updateHoverBackground() {
         wantsLayer = true
-        layer?.cornerRadius = 5
+        layer?.cornerRadius = 6
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = isHovering
-                ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
-                : NSColor.clear.cgColor
+            let color: NSColor
+            if isActive {
+                color = Theme.cpu.withAlphaComponent(isHovering ? 0.24 : 0.16)
+            } else {
+                color = NSColor.labelColor.withAlphaComponent(isHovering ? 0.14 : 0.06)
+            }
+            layer?.backgroundColor = color.cgColor
         }
     }
 }
