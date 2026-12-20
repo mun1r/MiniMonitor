@@ -693,7 +693,7 @@ private final class HoverButton: NSButton {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
         let area = NSTrackingArea(rect: .zero,
-                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
@@ -711,6 +711,29 @@ private final class HoverButton: NSButton {
     override func mouseExited(with event: NSEvent) {
         isHovering = false
         updateHoverBackground()
+    }
+
+    // If the popover opens with the cursor already over this view, no
+    // mouseEntered fires until the cursor leaves and re-enters. Reconcile
+    // hover state from the actual cursor position on show and on move.
+    override func mouseMoved(with event: NSEvent) { syncHoverWithCursor() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
+        }
+    }
+
+    private func syncHoverWithCursor() {
+        guard let window else { return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let hovering = bounds.contains(point)
+        if hovering != isHovering {
+            isHovering = hovering
+            updateHoverBackground()
+        }
+        if hovering { NSCursor.pointingHand.set() }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -739,7 +762,7 @@ private final class ProcessRowView: NSView {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
         let area = NSTrackingArea(rect: .zero,
-                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
@@ -757,6 +780,29 @@ private final class ProcessRowView: NSView {
     override func mouseExited(with event: NSEvent) {
         isHovering = false
         updateHoverBackground()
+    }
+
+    // If the popover opens with the cursor already over this view, no
+    // mouseEntered fires until the cursor leaves and re-enters. Reconcile
+    // hover state from the actual cursor position on show and on move.
+    override func mouseMoved(with event: NSEvent) { syncHoverWithCursor() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
+        }
+    }
+
+    private func syncHoverWithCursor() {
+        guard let window else { return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let hovering = bounds.contains(point)
+        if hovering != isHovering {
+            isHovering = hovering
+            updateHoverBackground()
+        }
+        if hovering { NSCursor.pointingHand.set() }
     }
 
     override func viewDidChangeEffectiveAppearance() {
