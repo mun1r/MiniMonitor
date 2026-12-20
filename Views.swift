@@ -67,16 +67,27 @@ final class SparklineView: NSView {
             }
         }
 
-        // Faint baseline and mid gridline so the chart area reads as a
-        // chart even with only a few history points.
-        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.10).cgColor)
+        // Subtle chart frame + faint baseline/mid gridlines and "2m" window label
+        // so the chart area feels intentional even before all 60 points fill in.
+        let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.03).cgColor)
+        context.addPath(bgPath)
+        context.fillPath()
+
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.09).cgColor)
         context.setLineWidth(1)
         for fraction in [0.0, 0.5] {
             let y = padBottom + CGFloat(fraction) * usableHeight
-            context.move(to: CGPoint(x: 0, y: y))
-            context.addLine(to: CGPoint(x: width, y: y))
+            context.move(to: CGPoint(x: 4, y: y))
+            context.addLine(to: CGPoint(x: width - 4, y: y))
         }
         context.strokePath()
+
+        let spanAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor,
+        ]
+        ("2m" as NSString).draw(at: CGPoint(x: 4, y: bounds.height - 12), withAttributes: spanAttrs)
 
         // Area gradient under the curve.
         let areaPath = CGMutablePath()
