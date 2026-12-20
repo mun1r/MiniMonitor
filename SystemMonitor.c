@@ -158,6 +158,7 @@ struct MMSystemMonitor {
     io_service_t gpu_service;
     io_connect_t smc_conn;
     int          smc_fan_count;
+    double       smc_fan_max_rpm[10];
 
     // Cached IOHID temperature client (maks 4 sensor tersebar merata -> hemat IPC hidd)
     CFTypeRef                hid_client;
@@ -701,11 +702,17 @@ static void mm_setup_smc_fan(MMSystemMonitor *m) {
         return;
     }
     m->smc_conn = conn;
-    m->smc_fan_count = (int)fnum;
-    double max_rpm = 0.0;
-    if (mm_smc_read_float(conn, "F0Mx", &max_rpm) && max_rpm > 0.0 && max_rpm < 20000.0) {
-        m->snap.fanMaxRPM = max_rpm;
+    int count = (int)fnum;
+    if (count > 10) count = 10;
+    m->smc_fan_count = count;
+    for (int i = 0; i < count; i++) {
+        char key[5] = { 'F', (char)('0' + i), 'M', 'x', '\0' };
+        double max_rpm = 0.0;
+        if (mm_smc_read_float(conn, key, &max_rpm) && max_rpm > 0.0 && max_rpm < 20000.0) {
+            m->smc_fan_max_rpm[i] = max_rpm;
+        }
     }
+    if (count > 0) m->snap.fanMaxRPM = m->smc_fan_max_rpm[0];
 }
 
 static void mm_update_fan(MMSystemMonitor *m) {
@@ -713,10 +720,24 @@ static void mm_update_fan(MMSystemMonitor *m) {
         m->snap.hasFan = false;
         return;
     }
-    double rpm = 0.0;
-    if (mm_smc_read_float(m->smc_conn, "F0Ac", &rpm) && rpm >= 0.0 && rpm < 20000.0) {
+    bool found = false;
+    double best_rpm = -1.0;
+    double best_max = 0.0;
+    for (int i = 0; i < m->smc_fan_count; i++) {
+        char key[5] = { 'F', (char)('0' + i), 'A', 'c', '\0' };
+        double rpm = 0.0;
+        if (mm_smc_read_float(m->smc_conn, key, &rpm) && rpm >= 0.0 && rpm < 20000.0) {
+            if (!found || rpm > best_rpm) {
+                found = true;
+                best_rpm = rpm;
+                best_max = m->smc_fan_max_rpm[i];
+            }
+        }
+    }
+    if (found) {
         m->snap.hasFan = true;
-        m->snap.fanRPM = rpm;
+        m->snap.fanRPM = best_rpm;
+        m->snap.fanMaxRPM = best_max;
     } else {
         m->snap.hasFan = false;
         m->snap.fanRPM = 0.0;
@@ -1402,6 +1423,12 @@ static void mm_update_network(MMSystemMonitor *m,
         offset += ifm.ifm_msglen;
     }
 
+    // Refresh interface classification/IP before matching per-interface deltas
+    // so ethInterface and wifiInterface are current on the same tick.
+    if (refresh_ip) {
+        mm_refresh_network_ip(m, has_physical, now_uptime);
+    }
+
     uint64_t delta_in = 0, delta_out = 0;
     uint64_t eth_delta_in = 0, eth_delta_out = 0;
     uint64_t wifi_delta_in = 0, wifi_delta_out = 0;
@@ -1457,10 +1484,6 @@ static void mm_update_network(MMSystemMonitor *m,
         m->snap.ethOutBps = 0.0;
         m->snap.wifiInBps = 0.0;
         m->snap.wifiOutBps = 0.0;
-    }
-
-    if (refresh_ip) {
-        mm_refresh_network_ip(m, has_physical, now_uptime);
     }
 
 finish_history:

@@ -367,7 +367,12 @@ final class DashboardViewController: NSViewController {
         let column = makeStack([header], orientation: .vertical, alignment: .leading, spacing: 2.5)
         column.translatesAutoresizingMaskIntoConstraints = false
 
-        rows = (0..<5).map { _ in ProcessRow() }
+        rows = (0..<5).map { _ in
+            let row = ProcessRow()
+            let click = NSClickGestureRecognizer(target: self, action: #selector(activityMonitorClicked))
+            row.view.addGestureRecognizer(click)
+            return row
+        }
         for row in rows {
             column.addArrangedSubview(row.view)
             row.view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
@@ -462,7 +467,7 @@ final class DashboardViewController: NSViewController {
         netUpLabel.setText(netUpText)
         netChart.update(values: m.netPoints)
 
-        // Ethernet / wired connection row (no graph; inline IP + interface on right).
+        // Ethernet / wired / primary non-Wi-Fi connection row (no graph; inline IP + interface on right).
         let primaryType = m.netInterfaceType
         let hasPrimaryIP = m.netIPAddressText != "-"
         let showWiredPrimary = hasPrimaryIP
@@ -470,7 +475,7 @@ final class DashboardViewController: NSViewController {
         let showEth = m.ethConnected || showWiredPrimary
         let prevEthHidden = ethRow.isHidden
         if showEth {
-            let useOtherPrimary = showWiredPrimary && !m.ethConnected
+            let useOtherPrimary = showWiredPrimary
             let isEthernet = !useOtherPrimary
             let symbol = isEthernet ? "cable.connector"
                 : primaryType == MMNetInterfaceCellular ? "antenna.radiowaves.left.and.right" : "network"
@@ -485,14 +490,14 @@ final class DashboardViewController: NSViewController {
             let speed = isEthernet ? m.ethLinkSpeedBps : m.netLinkSpeedBps
             ethSpeedLabel.setText(speed > 0 ? formatLinkSpeed(speed) : "Connected")
             let isPrimary = (isEthernet && primaryType == MMNetInterfaceEthernet) || useOtherPrimary
-            let ethStatus = isPrimary && m.wifiConnected
-                ? "Primary"
-                : (showWiredPrimary && isEthernet ? "Secondary" : "Connected")
-            ethStatusLabel.setText(ethStatus)
+            ethStatusLabel.setText(isPrimary && (m.wifiConnected || (useOtherPrimary && m.ethConnected))
+                                   ? "Primary" : "Connected")
             ethIPLabel.setText(ip)
             ethIfaceLabel.setText(iface)
             if isEthernet {
                 ethRow.setToolTipText("↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))")
+            } else if m.ethConnected {
+                ethRow.setToolTipText("Ethernet \(m.ethInterfaceName) · \(m.ethIPAddressText) · ↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))")
             } else {
                 ethRow.setToolTipText(nil)
             }
@@ -647,7 +652,7 @@ final class DashboardViewController: NSViewController {
             let (text, color) = value(item)
             row.valueLabel.setText(text)
             row.valueLabel.setColor(color)
-            row.view.setToolTipText("\(item.processName) (PID \(item.pid))")
+            row.view.setToolTipText("\(item.processName) (PID \(item.pid)) · Click for Activity Monitor")
         }
     }
 }
