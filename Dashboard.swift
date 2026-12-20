@@ -11,6 +11,7 @@ final class DashboardViewController: NSViewController {
 
     private let innerWidth: CGFloat = 286
 
+    private var scrollView: NSScrollView!
     private var docView: FlippedView!
     private var listButton: NSButton!
 
@@ -80,7 +81,23 @@ final class DashboardViewController: NSViewController {
     var preferredContentSizeForPopover: NSSize {
         if !isViewLoaded { _ = view }
         docView.layoutSubtreeIfNeeded()
-        return docView.fittingSize
+        let size = docView.fittingSize
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+
+    func setVerticalScrollingEnabled(_ enabled: Bool) {
+        guard isViewLoaded, let scrollView else { return }
+        if scrollView.scrollerStyle != .overlay {
+            scrollView.scrollerStyle = .overlay
+        }
+        if scrollView.hasVerticalScroller != enabled {
+            scrollView.hasVerticalScroller = enabled
+        }
+        scrollView.verticalScrollElasticity = enabled ? .automatic : .none
+        if !enabled {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
     }
 
     // MARK: Layout
@@ -298,23 +315,26 @@ final class DashboardViewController: NSViewController {
         ])
         docView = doc
 
-        let scrollView = NSScrollView()
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.documentView = doc
+        let sv = NSScrollView()
+        sv.drawsBackground = false
+        sv.borderType = .noBorder
+        sv.scrollerStyle = .overlay
+        sv.hasVerticalScroller = false
+        sv.verticalScrollElasticity = .none
+        sv.autohidesScrollers = true
+        sv.hasHorizontalScroller = false
+        sv.automaticallyAdjustsContentInsets = false
+        sv.translatesAutoresizingMaskIntoConstraints = false
+        sv.documentView = doc
+        scrollView = sv
 
-        root.addSubview(scrollView)
+        root.addSubview(sv)
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: root.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            doc.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            sv.topAnchor.constraint(equalTo: root.topAnchor),
+            sv.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sv.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sv.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            doc.widthAnchor.constraint(equalTo: sv.contentView.widthAnchor),
         ])
 
         view = root
