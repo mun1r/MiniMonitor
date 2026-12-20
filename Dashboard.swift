@@ -679,10 +679,39 @@ final class DashboardViewController: NSViewController {
 
 // MARK: - One top-process row
 
+/// Row view with hover highlight and pointing-hand cursor so the click
+/// target is discoverable without relying on the tooltip alone.
+private final class ProcessRowView: NSView {
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseEnteredAndExited, .activeInActiveApp],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func mouseExited(with event: NSEvent) { setHover(false) }
+
+    private func setHover(_ hovering: Bool) {
+        wantsLayer = true
+        layer?.cornerRadius = 4
+        layer?.backgroundColor = hovering
+            ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
+            : NSColor.clear.cgColor
+    }
+}
+
 private final class ProcessRow {
-    let view = NSView()
+    let view = ProcessRowView()
     let nameLabel = makeLabel("", font: .systemFont(ofSize: 10.5))
     let valueLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .semibold))
+    let chevronLabel = makeLabel("›", font: .systemFont(ofSize: 11, weight: .semibold),
+                                 color: .tertiaryLabelColor)
 
     init() {
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -700,16 +729,22 @@ private final class ProcessRow {
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
         valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        chevronLabel.translatesAutoresizingMaskIntoConstraints = false
+        chevronLabel.setContentHuggingPriority(.required, for: .horizontal)
+
         view.addSubview(nameLabel)
         view.addSubview(valueLabel)
+        view.addSubview(chevronLabel)
         NSLayoutConstraint.activate([
             view.heightAnchor.constraint(equalToConstant: 15),
             nameLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             nameLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -4),
-            valueLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            valueLabel.trailingAnchor.constraint(equalTo: chevronLabel.leadingAnchor, constant: -1),
             valueLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            valueLabel.widthAnchor.constraint(equalToConstant: 44),
+            valueLabel.widthAnchor.constraint(equalToConstant: 42),
+            chevronLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -1),
+            chevronLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
         ])
     }
 }
