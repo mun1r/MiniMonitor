@@ -117,13 +117,14 @@ final class DashboardViewController: NSViewController {
              makeLabel("MiniMonitor", font: .systemFont(ofSize: 15, weight: .semibold))],
             orientation: .horizontal, alignment: .centerY, spacing: 7)
 
-        listButton = NSButton(image: Symbol.image(name: "list.bullet", size: 13.5, weight: .medium) ?? NSImage(),
+        listButton = HoverButton(image: Symbol.image(name: "list.bullet", size: 13.5, weight: .medium) ?? NSImage(),
                               target: self,
                               action: #selector(toggleProcessesClicked))
         listButton.isBordered = false
         listButton.imagePosition = .imageOnly
         listButton.contentTintColor = .secondaryLabelColor
         listButton.toolTip = "Toggle top processes"
+        listButton.setAccessibilityLabel("Toggle top processes")
 
         let headerRow = makeRow([headerLeft, NSView(), listButton], width: innerWidth)
 
@@ -279,7 +280,7 @@ final class DashboardViewController: NSViewController {
         processDrawer.isHidden = true
 
         // Footer
-        let activityButton = NSButton(
+        let activityButton = HoverButton(
             title: " Activity Monitor",
             image: Symbol.image(name: "arrow.up.right.square", size: 12, weight: .regular) ?? NSImage(),
             target: self,
@@ -288,11 +289,13 @@ final class DashboardViewController: NSViewController {
         activityButton.imagePosition = .imageLeading
         activityButton.font = .systemFont(ofSize: 12)
         activityButton.contentTintColor = .secondaryLabelColor
+        activityButton.toolTip = "Open Activity Monitor"
 
-        let quitButton = NSButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
+        let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
         quitButton.isBordered = false
         quitButton.font = .systemFont(ofSize: 12)
         quitButton.contentTintColor = .secondaryLabelColor
+        quitButton.toolTip = "Quit MiniMonitor"
 
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
 
@@ -678,6 +681,33 @@ final class DashboardViewController: NSViewController {
 }
 
 // MARK: - One top-process row
+
+/// Borderless button with hover highlight and pointing-hand cursor, so
+/// header/footer actions read as clickable without a bezel.
+private final class HoverButton: NSButton {
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds,
+                                       options: [.mouseEnteredAndExited, .activeInActiveApp],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func mouseExited(with event: NSEvent) { setHover(false) }
+
+    private func setHover(_ hovering: Bool) {
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.backgroundColor = hovering
+            ? NSColor.labelColor.withAlphaComponent(0.08).cgColor
+            : NSColor.clear.cgColor
+    }
+}
 
 /// Row view with hover highlight and pointing-hand cursor so the click
 /// target is discoverable without relying on the tooltip alone.
