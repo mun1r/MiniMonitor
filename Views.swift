@@ -1,0 +1,250 @@
+import AppKit
+
+// MARK: - Sparkline (area gradient + crisp line, right-aligned history)
+
+final class SparklineView: NSView {
+    /// Points in a full history; the C core records at most this many.
+    static let historyLength = 32
+
+    var lineColor: NSColor = Theme.cpu {
+        didSet { if lineColor !== oldValue { needsDisplay = true } }
+    }
+    var autoScale = false {
+        didSet { if autoScale != oldValue { needsDisplay = true } }
+    }
+    var autoScaleFloor = 10_240.0 {
+        didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
+    }
+
+    private var points: [Double] = []
+
+    override var isOpaque: Bool { false }
+
+    func update(values: [Double]) {
+        let clamped = Array(values.prefix(Self.historyLength))
+        guard clamped != points else { return }
+        points = clamped
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bounds = self.bounds
+        guard bounds.width > 2, bounds.height > 2, !points.isEmpty,
+              let context = NSGraphicsContext.current?.cgContext else { return }
+
+        var maxValue = 100.0
+        if autoScale {
+            maxValue = max(autoScaleFloor, points.max() ?? 0) * 1.12
+        }
+
+        let padTop: CGFloat = 2.5
+        let padBottom: CGFloat = 1.5
+        let usableHeight = max(bounds.height - padTop - padBottom, 1)
+        let width = bounds.width
+        let step = width / CGFloat(Self.historyLength - 1)
+
+        // Right-aligned on a fixed 32-slot grid: partial history keeps its
+        // final point spacing instead of stretching to fill the width.
+        let drawPoints: [CGPoint]
+        if points.count == 1 {
+            let y = padBottom + CGFloat(min(max(points[0] / maxValue, 0), 1)) * usableHeight
+            drawPoints = [CGPoint(x: max(width - step, 0), y: y), CGPoint(x: width, y: y)]
+        } else {
+            drawPoints = points.enumerated().map { index, value in
+                let norm = min(max(value / maxValue, 0), 1)
+                return CGPoint(x: width - CGFloat(points.count - 1 - index) * step,
+                               y: padBottom + CGFloat(norm) * usableHeight)
+            }
+        }
+
+        // Area gradient under the curve.
+        let areaPath = CGMutablePath()
+        areaPath.move(to: CGPoint(x: drawPoints[0].x, y: 0))
+        for point in drawPoints { areaPath.addLine(to: point) }
+        areaPath.addLine(to: CGPoint(x: drawPoints[drawPoints.count - 1].x, y: 0))
+        areaPath.closeSubpath()
+
+        var locations: [CGFloat] = [0, 1]
+        if let gradient = CGGradient(colorsSpace: Self.sRGB,
+                                     colors: [lineColor.withAlphaComponent(0.28).cgColor,
+                                              lineColor.withAlphaComponent(0).cgColor] as CFArray,
+                                     locations: &locations) {
+            context.saveGState()
+            context.addPath(areaPath)
+            context.clip()
+            context.drawLinearGradient(gradient,
+                                       start: CGPoint(x: 0, y: bounds.height),
+                                       end: .zero,
+                                       options: [])
+            context.restoreGState()
+        }
+
+        // Main line.
+        let linePath = CGMutablePath()
+        linePath.move(to: drawPoints[0])
+        for point in drawPoints.dropFirst() { linePath.addLine(to: point) }
+        context.setStrokeColor(lineColor.cgColor)
+        context.setLineWidth(1.7)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.addPath(linePath)
+        context.strokePath()
+    }
+
+    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+}
+
+// MARK: - Per-core CPU bars
+
+/// One vertical bar per logical core, in Mach processor order. When the
+/// efficiency-core count is known, a wider gap separates the E cluster
+/// (first) from the P cluster.
+final class CoreBarsView: NSView {
+    private var values: [Double] = []
+    private var efficiencyCount = 0
+
+    override var isOpaque: Bool { false }
+
+    func update(values: [Double], efficiencyCount: Int) {
+        guard values != self.values || efficiencyCount != self.efficiencyCount else { return }
+        self.values = values
+        self.efficiencyCount = efficiencyCount
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bounds = self.bounds
+        guard bounds.width > 0, bounds.height > 0, !values.isEmpty,
+              let context = NSGraphicsContext.current?.cgContext else { return }
+
+        let count = values.count
+        let gap: CGFloat = count > 24 ? 1.5 : 3
+        let clusterGap: CGFloat = (efficiencyCount > 0 && efficiencyCount < count)
+            ? (count > 24 ? 5 : 8)
+            : 0
+        let barWidth = (bounds.width - gap * CGFloat(count - 1) - clusterGap) / CGFloat(count)
+        guard barWidth > 0.5 else { return }
+
+        let cornerX = min(2, barWidth * 0.5)
+        let trackCornerY = min(2, bounds.height * 0.5)
+
+        var x: CGFloat = 0
+        for (index, value) in values.enumerated() {
+            if index == efficiencyCount, clusterGap > 0 { x += clusterGap }
+            let track = CGRect(x: x, y: 0, width: barWidth, height: bounds.height)
+            context.setFillColor(NSColor.labelColor.withAlphaComponent(0.10).cgColor)
+            context.addPath(CGPath(roundedRect: track,
+                                   cornerWidth: cornerX,
+                                   cornerHeight: trackCornerY, transform: nil))
+            context.fillPath()
+
+            let fraction = CGFloat(min(max(value, 0), 100) / 100)
+            if fraction > 0 {
+                let fillHeight = min(max(bounds.height * fraction, 2), bounds.height)
+                let fill = CGRect(x: x, y: 0, width: barWidth, height: fillHeight)
+                let color = value >= 85 ? Theme.hot : value >= 60 ? Theme.warn : Theme.cpu
+                context.setFillColor(color.cgColor)
+                context.addPath(CGPath(roundedRect: fill,
+                                       cornerWidth: cornerX,
+                                       cornerHeight: min(2, fillHeight * 0.5), transform: nil))
+                context.fillPath()
+            }
+            x += barWidth + gap
+        }
+    }
+}
+
+// MARK: - Pill progress bar (storage)
+
+final class PillBarView: NSView {
+    var fillColor: NSColor = Theme.storage
+
+    var progress: Double = 0 {
+        didSet {
+            let clamped = min(max(progress, 0), 1)
+            if clamped != progress { progress = clamped }
+            let quantized = Int((clamped * 1000).rounded())
+            if quantized != lastQuantized {
+                lastQuantized = quantized
+                needsDisplay = true
+            }
+        }
+    }
+
+    private var lastQuantized = -1
+
+    override var isOpaque: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bounds = self.bounds
+        guard bounds.width > 0, bounds.height > 0,
+              let context = NSGraphicsContext.current?.cgContext else { return }
+
+        let radius = bounds.height * 0.5
+        let trackPath = CGPath(roundedRect: bounds,
+                               cornerWidth: min(radius, bounds.width * 0.5),
+                               cornerHeight: radius,
+                               transform: nil)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.12).cgColor)
+        context.addPath(trackPath)
+        context.fillPath()
+
+        let fillWidth = bounds.width * CGFloat(progress)
+        if fillWidth > 1 {
+            context.saveGState()
+            context.addPath(trackPath)
+            context.clip()
+            let fillRect = CGRect(x: 0, y: 0, width: fillWidth, height: bounds.height)
+            let fillPath = CGPath(roundedRect: fillRect,
+                                  cornerWidth: min(radius, fillWidth * 0.5),
+                                  cornerHeight: radius,
+                                  transform: nil)
+            context.setFillColor(fillColor.cgColor)
+            context.addPath(fillPath)
+            context.fillPath()
+            context.restoreGState()
+        }
+    }
+}
+
+// MARK: - Hairline separator
+
+final class HairlineView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        updateColor()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        updateColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    private func updateColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+        }
+    }
+}

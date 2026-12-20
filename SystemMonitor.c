@@ -1,0 +1,1609 @@
+#include "SystemMonitor.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <SystemConfiguration/SystemConfiguration.h>
+#include <ctype.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <ifaddrs.h>
+#include <libproc.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <math.h>
+#include <net/if.h>
+#include <net/route.h>
+#include <netdb.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef kIOMainPortDefault
+#define MM_IO_MAIN_PORT kIOMainPortDefault
+#else
+#define MM_IO_MAIN_PORT MACH_PORT_NULL
+#endif
+
+#define MM_MAX_NET_IFACES 64
+#define MM_MAX_TEMP_SVCS  4
+
+typedef CFTypeRef (*MMIOHIDCreateFunc)(CFAllocatorRef);
+typedef void (*MMIOHIDSetMatchingFunc)(CFTypeRef, CFDictionaryRef);
+typedef CFArrayRef (*MMIOHIDCopyServicesFunc)(CFTypeRef);
+typedef CFTypeRef (*MMIOHIDCopyPropertyFunc)(CFTypeRef, CFStringRef);
+typedef CFTypeRef (*MMIOHIDCopyEventFunc)(CFTypeRef, int64_t, int32_t, int64_t);
+typedef double (*MMIOHIDGetFloatValueFunc)(CFTypeRef, uint32_t);
+
+// Private IOReport (libIOReport.dylib), resolved with dlopen/dlsym like the
+// IOHID temperature client, so a future macOS removing it degrades to
+// "power unavailable" instead of a launch failure. This is the same
+// "Energy Model" channel group powermetrics and macmon read; energy is
+// cumulative, so power is delta-energy / delta-time.
+typedef CFDictionaryRef (*MMIOReportCopyChannelsInGroupFunc)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t);
+typedef void *(*MMIOReportCreateSubscriptionFunc)(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef);
+typedef CFDictionaryRef (*MMIOReportCreateSamplesFunc)(void *, CFMutableDictionaryRef, CFTypeRef);
+typedef CFDictionaryRef (*MMIOReportCreateSamplesDeltaFunc)(CFDictionaryRef, CFDictionaryRef, CFTypeRef);
+typedef CFStringRef (*MMIOReportChannelGetStringFunc)(CFDictionaryRef);
+typedef int64_t (*MMIOReportSimpleGetIntegerValueFunc)(CFDictionaryRef, int32_t);
+
+typedef struct {
+    uint16_t index;
+    char     name[IFNAMSIZ];
+    bool     is_physical;
+    bool     has_prev;
+    bool     seen_this_tick;
+    uint64_t prev_in;
+    uint64_t prev_out;
+    uint64_t curr_in;
+    uint64_t curr_out;
+    uint64_t baudrate;
+} MMNetIfaceEntry;
+
+typedef struct {
+    pid_t    pid;
+    uint64_t start_abstime;
+    uint64_t total_mach_time;
+    uint32_t gen;
+    char     name[MM_PROC_NAME_MAX];
+} MMProcEntry;
+
+typedef struct {
+    char      name[128];
+    CFTypeRef service;
+} MMSensorCandidate;
+
+struct MMSystemMonitor {
+    MMMonitorSnapshot snap;
+
+    mach_port_t host_port;
+    double      vm_page_size;
+    uint64_t    physical_memory_bytes;
+    bool        is_root;
+    uint32_t    current_uid;
+
+    // CPU previous ticks
+    processor_info_array_t prev_cpu_info;
+    mach_msg_type_number_t prev_cpu_info_count;
+
+    // Network (64-bit NET_RT_IFLIST2)
+    uint8_t        *net_sysctl_buf;
+    size_t          net_sysctl_cap;
+    MMNetIfaceEntry net_ifaces[MM_MAX_NET_IFACES];
+    int             net_iface_count;
+    bool            has_prev_net;
+    double          last_net_uptime;
+    double          last_ip_uptime;
+
+    // Optional process hash table (only allocated/used when drawer is opened)
+    MMProcEntry *proc_table;
+    size_t       proc_table_cap;
+    size_t       proc_table_used;
+    uint32_t     proc_gen;
+    pid_t       *pids_buf;
+    size_t       pids_buf_cap;
+    uint64_t     last_proc_mach_time;
+    double       last_proc_uptime;
+
+    // Throttling timestamps (monotonic CLOCK_UPTIME_RAW)
+    uint64_t light_tick_count;
+    double   last_cpu_uptime;
+    double   last_disk_uptime;
+    double   last_battery_uptime;
+    double   last_temp_uptime;
+
+    // Cached IOKit services
+    io_service_t battery_service;
+    io_service_t gpu_service;
+
+    // Cached IOHID temperature client (maks 4 sensor tersebar merata -> hemat IPC hidd)
+    CFTypeRef                hid_client;
+    CFTypeRef                temp_services[MM_MAX_TEMP_SVCS];
+    int                      temp_service_count;
+    MMIOHIDCopyEventFunc     hid_copy_event;
+    MMIOHIDGetFloatValueFunc hid_get_float_value;
+
+    // IOReport Energy Model subscription (SoC power on desktop)
+    void                                  *ioreport_subscription;
+    CFMutableDictionaryRef                 ioreport_subbed_channels;
+    CFDictionaryRef                        ioreport_prev_sample;
+    double                                 ioreport_prev_uptime;
+    MMIOReportCreateSamplesFunc            ioreport_create_samples;
+    MMIOReportCreateSamplesDeltaFunc       ioreport_create_samples_delta;
+    MMIOReportChannelGetStringFunc         ioreport_channel_name;
+    MMIOReportChannelGetStringFunc         ioreport_channel_unit;
+    MMIOReportSimpleGetIntegerValueFunc    ioreport_simple_value;
+};
+
+static inline double mm_clamp(double v, double lo, double hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline double mm_uptime_seconds(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+}
+
+static void mm_history_push(double *arr, int *count, double value) {
+    if (*count < MM_HISTORY_LEN) {
+        arr[(*count)++] = value;
+    } else {
+        memmove(arr, arr + 1, (MM_HISTORY_LEN - 1) * sizeof(double));
+        arr[MM_HISTORY_LEN - 1] = value;
+    }
+}
+
+static bool mm_is_physical_iface(const char *name) {
+    return (strncmp(name, "en", 2) == 0) || (strncmp(name, "pdp_ip", 6) == 0);
+}
+
+static bool mm_read_sysctl_string(const char *key, char *out, size_t out_len) {
+    if (!out || out_len == 0) return false;
+    size_t sz = out_len - 1;
+    if (sysctlbyname(key, out, &sz, NULL, 0) != 0 || sz == 0) {
+        out[0] = '\0';
+        return false;
+    }
+    out[sz < out_len ? sz : out_len - 1] = '\0';
+    size_t n = strlen(out);
+    while (n > 0 && isspace((unsigned char)out[n - 1])) out[--n] = '\0';
+    size_t start = 0;
+    while (out[start] && isspace((unsigned char)out[start])) start++;
+    if (start > 0) memmove(out, out + start, strlen(out + start) + 1);
+    return out[0] != '\0';
+}
+
+static int mm_natural_cmp(const char *a, const char *b) {
+    while (*a && *b) {
+        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
+            char *ea = NULL, *eb = NULL;
+            unsigned long long na = strtoull(a, &ea, 10);
+            unsigned long long nb = strtoull(b, &eb, 10);
+            if (na != nb) return (na < nb) ? -1 : 1;
+            a = ea; b = eb;
+        } else {
+            int ca = tolower((unsigned char)*a);
+            int cb = tolower((unsigned char)*b);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+            a++; b++;
+        }
+    }
+    if (*a == *b) return 0;
+    return *a ? 1 : -1;
+}
+
+static int mm_sensor_cmp(const void *pa, const void *pb) {
+    return mm_natural_cmp(((const MMSensorCandidate *)pa)->name,
+                          ((const MMSensorCandidate *)pb)->name);
+}
+
+static bool mm_cfnumber_to_double(CFTypeRef ref, double *out) {
+    if (!ref || CFGetTypeID(ref) != CFNumberGetTypeID()) return false;
+    return CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, out);
+}
+
+static bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out) {
+    if (!ref || CFGetTypeID(ref) != CFNumberGetTypeID()) return false;
+    return CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, out);
+}
+
+static bool mm_cfboolean_value(CFTypeRef ref, bool *out) {
+    if (!ref || CFGetTypeID(ref) != CFBooleanGetTypeID()) return false;
+    *out = CFBooleanGetValue((CFBooleanRef)ref) ? true : false;
+    return true;
+}
+
+static io_service_t mm_find_best_gpu_service(void) {
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOAccelerator"), &iter) != KERN_SUCCESS) {
+        return 0;
+    }
+
+    io_service_t fallback = 0;
+    io_service_t candidate = 0;
+    while ((candidate = IOIteratorNext(iter)) != 0) {
+        CFTypeRef stats = IORegistryEntryCreateCFProperty(candidate, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+        if (stats) {
+            CFRelease(stats);
+            if (fallback != 0) IOObjectRelease(fallback);
+            IOObjectRelease(iter);
+            return candidate;
+        }
+        if (fallback == 0) fallback = candidate;
+        else IOObjectRelease(candidate);
+    }
+    IOObjectRelease(iter);
+    return fallback;
+}
+
+static void mm_setup_ioreport(MMSystemMonitor *m);
+
+static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
+    void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+    if (!handle) return;
+
+    MMIOHIDCreateFunc create_fn = (MMIOHIDCreateFunc)dlsym(handle, "IOHIDEventSystemClientCreate");
+    MMIOHIDSetMatchingFunc set_matching_fn = (MMIOHIDSetMatchingFunc)dlsym(handle, "IOHIDEventSystemClientSetMatching");
+    MMIOHIDCopyServicesFunc copy_services_fn = (MMIOHIDCopyServicesFunc)dlsym(handle, "IOHIDEventSystemClientCopyServices");
+    MMIOHIDCopyPropertyFunc copy_prop_fn = (MMIOHIDCopyPropertyFunc)dlsym(handle, "IOHIDServiceClientCopyProperty");
+    m->hid_copy_event = (MMIOHIDCopyEventFunc)dlsym(handle, "IOHIDServiceClientCopyEvent");
+    m->hid_get_float_value = (MMIOHIDGetFloatValueFunc)dlsym(handle, "IOHIDEventGetFloatValue");
+
+    if (!create_fn || !set_matching_fn || !copy_services_fn || !copy_prop_fn ||
+        !m->hid_copy_event || !m->hid_get_float_value) {
+        return;
+    }
+
+    CFTypeRef client = create_fn(kCFAllocatorDefault);
+    if (!client) return;
+
+    int page_val = 0xff00, usage_val = 5;
+    CFNumberRef page_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &page_val);
+    CFNumberRef usage_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage_val);
+    const void *keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
+    const void *vals[2] = { page_num, usage_num };
+    CFDictionaryRef matching = CFDictionaryCreate(
+        kCFAllocatorDefault, keys, vals, 2,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+
+    set_matching_fn(client, matching);
+    CFRelease(matching);
+    CFRelease(page_num);
+    CFRelease(usage_num);
+    m->hid_client = client;
+
+    CFArrayRef services = copy_services_fn(client);
+    if (!services) return;
+    CFIndex total = CFArrayGetCount(services);
+    if (total <= 0) {
+        CFRelease(services);
+        return;
+    }
+
+    MMSensorCandidate *die_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
+    MMSensorCandidate *mtr_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
+    MMSensorCandidate *filt_list = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
+    int die_n = 0, mtr_n = 0, filt_n = 0;
+
+    if (die_list && mtr_list && filt_list) {
+        for (CFIndex i = 0; i < total; i++) {
+            CFTypeRef svc = CFArrayGetValueAtIndex(services, i);
+            if (!svc) continue;
+            char product[128] = {0};
+            CFTypeRef prop = copy_prop_fn(svc, CFSTR("Product"));
+            if (prop) {
+                if (CFGetTypeID(prop) == CFStringGetTypeID()) {
+                    CFStringGetCString((CFStringRef)prop, product, (CFIndex)sizeof(product), kCFStringEncodingUTF8);
+                }
+                CFRelease(prop);
+            }
+            if (strcasestr(product, "tcal") || strcasestr(product, "tdev")) continue;
+
+            MMSensorCandidate cand;
+            strncpy(cand.name, product, sizeof(cand.name) - 1);
+            cand.name[sizeof(cand.name) - 1] = '\0';
+            cand.service = svc;
+
+            if (strcasestr(product, "tdie")) {
+                die_list[die_n++] = cand;
+            } else if (strcasestr(product, "pacc mtr") || strcasestr(product, "eacc mtr") || strcasestr(product, "soc mtr")) {
+                mtr_list[mtr_n++] = cand;
+            } else if (!strcasestr(product, "battery") && !strcasestr(product, "gas gauge") &&
+                       !strcasestr(product, "nand") && !strcasestr(product, "charger") &&
+                       !strcasestr(product, "wireless") && !strcasestr(product, "airport")) {
+                filt_list[filt_n++] = cand;
+            }
+        }
+
+        MMSensorCandidate *chosen = NULL;
+        int chosen_n = 0;
+        if (die_n > 0)       { chosen = die_list;  chosen_n = die_n; }
+        else if (mtr_n > 0)  { chosen = mtr_list;  chosen_n = mtr_n; }
+        else if (filt_n > 0) { chosen = filt_list; chosen_n = filt_n; }
+
+        if (chosen && chosen_n > 0) {
+            qsort(chosen, (size_t)chosen_n, sizeof(MMSensorCandidate), mm_sensor_cmp);
+            int cap = (chosen_n > MM_MAX_TEMP_SVCS) ? MM_MAX_TEMP_SVCS : chosen_n;
+            for (int i = 0; i < cap; i++) {
+                int idx = (cap < chosen_n) ? (i * chosen_n) / cap : i;
+                m->temp_services[i] = CFRetain(chosen[idx].service);
+            }
+            m->temp_service_count = cap;
+        }
+    }
+
+    free(die_list);
+    free(mtr_list);
+    free(filt_list);
+    CFRelease(services);
+}
+
+// MARK: - Optional On-Demand Process Hash Table
+
+static inline size_t mm_pid_hash(pid_t pid, size_t mask) {
+    uint32_t x = (uint32_t)pid;
+    x = ((x >> 16) ^ x) * 0x45d9f3bu;
+    x = ((x >> 16) ^ x) * 0x45d9f3bu;
+    x = (x >> 16) ^ x;
+    return (size_t)x & mask;
+}
+
+static bool mm_proc_table_ensure(MMSystemMonitor *m) {
+    if (m->proc_table) return true;
+    m->proc_table = (MMProcEntry *)calloc(2048, sizeof(MMProcEntry));
+    if (!m->proc_table) return false;
+    m->proc_table_cap = 2048;
+    m->proc_table_used = 0;
+    m->proc_gen = 1;
+    return true;
+}
+
+static void mm_proc_table_rehash(MMSystemMonitor *m, size_t new_cap) {
+    MMProcEntry *nt = (MMProcEntry *)calloc(new_cap, sizeof(MMProcEntry));
+    if (!nt) return;
+    size_t mask = new_cap - 1;
+    uint32_t keep_a = m->proc_gen;
+    uint32_t keep_b = m->proc_gen > 0 ? m->proc_gen - 1 : 0;
+    size_t used = 0;
+
+    for (size_t i = 0; i < m->proc_table_cap; i++) {
+        MMProcEntry *e = &m->proc_table[i];
+        if (e->pid > 0 && (e->gen == keep_a || e->gen == keep_b)) {
+            size_t slot = mm_pid_hash(e->pid, mask);
+            while (nt[slot].pid != 0) slot = (slot + 1) & mask;
+            nt[slot] = *e;
+            used++;
+        }
+    }
+    free(m->proc_table);
+    m->proc_table = nt;
+    m->proc_table_cap = new_cap;
+    m->proc_table_used = used;
+}
+
+static MMProcEntry *mm_proc_table_upsert(MMSystemMonitor *m, pid_t pid, uint32_t curr_gen, uint32_t prev_gen, bool *out_found_prev) {
+    *out_found_prev = false;
+    if (!mm_proc_table_ensure(m)) return NULL;
+
+    if (m->proc_table_used * 10 >= m->proc_table_cap * 6) {
+        size_t live = 0;
+        for (size_t i = 0; i < m->proc_table_cap; i++) {
+            const MMProcEntry *e = &m->proc_table[i];
+            if (e->pid > 0 && (e->gen == curr_gen || e->gen == prev_gen)) live++;
+        }
+        size_t target_cap = (live * 10 >= m->proc_table_cap * 6)
+            ? (m->proc_table_cap * 2)
+            : m->proc_table_cap;
+        mm_proc_table_rehash(m, target_cap);
+    }
+
+    size_t mask = m->proc_table_cap - 1;
+    size_t slot = mm_pid_hash(pid, mask);
+    MMProcEntry *reusable = NULL;
+
+    for (size_t probe = 0; probe < m->proc_table_cap; probe++) {
+        MMProcEntry *e = &m->proc_table[slot];
+        if (e->pid == 0) {
+            MMProcEntry *dst = reusable ? reusable : e;
+            if (!reusable) m->proc_table_used++;
+            dst->pid = pid;
+            return dst;
+        }
+        if (e->pid == pid) {
+            if (e->gen == prev_gen) *out_found_prev = true;
+            return e;
+        }
+        if (!reusable && e->gen != curr_gen && e->gen != prev_gen) reusable = e;
+        slot = (slot + 1) & mask;
+    }
+    if (reusable) {
+        reusable->pid = pid;
+        return reusable;
+    }
+    return NULL;
+}
+
+// MARK: - Lifecycle
+
+MMSystemMonitor *mm_monitor_create(void) {
+    MMSystemMonitor *m = (MMSystemMonitor *)calloc(1, sizeof(MMSystemMonitor));
+    if (!m) return NULL;
+
+    m->host_port = mach_host_self();
+    m->is_root = (geteuid() == 0);
+    m->current_uid = (uint32_t)getuid();
+
+    if (!mm_read_sysctl_string("machdep.cpu.brand_string", m->snap.chipName, sizeof(m->snap.chipName))) {
+        strncpy(m->snap.chipName, "Mac", sizeof(m->snap.chipName) - 1);
+    }
+
+    int ncpu = 1;
+    size_t ncpu_sz = sizeof(ncpu);
+    if (sysctlbyname("hw.logicalcpu", &ncpu, &ncpu_sz, NULL, 0) != 0 || ncpu < 1) {
+        ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
+        if (ncpu < 1) ncpu = 1;
+    }
+    m->snap.coreCount = ncpu;
+    // Apple Silicon cluster sizes: perflevel0 = Performance,
+    // perflevel1 = Efficiency. Absent on Intel; only trusted when the
+    // two levels add up to the logical CPU count.
+    {
+        int perf = 0, eff = 0;
+        size_t perf_sz = sizeof(perf), eff_sz = sizeof(eff);
+        if (sysctlbyname("hw.perflevel0.logicalcpu", &perf, &perf_sz, NULL, 0) == 0 &&
+            sysctlbyname("hw.perflevel1.logicalcpu", &eff, &eff_sz, NULL, 0) == 0 &&
+            perf > 0 && eff > 0 && perf + eff == ncpu) {
+            m->snap.perfCoreCount = perf;
+            m->snap.effCoreCount = eff;
+        }
+    }
+    m->snap.memoryPressure = MMMemoryPressureNormal;
+    strncpy(m->snap.netInterface, "-", sizeof(m->snap.netInterface) - 1);
+    strncpy(m->snap.netIPAddress, "-", sizeof(m->snap.netIPAddress) - 1);
+    strncpy(m->snap.wifiInterface, "en0", sizeof(m->snap.wifiInterface) - 1);
+    strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
+
+    vm_size_t ps = 0;
+    m->vm_page_size = (host_page_size(m->host_port, &ps) == KERN_SUCCESS && ps > 0) ? (double)ps : 16384.0;
+
+    uint64_t memsize = 0;
+    size_t mem_sz = sizeof(memsize);
+    if (sysctlbyname("hw.memsize", &memsize, &mem_sz, NULL, 0) == 0) {
+        m->physical_memory_bytes = memsize;
+    }
+
+    m->last_cpu_uptime = -1000.0;
+    m->last_disk_uptime = -1000.0;
+    m->last_ip_uptime = -1000.0;
+    m->last_battery_uptime = -1000.0;
+    m->last_temp_uptime = -1000.0;
+
+    m->battery_service = IOServiceGetMatchingService(MM_IO_MAIN_PORT, IOServiceMatching("AppleSmartBattery"));
+    m->gpu_service = mm_find_best_gpu_service();
+    if (m->gpu_service != 0) {
+        // gpuAvailable is set by mm_update_gpu once utilization is read.
+        CFTypeRef cores_ref = IORegistryEntryCreateCFProperty(m->gpu_service, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
+        if (cores_ref) {
+            int64_t c = 0;
+            if (mm_cfnumber_to_int64(cores_ref, &c) && c > 0) m->snap.gpuCoreCount = (int)c;
+            CFRelease(cores_ref);
+        }
+    }
+
+    mm_setup_hid_temp_client(m);
+    if (m->battery_service == 0) mm_setup_ioreport(m);
+    return m;
+}
+
+void mm_monitor_destroy(MMSystemMonitor *m) {
+    if (!m) return;
+    if (m->prev_cpu_info) {
+        vm_size_t sz = (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t);
+        vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info, sz);
+    }
+    if (m->battery_service != 0) IOObjectRelease(m->battery_service);
+    if (m->gpu_service != 0) IOObjectRelease(m->gpu_service);
+    if (m->host_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self_, m->host_port);
+    for (int i = 0; i < m->temp_service_count; i++) {
+        if (m->temp_services[i]) CFRelease(m->temp_services[i]);
+    }
+    if (m->hid_client) CFRelease(m->hid_client);
+    if (m->ioreport_prev_sample) CFRelease(m->ioreport_prev_sample);
+    if (m->ioreport_subbed_channels) CFRelease(m->ioreport_subbed_channels);
+    if (m->ioreport_subscription) CFRelease((CFTypeRef)m->ioreport_subscription);
+    free(m->net_sysctl_buf);
+    free(m->proc_table);
+    free(m->pids_buf);
+    free(m);
+}
+
+void mm_monitor_reset_histories(MMSystemMonitor *m) {
+    if (!m) return;
+    m->snap.cpuHistoryCount = 0;
+    m->snap.gpuHistoryCount = 0;
+    m->snap.memHistoryCount = 0;
+    m->snap.netHistoryCount = 0;
+    m->snap.wifiHistoryCount = 0;
+}
+
+bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m) {
+    if (!m) return false;
+    double now = mm_uptime_seconds();
+    return !m->has_prev_net || m->last_net_uptime <= 0.0 || (now - m->last_net_uptime) > 6.0;
+}
+
+void mm_monitor_handle_wake(MMSystemMonitor *m) {
+    if (!m) return;
+    m->last_cpu_uptime = -1000.0;
+    m->last_net_uptime = 0.0;
+    m->last_proc_mach_time = 0;
+    m->last_proc_uptime = 0.0;
+    m->last_temp_uptime = -1000.0;
+    m->last_battery_uptime = -1000.0;
+    if (m->ioreport_prev_sample) {
+        CFRelease(m->ioreport_prev_sample);
+        m->ioreport_prev_sample = NULL;
+    }
+    m->ioreport_prev_uptime = 0.0;
+    m->proc_gen += 2;
+    mm_monitor_reset_histories(m);
+}
+
+void mm_monitor_record_wifi(MMSystemMonitor *m,
+                            bool power_on,
+                            bool connected,
+                            int rssi,
+                            int noise,
+                            double tx_rate_mbps,
+                            const char *iface_name,
+                            bool push_history) {
+    if (!m) return;
+    m->snap.wifiPowerOn = power_on;
+    m->snap.wifiConnected = connected;
+    m->snap.wifiRSSI = rssi;
+    m->snap.wifiNoise = noise;
+    m->snap.wifiTxRateMbps = tx_rate_mbps;
+    if (iface_name && iface_name[0] != '\0') {
+        if (strcmp(m->snap.wifiInterface, iface_name) != 0) {
+            strncpy(m->snap.wifiInterface, iface_name, sizeof(m->snap.wifiInterface) - 1);
+            m->snap.wifiInterface[sizeof(m->snap.wifiInterface) - 1] = '\0';
+            strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
+            m->snap.wifiIPAddress[sizeof(m->snap.wifiIPAddress) - 1] = '\0';
+        }
+    }
+    if (!power_on || !connected) {
+        strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
+        m->snap.wifiIPAddress[sizeof(m->snap.wifiIPAddress) - 1] = '\0';
+    }
+    if (push_history) {
+        double norm = 0.0;
+        if (power_on && connected && rssi < 0) {
+            // Map -100 dBm .. -30 dBm -> 0 .. 100
+            norm = mm_clamp(((double)(rssi + 100) / 70.0) * 100.0, 5.0, 100.0);
+        }
+        mm_history_push(m->snap.wifiHistory, &m->snap.wifiHistoryCount, norm);
+    }
+}
+
+// MARK: - Samplers
+
+static void mm_update_temperature(MMSystemMonitor *m) {
+    if (m->temp_service_count <= 0 || !m->hid_copy_event || !m->hid_get_float_value) {
+        m->snap.hasCpuTemp = false;
+        return;
+    }
+    const int64_t kHIDEventTypeTemperature = 15;
+    const uint32_t kHIDTemperatureField = (15u << 16);
+
+    double sum = 0.0;
+    int valid = 0;
+    for (int i = 0; i < m->temp_service_count; i++) {
+        CFTypeRef event = m->hid_copy_event(m->temp_services[i], kHIDEventTypeTemperature, 0, 0);
+        if (!event) continue;
+        double temp = m->hid_get_float_value(event, kHIDTemperatureField);
+        CFRelease(event);
+        if (temp > 10.0 && temp < 130.0) {
+            sum += temp;
+            valid++;
+        }
+    }
+    if (valid > 0) {
+        m->snap.hasCpuTemp = true;
+        m->snap.cpuTempC = sum / (double)valid;
+    } else {
+        m->snap.hasCpuTemp = false;
+    }
+}
+
+
+// MARK: - IOReport SoC power (desktop)
+
+static void mm_setup_ioreport(MMSystemMonitor *m) {
+    void *lib = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return;
+    MMIOReportCopyChannelsInGroupFunc copy_channels =
+        (MMIOReportCopyChannelsInGroupFunc)dlsym(lib, "IOReportCopyChannelsInGroup");
+    MMIOReportCreateSubscriptionFunc create_subscription =
+        (MMIOReportCreateSubscriptionFunc)dlsym(lib, "IOReportCreateSubscription");
+    m->ioreport_create_samples =
+        (MMIOReportCreateSamplesFunc)dlsym(lib, "IOReportCreateSamples");
+    m->ioreport_create_samples_delta =
+        (MMIOReportCreateSamplesDeltaFunc)dlsym(lib, "IOReportCreateSamplesDelta");
+    m->ioreport_channel_name =
+        (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetChannelName");
+    m->ioreport_channel_unit =
+        (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetUnitLabel");
+    m->ioreport_simple_value =
+        (MMIOReportSimpleGetIntegerValueFunc)dlsym(lib, "IOReportSimpleGetIntegerValue");
+    if (!copy_channels || !create_subscription || !m->ioreport_create_samples ||
+        !m->ioreport_create_samples_delta || !m->ioreport_channel_name ||
+        !m->ioreport_simple_value) {
+        return;
+    }
+    CFDictionaryRef channels = copy_channels(CFSTR("Energy Model"), NULL, 0, 0, 0);
+    if (!channels) return;
+    CFMutableDictionaryRef desired =
+        CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
+    CFRelease(channels);
+    if (!desired) return;
+    CFMutableDictionaryRef subbed = NULL;
+    void *subscription = create_subscription(NULL, desired, &subbed, 0, NULL);
+    CFRelease(desired);
+    if (!subscription || !subbed) {
+        if (subbed) CFRelease(subbed);
+        return;
+    }
+    m->ioreport_subscription = subscription;
+    m->ioreport_subbed_channels = subbed;
+    // Prime the baseline so the first power update has a delta.
+    m->ioreport_prev_sample = m->ioreport_create_samples(subscription, subbed, NULL);
+    m->ioreport_prev_uptime = mm_uptime_seconds();
+}
+
+static bool mm_has_suffix(const char *s, const char *suffix) {
+    size_t sl = strlen(s), xl = strlen(suffix);
+    return sl >= xl && strcmp(s + sl - xl, suffix) == 0;
+}
+
+// Joules per unit for an Energy Model channel. Units differ per channel
+// (GPU Energy reports nJ, CPU/ANE/DRAM report mJ), so the channel's own
+// unit label decides; mJ is the documented default on M1-M4 when absent.
+static double mm_energy_unit_scale(const char *unit) {
+    if (!unit || unit[0] == '\0') return 1e-3;
+    if (strcmp(unit, "J") == 0) return 1.0;
+    if (strcmp(unit, "mJ") == 0) return 1e-3;
+    if (strcmp(unit, "uJ") == 0 || strstr(unit, "J") == unit + strlen(unit) - 1) {
+        // µJ arrives as UTF-8; anything else ending in J that is not
+        // J/mJ/nJ is treated as microjoules.
+        if (strcmp(unit, "nJ") == 0) return 1e-9;
+        return 1e-6;
+    }
+    if (strcmp(unit, "nJ") == 0) return 1e-9;
+    return 1e-3;
+}
+
+static void mm_update_ioreport_power(MMSystemMonitor *m) {
+    if (!m->ioreport_subscription || !m->ioreport_subbed_channels) return;
+    double now = mm_uptime_seconds();
+    if (m->ioreport_prev_sample) {
+        double elapsed_pre = now - m->ioreport_prev_uptime;
+        // Keep the existing baseline when called again within 0.5s (e.g. first
+        // launch sample or immediate popover click) instead of starving deltas.
+        if (elapsed_pre >= 0.0 && elapsed_pre < 0.5) return;
+    }
+
+    CFDictionaryRef sample =
+        m->ioreport_create_samples(m->ioreport_subscription,
+                                   m->ioreport_subbed_channels, NULL);
+    if (!sample) return;
+    if (!m->ioreport_prev_sample) {
+        m->ioreport_prev_sample = sample;
+        m->ioreport_prev_uptime = now;
+        return;
+    }
+    double elapsed = now - m->ioreport_prev_uptime;
+    if (elapsed < 0.5 || elapsed > 60.0) {
+        CFRelease(m->ioreport_prev_sample);
+        m->ioreport_prev_sample = sample;
+        m->ioreport_prev_uptime = now;
+        return;
+    }
+    CFDictionaryRef delta =
+        m->ioreport_create_samples_delta(m->ioreport_prev_sample, sample, NULL);
+    CFRelease(m->ioreport_prev_sample);
+    m->ioreport_prev_sample = sample;
+    m->ioreport_prev_uptime = now;
+    if (!delta) return;
+
+    double cpu_j = 0.0, gpu_j = 0.0, ane_j = 0.0, dram_j = 0.0;
+    bool saw_gpu_energy = false;
+    double gpu_fallback_j = 0.0;
+    CFArrayRef items = (CFArrayRef)CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
+    if (items && CFGetTypeID(items) == CFArrayGetTypeID()) {
+        CFIndex count = CFArrayGetCount(items);
+        for (CFIndex i = 0; i < count; i++) {
+            CFDictionaryRef channel = (CFDictionaryRef)CFArrayGetValueAtIndex(items, i);
+            if (!channel || CFGetTypeID(channel) != CFDictionaryGetTypeID()) continue;
+            CFStringRef name_ref = m->ioreport_channel_name(channel);
+            if (!name_ref) continue;
+            char name[128];
+            if (!CFStringGetCString(name_ref, name, sizeof(name), kCFStringEncodingUTF8)) continue;
+
+            int kind = 0; // 1 CPU, 2 GPU, 3 ANE, 4 DRAM, 5 GPU fallback
+            if (mm_has_suffix(name, "CPU Energy")) kind = 1;
+            else if (strcmp(name, "GPU Energy") == 0) kind = 2;
+            else if (strncmp(name, "ANE", 3) == 0) kind = 3;
+            else if (strncmp(name, "DRAM", 4) == 0) kind = 4;
+            else if (strcmp(name, "GPU") == 0) kind = 5;
+            else continue;
+
+            double scale = 1e-3;
+            if (m->ioreport_channel_unit) {
+                CFStringRef unit_ref = m->ioreport_channel_unit(channel);
+                char unit[32] = "";
+                if (unit_ref && CFStringGetCString(unit_ref, unit, sizeof(unit), kCFStringEncodingUTF8)) {
+                    size_t ulen = strlen(unit);
+                    while (ulen > 0 && isspace((unsigned char)unit[ulen - 1])) unit[--ulen] = '\0';
+                }
+                scale = mm_energy_unit_scale(unit);
+            }
+            double joules = (double)m->ioreport_simple_value(channel, 0) * scale;
+            if (joules < 0.0) joules = 0.0;
+            switch (kind) {
+                case 1: cpu_j += joules; break;
+                case 2: gpu_j += joules; saw_gpu_energy = true; break;
+                case 3: ane_j += joules; break;
+                case 4: dram_j += joules; break;
+                case 5: gpu_fallback_j += joules; break;
+            }
+        }
+    }
+    CFRelease(delta);
+    if (!saw_gpu_energy) gpu_j = gpu_fallback_j;
+
+    double total_w = (cpu_j + gpu_j + ane_j + dram_j) / elapsed;
+    if (total_w <= 0.01) {
+        // Channels present but not updating (seen for unprivileged readers
+        // on some macOS versions): report unavailable rather than 0.0W.
+        m->snap.hasSystemPower = false;
+        m->snap.systemPowerW = 0.0;
+        m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
+        m->snap.anePowerW = m->snap.dramPowerW = 0.0;
+        return;
+    }
+    m->snap.hasSystemPower = true;
+    m->snap.systemPowerW = total_w;
+    m->snap.cpuPowerW = cpu_j / elapsed;
+    m->snap.gpuPowerW = gpu_j / elapsed;
+    m->snap.anePowerW = ane_j / elapsed;
+    m->snap.dramPowerW = dram_j / elapsed;
+}
+
+static void mm_update_battery_and_power(MMSystemMonitor *m) {
+    if (m->battery_service == 0) {
+        // Desktop (Mac mini): no battery, SoC power from IOReport.
+        m->snap.hasBattery = false;
+        m->snap.batteryPercent = 0;
+        m->snap.batteryPluggedIn = false;
+        m->snap.batteryCharging = false;
+        mm_update_ioreport_power(m);
+        return;
+    }
+
+    // Battery percentage & charging state
+    CFTypeRef cur_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("CurrentCapacity"), kCFAllocatorDefault, 0);
+    CFTypeRef max_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("MaxCapacity"), kCFAllocatorDefault, 0);
+    int64_t cur_val = 0, max_val = 0;
+    bool ok_cur = cur_ref && mm_cfnumber_to_int64(cur_ref, &cur_val);
+    bool ok_max = max_ref && mm_cfnumber_to_int64(max_ref, &max_val);
+    if (cur_ref) CFRelease(cur_ref);
+    if (max_ref) CFRelease(max_ref);
+
+    if (ok_cur && ok_max && max_val > 0) {
+        m->snap.hasBattery = true;
+        int pct = (int)llround(((double)cur_val * 100.0) / (double)max_val);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        m->snap.batteryPercent = pct;
+    } else {
+        m->snap.hasBattery = false;
+        m->snap.batteryPercent = 0;
+    }
+
+    // Reset flags so missing properties never leave stale state
+    m->snap.batteryPluggedIn = false;
+    bool plugged_known = false;
+    CFTypeRef ext_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("ExternalConnected"), kCFAllocatorDefault, 0);
+    if (ext_ref) {
+        bool b = false;
+        if (mm_cfboolean_value(ext_ref, &b)) {
+            m->snap.batteryPluggedIn = b;
+            plugged_known = true;
+        }
+        CFRelease(ext_ref);
+    }
+
+    m->snap.batteryCharging = false;
+    CFTypeRef chg_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("IsCharging"), kCFAllocatorDefault, 0);
+    if (chg_ref) {
+        bool b = false;
+        if (mm_cfboolean_value(chg_ref, &b)) m->snap.batteryCharging = b;
+        CFRelease(chg_ref);
+    }
+
+    // Power draw (W)
+    bool got_watts = false;
+    double watts = 0.0;
+    CFTypeRef prop = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("PowerTelemetryData"), kCFAllocatorDefault, 0);
+    if (prop) {
+        if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
+            CFDictionaryRef dict = (CFDictionaryRef)prop;
+            double mw = 0.0;
+            if (mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("SystemLoad")), &mw) && mw > 0.0) {
+                watts = mw / 1000.0;
+                got_watts = true;
+            } else if (plugged_known && m->snap.batteryPluggedIn &&
+                       mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("SystemPowerIn")), &mw) &&
+                       mw > 0.0) {
+                watts = mw / 1000.0;
+                got_watts = true;
+            }
+        }
+        CFRelease(prop);
+    }
+    if (!got_watts && plugged_known && !m->snap.batteryPluggedIn) {
+        // On battery, discharge current x voltage is the system draw. While
+        // plugged in it is charging current, not system load.
+        CFTypeRef amp_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("InstantAmperage"), kCFAllocatorDefault, 0);
+        CFTypeRef volt_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("Voltage"), kCFAllocatorDefault, 0);
+        int64_t signed_ma = 0;
+        double volt_mv = 0.0;
+        if (amp_ref && volt_ref && mm_cfnumber_to_int64(amp_ref, &signed_ma) &&
+            mm_cfnumber_to_double(volt_ref, &volt_mv) && volt_mv > 0.0 && signed_ma != 0) {
+            watts = fabs((double)signed_ma * volt_mv) / 1e6;
+            got_watts = true;
+        }
+        if (amp_ref) CFRelease(amp_ref);
+        if (volt_ref) CFRelease(volt_ref);
+    }
+    if (got_watts && watts > 0.0 && watts < 500.0) {
+        m->snap.hasSystemPower = true;
+        m->snap.systemPowerW = watts;
+    } else {
+        m->snap.hasSystemPower = false;
+        m->snap.systemPowerW = 0.0;
+    }
+}
+
+static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
+    bool found = false;
+    if (m->gpu_service != 0) {
+        CFTypeRef prop = IORegistryEntryCreateCFProperty(m->gpu_service, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+        if (prop) {
+            if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
+                CFDictionaryRef dict = (CFDictionaryRef)prop;
+                double v = 0.0;
+                if (mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("Device Utilization %")), &v)) {
+                    m->snap.gpuUsage = mm_clamp(v, 0.0, 100.0);
+                    found = true;
+                }
+            }
+            CFRelease(prop);
+        }
+    }
+    m->snap.gpuAvailable = found;
+    if (!found) m->snap.gpuUsage = 0.0;
+    // Always push when asked, even with no GPU service, so the GPU count
+    // can never diverge from the other series.
+    if (push_history) {
+        mm_history_push(m->snap.gpuHistory, &m->snap.gpuHistoryCount, m->snap.gpuUsage);
+    }
+}
+
+static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime) {
+    // Avoid noisy readings on very short sampling windows (< 0.4s)
+    if (m->prev_cpu_info && (now_uptime - m->last_cpu_uptime) < 0.4) {
+        if (push_history) {
+            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+        }
+        return;
+    }
+
+    natural_t num_cpus = 0;
+    processor_info_array_t info = NULL;
+    mach_msg_type_number_t num_info = 0;
+
+    if (host_processor_info(m->host_port, PROCESSOR_CPU_LOAD_INFO, &num_cpus, &info, &num_info) != KERN_SUCCESS || !info) {
+        if (push_history) {
+            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+        }
+        return;
+    }
+    m->last_cpu_uptime = now_uptime;
+
+    double total_user = 0.0, total_sys = 0.0, total_all = 0.0;
+    if (m->prev_cpu_info) {
+        int curr_max = (int)(num_info / CPU_STATE_MAX);
+        int prev_max = (int)(m->prev_cpu_info_count / CPU_STATE_MAX);
+        int safe_count = (int)num_cpus;
+        if (curr_max < safe_count) safe_count = curr_max;
+        if (prev_max < safe_count) safe_count = prev_max;
+
+        int core_cap = safe_count < MM_MAX_CORES ? safe_count : MM_MAX_CORES;
+        m->snap.cpuCoreCount = core_cap;
+        for (int i = 0; i < safe_count; i++) {
+            int off = CPU_STATE_MAX * i;
+            double user = (double)((uint32_t)info[off + CPU_STATE_USER]   - (uint32_t)m->prev_cpu_info[off + CPU_STATE_USER]);
+            double sys  = (double)((uint32_t)info[off + CPU_STATE_SYSTEM] - (uint32_t)m->prev_cpu_info[off + CPU_STATE_SYSTEM]);
+            double nice = (double)((uint32_t)info[off + CPU_STATE_NICE]   - (uint32_t)m->prev_cpu_info[off + CPU_STATE_NICE]);
+            double idle = (double)((uint32_t)info[off + CPU_STATE_IDLE]   - (uint32_t)m->prev_cpu_info[off + CPU_STATE_IDLE]);
+            total_user += user + nice;
+            total_sys  += sys;
+            total_all  += user + sys + nice + idle;
+            if (i < core_cap) {
+                double core_all = user + sys + nice + idle;
+                m->snap.cpuCorePercent[i] = (core_all > 0.0)
+                    ? mm_clamp(((user + nice + sys) / core_all) * 100.0, 0.0, 100.0)
+                    : 0.0;
+            }
+        }
+        vm_size_t prev_sz = (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t);
+        vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info, prev_sz);
+    }
+
+    m->prev_cpu_info = info;
+    m->prev_cpu_info_count = num_info;
+
+    if (total_all > 0.0) {
+        m->snap.cpuUserPercent = mm_clamp((total_user / total_all) * 100.0, 0.0, 100.0);
+        m->snap.cpuSysPercent  = mm_clamp((total_sys  / total_all) * 100.0, 0.0, 100.0);
+        m->snap.cpuUsage       = mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0);
+    }
+    if (push_history) {
+        mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+    }
+}
+
+static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
+    vm_statistics64_data_t stats;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(m->host_port, HOST_VM_INFO64, (host_info64_t)&stats, &count) != KERN_SUCCESS) {
+        if (push_history) {
+            mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, m->snap.memoryPercent);
+        }
+        return;
+    }
+
+    uint64_t app_pages = (stats.internal_page_count >= stats.purgeable_count)
+        ? (stats.internal_page_count - stats.purgeable_count) : 0;
+    double total_bytes = (double)m->physical_memory_bytes;
+    double used_bytes = ((double)app_pages + (double)stats.wire_count + (double)stats.compressor_page_count) * m->vm_page_size;
+    if (total_bytes > 0.0 && used_bytes > total_bytes) used_bytes = total_bytes;
+
+    const double gb = 1073741824.0;
+    m->snap.memoryTotalGB = total_bytes / gb;
+    m->snap.memoryUsedGB  = used_bytes / gb;
+    m->snap.memoryPercent = (total_bytes > 0.0) ? mm_clamp((used_bytes / total_bytes) * 100.0, 0.0, 100.0) : 0.0;
+    m->snap.memAppGB        = (double)app_pages * m->vm_page_size / gb;
+    m->snap.memWiredGB      = (double)stats.wire_count * m->vm_page_size / gb;
+    m->snap.memCompressedGB = (double)stats.compressor_page_count * m->vm_page_size / gb;
+    m->snap.memCachedGB     = (double)(stats.external_page_count + stats.purgeable_count) * m->vm_page_size / gb;
+    m->snap.memFreeGB       = (double)stats.free_count * m->vm_page_size / gb;
+
+    struct xsw_usage swap;
+    size_t swap_sz = sizeof(swap);
+    if (sysctlbyname("vm.swapusage", &swap, &swap_sz, NULL, 0) == 0) {
+        m->snap.swapUsedGB  = (double)swap.xsu_used / gb;
+        m->snap.swapTotalGB = (double)swap.xsu_total / gb;
+    }
+
+    int32_t pressure_raw = 1;
+    size_t pressure_sz = sizeof(pressure_raw);
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure_raw, &pressure_sz, NULL, 0) == 0) {
+        if (pressure_raw == MMMemoryPressureCritical)      m->snap.memoryPressure = MMMemoryPressureCritical;
+        else if (pressure_raw == MMMemoryPressureWarning)  m->snap.memoryPressure = MMMemoryPressureWarning;
+        else                                               m->snap.memoryPressure = MMMemoryPressureNormal;
+    }
+
+    if (push_history) {
+        mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, m->snap.memoryPercent);
+    }
+}
+
+static void mm_update_disk(MMSystemMonitor *m) {
+    CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, CFSTR("/"), kCFURLPOSIXPathStyle, true);
+    if (!url) return;
+
+    CFTypeRef total_ref = NULL, avail_ref = NULL;
+    int64_t total_val = 0, avail_val = 0;
+    bool ok_total = false, ok_avail = false;
+
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeTotalCapacityKey, &total_ref, NULL) && total_ref) {
+        ok_total = mm_cfnumber_to_int64(total_ref, &total_val);
+        CFRelease(total_ref);
+    }
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &avail_ref, NULL) && avail_ref) {
+        ok_avail = mm_cfnumber_to_int64(avail_ref, &avail_val);
+        CFRelease(avail_ref);
+    } else if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityKey, &avail_ref, NULL) && avail_ref) {
+        ok_avail = mm_cfnumber_to_int64(avail_ref, &avail_val);
+        CFRelease(avail_ref);
+    }
+    CFRelease(url);
+
+    if (!ok_total || !ok_avail || total_val <= 0) return;
+    int64_t used_val = total_val - avail_val;
+    if (used_val < 0) used_val = 0;
+
+    m->snap.diskTotalGB = (double)total_val / 1e9;
+    m->snap.diskUsedGB  = (double)used_val / 1e9;
+    m->snap.diskFreeGB  = m->snap.diskTotalGB - m->snap.diskUsedGB;
+    if (m->snap.diskFreeGB < 0.0) m->snap.diskFreeGB = 0.0;
+    m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
+}
+
+static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index) {
+    for (int i = 0; i < m->net_iface_count; i++) {
+        if (m->net_ifaces[i].index == index) return &m->net_ifaces[i];
+    }
+    if (m->net_iface_count >= MM_MAX_NET_IFACES) return NULL;
+    char name_buf[IFNAMSIZ] = {0};
+    if (!if_indextoname((unsigned int)index, name_buf)) return NULL;
+
+    MMNetIfaceEntry *e = &m->net_ifaces[m->net_iface_count++];
+    memset(e, 0, sizeof(*e));
+    e->index = index;
+    strncpy(e->name, name_buf, sizeof(e->name) - 1);
+    e->is_physical = mm_is_physical_iface(e->name);
+    return e;
+}
+
+// The interface carrying the default route, per configd. Empty when there
+// is no default route.
+static void mm_primary_interface_name(char *out, size_t out_len) {
+    out[0] = '\0';
+    // Created once and kept: this runs on the sampler queue only.
+    static SCDynamicStoreRef store = NULL;
+    if (!store) store = SCDynamicStoreCreate(NULL, CFSTR("MiniMonitor"), NULL, NULL);
+    if (!store) return;
+    CFDictionaryRef global = (CFDictionaryRef)SCDynamicStoreCopyValue(
+        store, CFSTR("State:/Network/Global/IPv4"));
+    if (global) {
+        if (CFGetTypeID(global) == CFDictionaryGetTypeID()) {
+            CFStringRef primary = (CFStringRef)CFDictionaryGetValue(
+                global, CFSTR("PrimaryInterface"));
+            if (primary && CFGetTypeID(primary) == CFStringGetTypeID()) {
+                CFStringGetCString(primary, out, (CFIndex)out_len, kCFStringEncodingUTF8);
+            }
+        }
+        CFRelease(global);
+    }
+}
+
+static MMNetInterfaceType mm_interface_type_for_bsd(const char *bsd_name,
+                                                    const char *wifi_name) {
+    if (!bsd_name || bsd_name[0] == '\0' || strcmp(bsd_name, "-") == 0) {
+        return MMNetInterfaceUnknown;
+    }
+    // Sampler-queue-only cache: a BSD name's interface type is stable, so
+    // the CopyAll walk only repeats for a name not seen before.
+    static char cached_names[8][32];
+    static MMNetInterfaceType cached_types[8];
+    static int cached_next = 0;
+    for (int i = 0; i < 8; i++) {
+        if (cached_types[i] != MMNetInterfaceUnknown &&
+            strcmp(cached_names[i], bsd_name) == 0) {
+            return cached_types[i];
+        }
+    }
+    MMNetInterfaceType result = MMNetInterfaceUnknown;
+    CFArrayRef interfaces = SCNetworkInterfaceCopyAll();
+    if (interfaces) {
+        MMNetInterfaceType found = MMNetInterfaceUnknown;
+        CFIndex count = CFArrayGetCount(interfaces);
+        for (CFIndex i = 0; i < count; i++) {
+            SCNetworkInterfaceRef iface =
+                (SCNetworkInterfaceRef)CFArrayGetValueAtIndex(interfaces, i);
+            CFStringRef bsd = SCNetworkInterfaceGetBSDName(iface);
+            if (!bsd) continue;
+            char name_buf[32];
+            if (!CFStringGetCString(bsd, name_buf, sizeof(name_buf), kCFStringEncodingUTF8)) continue;
+            if (strcmp(name_buf, bsd_name) != 0) continue;
+            CFStringRef type = SCNetworkInterfaceGetInterfaceType(iface);
+            if (type && CFStringCompare(type, kSCNetworkInterfaceTypeIEEE80211, 0) == kCFCompareEqualTo) {
+                found = MMNetInterfaceWiFi;
+            } else if (type && CFStringCompare(type, kSCNetworkInterfaceTypeEthernet, 0) == kCFCompareEqualTo) {
+                found = MMNetInterfaceEthernet;
+            } else if (type && CFStringCompare(type, kSCNetworkInterfaceTypeWWAN, 0) == kCFCompareEqualTo) {
+                found = MMNetInterfaceCellular;
+            } else {
+                found = MMNetInterfaceOther;
+            }
+            break;
+        }
+        CFRelease(interfaces);
+        result = found;
+    }
+    if (result == MMNetInterfaceUnknown) {
+        // Fallback when SystemConfiguration has no entry (e.g. VPN-only):
+        // the Wi-Fi interface name is known exactly from CoreWLAN.
+        if (wifi_name && wifi_name[0] != '\0' && strcmp(bsd_name, wifi_name) == 0) {
+            result = MMNetInterfaceWiFi;
+        } else if (strncmp(bsd_name, "pdp_ip", 6) == 0) {
+            result = MMNetInterfaceCellular;
+        } else {
+            result = MMNetInterfaceOther;
+        }
+    }
+    strncpy(cached_names[cached_next], bsd_name, sizeof(cached_names[cached_next]) - 1);
+    cached_names[cached_next][sizeof(cached_names[cached_next]) - 1] = '\0';
+    cached_types[cached_next] = result;
+    cached_next = (cached_next + 1) % 8;
+    return result;
+}
+
+static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double now_uptime) {
+    m->last_ip_uptime = now_uptime;
+    char primary_iface[32];
+    mm_primary_interface_name(primary_iface, sizeof(primary_iface));
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0 || !ifaddr) return;
+
+    char best_iface[32] = "-", best_ip[64] = "-";
+    int best_tier = -1;
+    uint64_t best_traffic = 0;
+
+    char best_wifi_ip[64] = "-";
+    int best_wifi_tier = -1;
+
+    char best_eth_iface[32] = "-", best_eth_ip[64] = "-";
+    uint64_t best_eth_traffic = 0;
+
+    const unsigned int req_flags = (unsigned int)(IFF_UP | IFF_RUNNING);
+    const unsigned int lo_flag = (unsigned int)IFF_LOOPBACK;
+    char host[NI_MAXHOST];
+
+    for (struct ifaddrs *p = ifaddr; p != NULL; p = p->ifa_next) {
+        if (!p->ifa_name || !p->ifa_addr) continue;
+        if ((p->ifa_flags & lo_flag) != 0 || (p->ifa_flags & req_flags) != req_flags) continue;
+        if (p->ifa_addr->sa_family != AF_INET) continue;
+
+        host[0] = '\0';
+        if (getnameinfo(p->ifa_addr, (socklen_t)p->ifa_addr->sa_len, host, (socklen_t)sizeof(host), NULL, 0, NI_NUMERICHOST) != 0) {
+            continue;
+        }
+        bool is_ll = (strncmp(host, "169.254.", 8) == 0);
+        bool is_phys = mm_is_physical_iface(p->ifa_name);
+        int tier = (is_phys && !is_ll) ? 2 : (!is_ll ? 1 : 0);
+        // The default-route interface wins over the traffic heuristic, so
+        // an Ethernet primary is not masked by a busier-looking Wi-Fi.
+        if (!is_ll && primary_iface[0] != '\0' && strcmp(p->ifa_name, primary_iface) == 0) {
+            tier = 3;
+        }
+
+        if (m->snap.wifiInterface[0] != '\0' && strcmp(p->ifa_name, m->snap.wifiInterface) == 0) {
+            int wtier = is_ll ? 0 : 1;
+            if (wtier > best_wifi_tier) {
+                best_wifi_tier = wtier;
+                strncpy(best_wifi_ip, host, sizeof(best_wifi_ip) - 1);
+                best_wifi_ip[sizeof(best_wifi_ip) - 1] = '\0';
+            }
+        }
+
+        uint64_t traffic = 0;
+        for (int i = 0; i < m->net_iface_count; i++) {
+            MMNetIfaceEntry *e = &m->net_ifaces[i];
+            if (e->seen_this_tick && (!use_physical || e->is_physical) && strcmp(e->name, p->ifa_name) == 0) {
+                traffic = e->curr_in + e->curr_out;
+                break;
+            }
+        }
+        if (tier > best_tier || (tier == best_tier && traffic >= best_traffic)) {
+            best_tier = tier; best_traffic = traffic;
+            strncpy(best_iface, p->ifa_name, sizeof(best_iface) - 1); best_iface[sizeof(best_iface) - 1] = '\0';
+            strncpy(best_ip, host, sizeof(best_ip) - 1); best_ip[sizeof(best_ip) - 1] = '\0';
+        }
+
+        // Best Ethernet interface regardless of primary, for the
+        // both-connected display. Type comes from SystemConfiguration
+        // (cached), not from the interface name.
+        if (!is_ll && is_phys &&
+            mm_interface_type_for_bsd(p->ifa_name, m->snap.wifiInterface) == MMNetInterfaceEthernet &&
+            traffic >= best_eth_traffic) {
+            best_eth_traffic = traffic;
+            strncpy(best_eth_iface, p->ifa_name, sizeof(best_eth_iface) - 1);
+            best_eth_iface[sizeof(best_eth_iface) - 1] = '\0';
+            strncpy(best_eth_ip, host, sizeof(best_eth_ip) - 1);
+            best_eth_ip[sizeof(best_eth_ip) - 1] = '\0';
+        }
+    }
+    freeifaddrs(ifaddr);
+    strncpy(m->snap.netInterface, best_iface, sizeof(m->snap.netInterface) - 1);
+    m->snap.netInterface[sizeof(m->snap.netInterface) - 1] = '\0';
+    strncpy(m->snap.netIPAddress, best_ip, sizeof(m->snap.netIPAddress) - 1);
+    m->snap.netIPAddress[sizeof(m->snap.netIPAddress) - 1] = '\0';
+    const char *wifi_ip = m->snap.wifiConnected ? best_wifi_ip : "-";
+    strncpy(m->snap.wifiIPAddress, wifi_ip, sizeof(m->snap.wifiIPAddress) - 1);
+    m->snap.wifiIPAddress[sizeof(m->snap.wifiIPAddress) - 1] = '\0';
+
+    m->snap.netInterfaceType = mm_interface_type_for_bsd(best_iface, m->snap.wifiInterface);
+    m->snap.netLinkSpeedBps = 0.0;
+    m->snap.ethConnected = (strcmp(best_eth_iface, "-") != 0);
+    strncpy(m->snap.ethInterface, best_eth_iface, sizeof(m->snap.ethInterface) - 1);
+    m->snap.ethInterface[sizeof(m->snap.ethInterface) - 1] = '\0';
+    strncpy(m->snap.ethIPAddress, best_eth_ip, sizeof(m->snap.ethIPAddress) - 1);
+    m->snap.ethIPAddress[sizeof(m->snap.ethIPAddress) - 1] = '\0';
+    m->snap.ethLinkSpeedBps = 0.0;
+    for (int i = 0; i < m->net_iface_count; i++) {
+        MMNetIfaceEntry *e = &m->net_ifaces[i];
+        if (!e->seen_this_tick) continue;
+        if (strcmp(e->name, best_iface) == 0) {
+            m->snap.netLinkSpeedBps = (double)e->baudrate;
+        }
+        if (strcmp(e->name, best_eth_iface) == 0) {
+            m->snap.ethLinkSpeedBps = (double)e->baudrate;
+        }
+    }
+}
+
+// commit_baseline=false (warmup) computes the rate against the existing
+// baseline without moving it, so the next timer point still averages over
+// its full 2s interval instead of the 1.5s remainder after the warmup.
+static void mm_update_network(MMSystemMonitor *m,
+                              bool refresh_ip,
+                              bool push_history,
+                              bool replace_last,
+                              bool commit_baseline,
+                              double now_uptime) {
+    double elapsed = (m->last_net_uptime > 0.0) ? (now_uptime - m->last_net_uptime) : 0.0;
+    if (commit_baseline) m->last_net_uptime = now_uptime;
+
+    int mib[6] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
+    size_t len = 0;
+
+    if (!m->net_sysctl_buf) {
+        if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) goto finish_history;
+        size_t cap = len * 2;
+        if (cap < 16384) cap = 16384;
+        m->net_sysctl_buf = (uint8_t *)malloc(cap);
+        if (!m->net_sysctl_buf) goto finish_history;
+        m->net_sysctl_cap = cap;
+    }
+
+    len = m->net_sysctl_cap;
+    int rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
+    if (rc != 0 && errno == ENOMEM) {
+        size_t needed = 0;
+        if (sysctl(mib, 6, NULL, &needed, NULL, 0) != 0 || needed == 0) goto finish_history;
+        uint8_t *nb = (uint8_t *)realloc(m->net_sysctl_buf, needed * 2);
+        if (!nb) goto finish_history;
+        m->net_sysctl_buf = nb;
+        m->net_sysctl_cap = needed * 2;
+        len = m->net_sysctl_cap;
+        rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
+    }
+    if (rc != 0 || len == 0) goto finish_history;
+
+    for (int i = 0; i < m->net_iface_count; i++) m->net_ifaces[i].seen_this_tick = false;
+
+    const uint32_t req_flags = (uint32_t)(IFF_UP | IFF_RUNNING);
+    const uint32_t lo_flag = (uint32_t)IFF_LOOPBACK;
+    bool has_physical = false;
+
+    size_t offset = 0;
+    while (offset + sizeof(struct if_msghdr) <= len) {
+        struct if_msghdr ifm;
+        memcpy(&ifm, m->net_sysctl_buf + offset, sizeof(ifm));
+        if (ifm.ifm_msglen == 0 || offset + ifm.ifm_msglen > len) break;
+
+        if (ifm.ifm_type == RTM_IFINFO2 && offset + sizeof(struct if_msghdr2) <= len) {
+            struct if_msghdr2 if2m;
+            memcpy(&if2m, m->net_sysctl_buf + offset, sizeof(if2m));
+            uint32_t flags = (uint32_t)if2m.ifm_flags;
+            if ((flags & lo_flag) == 0 && (flags & req_flags) == req_flags) {
+                MMNetIfaceEntry *e = mm_find_or_add_iface(m, if2m.ifm_index);
+                if (e) {
+                    e->seen_this_tick = true;
+                    e->curr_in  = if2m.ifm_data.ifi_ibytes;
+                    e->curr_out = if2m.ifm_data.ifi_obytes;
+                    e->baudrate = if2m.ifm_data.ifi_baudrate;
+                    if (e->is_physical) has_physical = true;
+                }
+            }
+        }
+        offset += ifm.ifm_msglen;
+    }
+
+    uint64_t delta_in = 0, delta_out = 0;
+    for (int i = 0; i < m->net_iface_count; i++) {
+        MMNetIfaceEntry *e = &m->net_ifaces[i];
+        if (!e->seen_this_tick) {
+            if (commit_baseline) e->has_prev = false;
+            continue;
+        }
+        if (has_physical && !e->is_physical) continue;
+
+        if (m->has_prev_net && e->has_prev) {
+            if (e->curr_in >= e->prev_in)   delta_in  += (e->curr_in  - e->prev_in);
+            if (e->curr_out >= e->prev_out) delta_out += (e->curr_out - e->prev_out);
+        }
+        if (commit_baseline) {
+            e->prev_in = e->curr_in;
+            e->prev_out = e->curr_out;
+            e->has_prev = true;
+        }
+    }
+
+    if (!m->has_prev_net) {
+        if (commit_baseline) m->has_prev_net = true;
+        m->snap.netInBps = 0.0;
+        m->snap.netOutBps = 0.0;
+    } else if (elapsed >= 0.1 && elapsed <= 15.0) {
+        m->snap.netInBps  = (double)delta_in / elapsed;
+        m->snap.netOutBps = (double)delta_out / elapsed;
+    } else {
+        m->snap.netInBps = 0.0;
+        m->snap.netOutBps = 0.0;
+    }
+
+    if (refresh_ip) {
+        mm_refresh_network_ip(m, has_physical, now_uptime);
+    }
+
+finish_history:
+    if (push_history) {
+        mm_history_push(m->snap.netHistory, &m->snap.netHistoryCount, m->snap.netInBps + m->snap.netOutBps);
+    } else if (replace_last && m->snap.netHistoryCount > 0) {
+        m->snap.netHistory[m->snap.netHistoryCount - 1] = m->snap.netInBps + m->snap.netOutBps;
+    }
+}
+
+static void mm_insert_top(MMProcessItem *list, int *count, int limit, const MMProcessItem *item, bool by_cpu) {
+    double key = by_cpu ? item->cpuPercent : item->memoryMB;
+    if (*count == limit) {
+        double last_key = by_cpu ? list[*count - 1].cpuPercent : list[*count - 1].memoryMB;
+        if (key <= last_key) return;
+    }
+    int idx = *count;
+    for (int i = 0; i < *count; i++) {
+        double k = by_cpu ? list[i].cpuPercent : list[i].memoryMB;
+        if (key > k) { idx = i; break; }
+    }
+    int new_count = (*count < limit) ? (*count + 1) : limit;
+    if (idx < new_count - 1) {
+        memmove(&list[idx + 1], &list[idx], (size_t)(new_count - 1 - idx) * sizeof(MMProcessItem));
+    }
+    if (idx < limit) list[idx] = *item;
+    *count = new_count;
+}
+
+static bool mm_fetch_proc_name(pid_t pid, char *out, size_t out_len) {
+    out[0] = '\0';
+    char tmp[256] = {0};
+    proc_name(pid, tmp, (uint32_t)sizeof(tmp));
+    if (tmp[0] != '\0') {
+        strncpy(out, tmp, out_len - 1); out[out_len - 1] = '\0';
+        return true;
+    }
+    char path_buf[PROC_PIDPATHINFO_MAXSIZE];
+    int len = proc_pidpath(pid, path_buf, (uint32_t)sizeof(path_buf));
+    if (len > 0) {
+        path_buf[(size_t)len < sizeof(path_buf) ? (size_t)len : sizeof(path_buf) - 1] = '\0';
+        const char *slash = strrchr(path_buf, '/');
+        const char *base = slash ? (slash + 1) : path_buf;
+        if (base[0] != '\0') {
+            strncpy(out, base, out_len - 1); out[out_len - 1] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+// min_interval: a timer sample landing shortly after the drawer warmup
+// would replace its reading with a CPU% averaged over a fraction of a
+// second. Skipping it (baseline untouched) lets the next tick average over
+// the full elapsed time. Drawer/warmup calls pass a small minimum instead.
+static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double min_interval) {
+    if (m->last_proc_uptime > 0.0 && (now_uptime - m->last_proc_uptime) < min_interval) return;
+    uint64_t now_mach = mach_absolute_time();
+    uint64_t prev_mach = m->last_proc_mach_time;
+    double elapsed_uptime = (m->last_proc_uptime > 0.0) ? (now_uptime - m->last_proc_uptime) : 0.0;
+    m->last_proc_mach_time = now_mach;
+    m->last_proc_uptime = now_uptime;
+
+    bool valid_delta = (prev_mach > 0 && now_mach > prev_mach && elapsed_uptime >= 0.1 && elapsed_uptime <= 15.0);
+    double dt_mach = valid_delta ? (double)(now_mach - prev_mach) : 0.0;
+
+    uint32_t list_type = m->is_root ? (uint32_t)PROC_ALL_PIDS : (uint32_t)PROC_UID_ONLY;
+    uint32_t list_arg  = m->is_root ? 0u : m->current_uid;
+
+    int est_bytes = proc_listpids(list_type, list_arg, NULL, 0);
+    if (est_bytes <= 0) return;
+
+    size_t needed = ((size_t)est_bytes / sizeof(pid_t)) * 2;
+    if (needed < 64) needed = 64;
+    if (m->pids_buf_cap < needed) {
+        pid_t *nb = (pid_t *)realloc(m->pids_buf, needed * sizeof(pid_t));
+        if (!nb) return;
+        m->pids_buf = nb;
+        m->pids_buf_cap = needed;
+    }
+
+    int ret_bytes = proc_listpids(list_type, list_arg, m->pids_buf, (int)(m->pids_buf_cap * sizeof(pid_t)));
+    if (ret_bytes <= 0) return;
+    size_t actual_count = (size_t)ret_bytes / sizeof(pid_t);
+    if (actual_count > m->pids_buf_cap) actual_count = m->pids_buf_cap;
+
+    uint32_t prev_gen = m->proc_gen;
+    uint32_t curr_gen = prev_gen + 1;
+    if (curr_gen == 0) curr_gen = 1;
+    m->proc_gen = curr_gen;
+
+    MMProcessItem top_cpu[MM_MAX_TOP_PROCS];
+    MMProcessItem top_ram[MM_MAX_TOP_PROCS];
+    int top_cpu_n = 0, top_ram_n = 0;
+    double max_cpu_pct = (double)m->snap.coreCount * 100.0;
+
+    for (size_t i = 0; i < actual_count; i++) {
+        pid_t pid = m->pids_buf[i];
+        if (pid <= 0) continue;
+
+        struct rusage_info_v4 ru;
+        if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&ru) != 0) continue;
+
+        uint64_t start_abstime = ru.ri_proc_start_abstime;
+        uint64_t total_mach = ru.ri_user_time + ru.ri_system_time;
+
+        bool found_prev = false;
+        MMProcEntry *entry = mm_proc_table_upsert(m, pid, curr_gen, prev_gen, &found_prev);
+        if (!entry) continue;
+
+        double cpu_pct = 0.0;
+        if (found_prev && entry->start_abstime == start_abstime) {
+            if (dt_mach > 0.0 && total_mach >= entry->total_mach_time) {
+                cpu_pct = mm_clamp(((double)(total_mach - entry->total_mach_time) / dt_mach) * 100.0, 0.0, max_cpu_pct);
+            }
+        } else {
+            if (!mm_fetch_proc_name(pid, entry->name, sizeof(entry->name))) {
+                entry->gen = 0;
+                continue;
+            }
+        }
+
+        entry->start_abstime = start_abstime;
+        entry->total_mach_time = total_mach;
+        entry->gen = curr_gen;
+
+        uint64_t mem_bytes = (ru.ri_phys_footprint > 0) ? ru.ri_phys_footprint : ru.ri_resident_size;
+        MMProcessItem item;
+        item.pid = pid;
+        memcpy(item.name, entry->name, sizeof(item.name));
+        item.memoryMB = (double)mem_bytes / 1048576.0;
+        item.cpuPercent = cpu_pct;
+
+        mm_insert_top(top_cpu, &top_cpu_n, MM_MAX_TOP_PROCS, &item, true);
+        mm_insert_top(top_ram, &top_ram_n, MM_MAX_TOP_PROCS, &item, false);
+    }
+
+    m->snap.topCPUCount = top_cpu_n;
+    if (top_cpu_n > 0) memcpy(m->snap.topCPU, top_cpu, (size_t)top_cpu_n * sizeof(MMProcessItem));
+    m->snap.topRAMCount = top_ram_n;
+    if (top_ram_n > 0) memcpy(m->snap.topRAM, top_ram, (size_t)top_ram_n * sizeof(MMProcessItem));
+}
+
+// MARK: - Public Entry Points
+
+void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSnapshot *out_snap) {
+    if (!m) return;
+    double now = mm_uptime_seconds();
+    // Never push chart history during light (closed-popover) polling
+    mm_update_cpu(m, false, now);
+
+    if (force_sensors || m->light_tick_count == 0 || (now - m->last_temp_uptime) >= 6.0) {
+        mm_update_temperature(m);
+        m->last_temp_uptime = now;
+    }
+    if (force_sensors || m->light_tick_count == 0 || (now - m->last_battery_uptime) >= 6.0) {
+        mm_update_battery_and_power(m);
+        m->last_battery_uptime = now;
+    }
+    m->light_tick_count++;
+    if (out_snap) *out_snap = m->snap;
+}
+
+void mm_monitor_sample_full(MMSystemMonitor *m,
+                            bool force_all,
+                            bool include_processes,
+                            bool push_history,
+                            MMMonitorSnapshot *out_snap) {
+    if (!m) return;
+    double now = mm_uptime_seconds();
+    bool refresh_ip = force_all
+        // Retry missing IPv4 at most every 4s (offline / IPv6-only networks
+        // would otherwise query configd and getifaddrs on every 2s tick).
+        || (strcmp(m->snap.netIPAddress, "-") == 0 && (now - m->last_ip_uptime) >= 4.0)
+        || (m->snap.wifiConnected && strcmp(m->snap.wifiIPAddress, "-") == 0 &&
+            (now - m->last_ip_uptime) >= 4.0)
+        || (now - m->last_ip_uptime) >= 15.0;
+    bool refresh_disk = force_all || (now - m->last_disk_uptime) >= 30.0;
+
+    mm_update_cpu(m, push_history, now);
+    mm_update_gpu(m, push_history);
+    mm_update_memory(m, push_history);
+    mm_update_network(m, refresh_ip, push_history, false, true, now);
+
+    if (force_all || (now - m->last_temp_uptime) >= 4.0) {
+        mm_update_temperature(m);
+        m->last_temp_uptime = now;
+    }
+    if (force_all || (now - m->last_battery_uptime) >= 5.0) {
+        mm_update_battery_and_power(m);
+        m->last_battery_uptime = now;
+    }
+    if (refresh_disk) {
+        mm_update_disk(m);
+        m->last_disk_uptime = now;
+    }
+    if (include_processes) {
+        mm_update_processes(m, now, 1.0);
+    }
+
+    if (out_snap) *out_snap = m->snap;
+}
+
+void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
+    if (!m) return;
+    double now = mm_uptime_seconds();
+    // Update live net rate and overwrite the latest point in-place without adding extra points
+    mm_update_network(m, false, false, true, false, now);
+    if (out_snap) *out_snap = m->snap;
+}
+
+void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
+    if (!m) return;
+    double now = mm_uptime_seconds();
+    mm_update_processes(m, now, 0.1);
+    if (out_snap) *out_snap = m->snap;
+}
+
+// MARK: - Zero-Allocation Formatters
+
+void mm_format_rate(double bps, char *buf, size_t len) {
+    if (bps >= 1048576.0) {
+        snprintf(buf, len, "%.1f MB/s", bps / 1048576.0);
+    } else if (bps >= 1024.0) {
+        snprintf(buf, len, "%.0f KB/s", bps / 1024.0);
+    } else {
+        snprintf(buf, len, "%.0f B/s", bps);
+    }
+}
+
+void mm_format_proc_mem(double mb, char *buf, size_t len) {
+    if (mb >= 1024.0) {
+        snprintf(buf, len, "%.1fG", mb / 1024.0);
+    } else {
+        snprintf(buf, len, "%.0fM", mb);
+    }
+}
+
+const char *mm_memory_pressure_label(MMMemoryPressure p) {
+    switch (p) {
+        case MMMemoryPressureWarning:  return "Warning";
+        case MMMemoryPressureCritical: return "Critical";
+        case MMMemoryPressureNormal:
+        default:                       return "Normal";
+    }
+}
+
+const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
+    if (!power_on)  return "Off";
+    if (!connected || rssi >= 0) return "Disconnected";
+    if (rssi >= -50) return "Excellent";
+    if (rssi >= -65) return "Good";
+    if (rssi >= -75) return "Fair";
+    return "Weak";
+}

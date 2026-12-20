@@ -1,0 +1,532 @@
+import AppKit
+import CoreWLAN
+import Darwin
+
+// MARK: - App delegate & efficiency-core background polling
+//
+// Threading model, unchanged from the Objective-C version:
+// - The sampler queue (serial, utility QoS) is the only place the C monitor
+//   is touched, including CoreWLAN reads.
+// - The main thread owns all UI state. Sampler results hop back to main.
+// - `popoverSession` is bumped on every popover open/close and on sleep, so
+//   an async completion from a previous open can never write into the
+//   current dashboard or restart its timer.
+// - `includeProcesses` is the one flag crossed between the two threads.
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private var statusItem: NSStatusItem!
+    private let popover = NSPopover()
+    private var monitor: OpaquePointer?
+    private let samplerQueue = DispatchQueue(label: "com.local.MiniMonitor.sampler", qos: .utility)
+
+    private var dashboard: DashboardViewController?
+    private var sampleTimer: DispatchSourceTimer?
+    private var netWarmup: DispatchWorkItem?
+    private var procWarmup: DispatchWorkItem?
+    private var eventMonitor: Any?
+
+    private var isPopoverOpen = false
+    private var isSleeping = false
+    private let includeProcesses = AtomicFlag()
+    private var detailedMenuBar = false
+    private var menuBarHasTemp = false
+    private var menuBarHasPower = false
+    private var popoverSession = 0
+    private var latestSnapshot: MMMonitorSnapshot?
+    private var lastMenuTitle = ""
+
+    override init() {
+        super.init()
+        monitor = mm_monitor_create()
+    }
+
+    deinit {
+        cleanup()
+    }
+
+    // MARK: Lifecycle
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = statusItem.button {
+            if let image = Symbol.image(name: "waveform.path.ecg", size: 12, weight: .medium) {
+                image.isTemplate = true
+                button.image = image
+                button.imagePosition = .imageLeading
+            }
+            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.alignment = .left
+            button.title = " 0%"
+            button.target = self
+            button.action = #selector(handleStatusButtonClick(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            updateStatusItemLength()
+        }
+
+        popover.behavior = .transient
+        popover.delegate = self
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification,
+                     NSWorkspace.willSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            workspaceCenter.addObserver(self, selector: #selector(handleSleep(_:)), name: name, object: nil)
+        }
+        for name in [NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.didWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
+            workspaceCenter.addObserver(self, selector: #selector(handleWake(_:)), name: name, object: nil)
+        }
+
+        samplerQueue.async { [weak self] in
+            guard let self, let monitor = self.monitor else { return }
+            var snap = MMMonitorSnapshot()
+            mm_monitor_sample_light(monitor, true, &snap)
+            let snapshot = snap
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.latestSnapshot = snapshot
+                self.updateMenuBarTitle(with: snapshot)
+                // Popover opened before this first sample landed: its
+                // full-mode timer is already running, don't replace it.
+                if !self.isPopoverOpen {
+                    self.startTimer(interval: 3, leeway: 1, fullMode: false)
+                }
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        cleanup()
+        samplerQueue.sync {
+            if let monitor = self.monitor {
+                mm_monitor_destroy(monitor)
+                self.monitor = nil
+            }
+        }
+    }
+
+    private func cleanup() {
+        cancelWarmups()
+        stopTimer()
+        stopEventMonitor()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    // MARK: Sleep / wake
+
+    @objc private func handleSleep(_ notification: Notification) {
+        isSleeping = true
+        popoverSession += 1
+        cancelWarmups()
+        stopTimer()
+    }
+
+    @objc private func handleWake(_ notification: Notification) {
+        guard isSleeping else { return }
+        isSleeping = false
+        let open = isPopoverOpen
+        popoverSession += 1
+        let session = popoverSession
+
+        samplerQueue.async { [weak self] in
+            guard let self, let monitor = self.monitor else { return }
+            mm_monitor_handle_wake(monitor)
+            var snap = MMMonitorSnapshot()
+            if open {
+                self.sampleWiFi(pushHistory: true)
+                mm_monitor_sample_full(monitor, true, self.includeProcesses.value, true, &snap)
+            } else {
+                mm_monitor_sample_light(monitor, true, &snap)
+            }
+            let snapshot = snap
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isSleeping else { return }
+                self.latestSnapshot = snapshot
+                self.updateMenuBarTitle(with: snapshot)
+                if self.isPopoverOpen, let dashboard = self.dashboard,
+                   self.popoverSession == session {
+                    dashboard.update(with: snapshot)
+                    self.startTimer(interval: 2, leeway: 0.25, fullMode: true)
+                    self.scheduleNetWarmup(session: session)
+                } else if !self.isPopoverOpen {
+                    self.startTimer(interval: 3, leeway: 1, fullMode: false)
+                }
+            }
+        }
+    }
+
+    // MARK: Sampling timer & warmups
+
+    private func stopTimer() {
+        sampleTimer?.cancel()
+        sampleTimer = nil
+    }
+
+    private func startTimer(interval: TimeInterval, leeway: TimeInterval, fullMode: Bool) {
+        stopTimer()
+        guard !isSleeping else { return }
+
+        let session = popoverSession
+        let timer = DispatchSource.makeTimerSource(queue: samplerQueue)
+        timer.schedule(deadline: .now() + max(interval, 0.25),
+                       repeating: max(interval, 0.25),
+                       leeway: .milliseconds(Int(max(leeway, 0.05) * 1000)))
+        timer.setEventHandler { [weak self] in
+            guard let self, let monitor = self.monitor else { return }
+            var snap = MMMonitorSnapshot()
+            if fullMode {
+                self.sampleWiFi(pushHistory: true)
+                mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, &snap)
+            } else {
+                mm_monitor_sample_light(monitor, false, &snap)
+            }
+            let snapshot = snap
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isSleeping else { return }
+                self.latestSnapshot = snapshot
+                self.updateMenuBarTitle(with: snapshot)
+                if fullMode, self.isPopoverOpen, let dashboard = self.dashboard,
+                   self.popoverSession == session {
+                    dashboard.update(with: snapshot)
+                }
+            }
+        }
+        timer.resume()
+        sampleTimer = timer
+    }
+
+    /// 0.5s after a baseline sample, refresh the network rate and overwrite
+    /// the latest chart point in place. No extra point, no other baseline
+    /// disturbed.
+    private func scheduleNetWarmup(session: Int) {
+        netWarmup?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let monitor = self.monitor else { return }
+            var snap = MMMonitorSnapshot()
+            mm_monitor_sample_network_warmup(monitor, &snap)
+            let snapshot = snap
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPopoverOpen, !self.isSleeping,
+                      self.popoverSession == session, let dashboard = self.dashboard else { return }
+                self.latestSnapshot = snapshot
+                dashboard.update(with: snapshot)
+            }
+        }
+        netWarmup = work
+        samplerQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    /// Same idea for the process drawer: a processes-only refresh 0.5s after
+    /// the baseline, so top-CPU percentages appear quickly without touching
+    /// chart history or the 2s timer phase.
+    private func scheduleProcWarmup(session: Int) {
+        procWarmup?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let monitor = self.monitor, self.includeProcesses.value else { return }
+            var snap = MMMonitorSnapshot()
+            mm_monitor_sample_processes(monitor, &snap)
+            let snapshot = snap
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPopoverOpen, !self.isSleeping,
+                      self.popoverSession == session, let dashboard = self.dashboard else { return }
+                self.latestSnapshot = snapshot
+                dashboard.update(with: snapshot)
+                self.resizePopoverToFit()
+            }
+        }
+        procWarmup = work
+        samplerQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    private func cancelWarmups() {
+        netWarmup?.cancel()
+        netWarmup = nil
+        procWarmup?.cancel()
+        procWarmup = nil
+    }
+
+    /// CoreWLAN read; must run on the sampler queue (cross-process IPC must
+    /// never block the main thread). No location permission needed for
+    /// RSSI/noise/tx-rate.
+    private func sampleWiFi(pushHistory: Bool) {
+        autoreleasepool {
+            guard let monitor = self.monitor else { return }
+            guard let interface = CWWiFiClient.shared().interface() else {
+                mm_monitor_record_wifi(monitor, false, false, 0, 0, 0, "", pushHistory)
+                return
+            }
+            let powerOn = interface.powerOn()
+            guard powerOn else {
+                mm_monitor_record_wifi(monitor, false, false, 0, 0, 0,
+                                       interface.interfaceName ?? "en0", pushHistory)
+                return
+            }
+            let rssi = interface.rssiValue()
+            let connected = rssi < 0
+            mm_monitor_record_wifi(monitor, true, connected,
+                                   Int32(rssi), Int32(interface.noiseMeasurement()),
+                                   interface.transmitRate(),
+                                   interface.interfaceName ?? "en0",
+                                   pushHistory)
+        }
+    }
+
+    // MARK: Event monitor (click outside closes the popover)
+
+    private func startEventMonitor() {
+        stopEventMonitor()
+        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            if self?.popover.isShown == true {
+                self?.popover.performClose(nil)
+            }
+        }
+    }
+
+    private func stopEventMonitor() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+    }
+
+    // MARK: Menu bar title
+
+    /// Fixed status-item width sized to the sensors available on this Mac,
+    /// so digits never jitter and unavailable sensors leave no blank gap.
+    private func updateStatusItemLength() {
+        guard let button = statusItem.button else { return }
+        let font = button.font ?? .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        var sample = " 100%"
+        if detailedMenuBar {
+            if menuBarHasTemp { sample += " 100°C" }
+            if menuBarHasPower { sample += " 99.9W" }
+        }
+        let textWidth = sample.size(withAttributes: [.font: font]).width
+        let imageWidth = button.image?.size.width ?? 0
+        statusItem.length = ceil(imageWidth + textWidth + 14)
+    }
+
+    private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
+        if snapshot.hasCpuTemp != menuBarHasTemp || snapshot.hasSystemPower != menuBarHasPower {
+            menuBarHasTemp = snapshot.hasCpuTemp
+            menuBarHasPower = snapshot.hasSystemPower
+            if detailedMenuBar { updateStatusItemLength() }
+        }
+        var title = format(" %.0f%%", snapshot.cpuUsage)
+        if detailedMenuBar {
+            if snapshot.hasCpuTemp {
+                title += format(" %.0f°C", snapshot.cpuTempC)
+            }
+            if snapshot.hasSystemPower {
+                title += format(" %.1fW", snapshot.systemPowerW)
+            }
+        }
+        guard title != lastMenuTitle else { return }
+        lastMenuTitle = title
+        statusItem.button?.title = title
+    }
+
+    // MARK: Actions
+
+    @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || event?.modifierFlags.contains(.control) == true
+        if isRightClick {
+            if popover.isShown { popover.performClose(nil) }
+            showContextMenu(from: sender)
+        } else {
+            togglePopover(sender)
+        }
+    }
+
+    private func showContextMenu(from button: NSStatusBarButton) {
+        let menu = NSMenu()
+        _ = menu.addItem(withTitle: "Open MiniMonitor",
+                     action: #selector(togglePopover(_:)), keyEquivalent: "")
+        let modeTitle = menuBarHasPower
+            ? "Detailed Menu Bar (Temp & Watt)"
+            : "Detailed Menu Bar (Temp)"
+        let modeItem = menu.addItem(withTitle: modeTitle,
+                                    action: #selector(toggleMenuBarStyle), keyEquivalent: "")
+        modeItem.state = detailedMenuBar ? .on : .off
+        let needsApproval = LaunchAtLogin.needsApproval
+        let loginTitle = needsApproval ? "Launch at Login (Approval Required)" : "Launch at Login"
+        let loginItem = menu.addItem(withTitle: loginTitle,
+                                     action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        loginItem.state = LaunchAtLogin.isEnabled ? .on : (needsApproval ? .mixed : .off)
+        _ = menu.addItem(withTitle: "Open Activity Monitor",
+                     action: #selector(openActivityMonitor), keyEquivalent: "")
+        menu.addItem(.separator())
+        _ = menu.addItem(withTitle: "Quit MiniMonitor",
+                     action: #selector(quitApp), keyEquivalent: "q")
+        for item in menu.items { item.target = self }
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: 0, y: button.bounds.height + 4),
+                   in: button)
+    }
+
+    @objc private func toggleMenuBarStyle() {
+        detailedMenuBar.toggle()
+        lastMenuTitle = ""
+        updateStatusItemLength()
+        if let latestSnapshot = latestSnapshot {
+            updateMenuBarTitle(with: latestSnapshot)
+        }
+        // No extra sample here: it would reset the CPU averaging window just
+        // to redraw the title. The regular timer refreshes it within 3s.
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        if LaunchAtLogin.needsApproval {
+            LaunchAtLogin.openSystemSettings()
+            return
+        }
+        do {
+            try LaunchAtLogin.setEnabled(!LaunchAtLogin.isEnabled)
+            if LaunchAtLogin.needsApproval {
+                LaunchAtLogin.openSystemSettings()
+            }
+        } catch {
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.messageText = "Could not change Launch at Login"
+            alert.informativeText = "Move MiniMonitor.app to /Applications, then try again. "
+                + "You can also add it manually in System Settings > General > "
+                + "Login Items & Extensions.\n\n\(error.localizedDescription)"
+            alert.addButton(withTitle: "Open Login Items Settings")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                LaunchAtLogin.openSystemSettings()
+            }
+        }
+    }
+
+    @objc private func openActivityMonitor() {
+        let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+        NSWorkspace.shared.openApplication(at: url,
+                                           configuration: NSWorkspace.OpenConfiguration(),
+                                           completionHandler: nil)
+        if popover.isShown { popover.performClose(nil) }
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
+    private func resizePopoverToFit() {
+        guard let dashboard = dashboard, popover.isShown else { return }
+        dashboard.view.layoutSubtreeIfNeeded()
+        popover.contentSize = dashboard.view.fittingSize
+    }
+
+    // MARK: Popover
+
+    @objc private func togglePopover(_ sender: Any?) {
+        guard let button = statusItem.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+
+        includeProcesses.value = false
+        popoverSession += 1
+        let session = popoverSession
+
+        let viewController = DashboardViewController()
+        viewController.onOpenActivityMonitor = { [weak self] in
+            self?.openActivityMonitor()
+        }
+        viewController.onLayoutChanged = { [weak self] in
+            self?.resizePopoverToFit()
+        }
+        viewController.onProcessesToggled = { [weak self] visible in
+            guard let self else { return }
+            self.includeProcesses.value = visible
+            self.procWarmup?.cancel()
+            self.procWarmup = nil
+            guard self.isPopoverOpen, visible else { return }
+            let currentSession = self.popoverSession
+            // Processes only: no chart point, no timer re-phasing.
+            self.samplerQueue.async { [weak self] in
+                guard let self, let monitor = self.monitor, self.includeProcesses.value else { return }
+                var snap = MMMonitorSnapshot()
+                mm_monitor_sample_processes(monitor, &snap)
+                let snapshot = snap
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isPopoverOpen,
+                          self.popoverSession == currentSession,
+                          let dashboard = self.dashboard else { return }
+                    self.latestSnapshot = snapshot
+                    dashboard.update(with: snapshot)
+                    self.resizePopoverToFit()
+                }
+            }
+            self.scheduleProcWarmup(session: currentSession)
+        }
+
+        dashboard = viewController
+        popover.contentViewController = viewController
+        popover.appearance = nil
+
+        _ = viewController.view
+        if var initial = latestSnapshot {
+            // Instant first paint from the last snapshot, with chart history
+            // cleared so no stale series flashes before fresh points land.
+            initial.cpuHistoryCount = 0
+            initial.gpuHistoryCount = 0
+            initial.memHistoryCount = 0
+            initial.netHistoryCount = 0
+            initial.wifiHistoryCount = 0
+            viewController.update(with: initial)
+        }
+        viewController.view.layoutSubtreeIfNeeded()
+        popover.contentSize = viewController.view.fittingSize
+
+        NSApp.activate()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+
+        // First full sample asynchronously in the background (incl. CoreWLAN).
+        samplerQueue.async { [weak self] in
+            guard let self, let monitor = self.monitor else { return }
+            mm_monitor_reset_histories(monitor)
+            let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
+            self.sampleWiFi(pushHistory: true)
+            var snap = MMMonitorSnapshot()
+            mm_monitor_sample_full(monitor, true, false, true, &snap)
+            let snapshot = snap
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPopoverOpen, !self.isSleeping,
+                      self.popoverSession == session,
+                      let dashboard = self.dashboard else { return }
+                self.latestSnapshot = snapshot
+                dashboard.update(with: snapshot)
+                self.updateMenuBarTitle(with: snapshot)
+                self.resizePopoverToFit()
+                if needsNetWarmup {
+                    self.scheduleNetWarmup(session: session)
+                }
+            }
+        }
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        popover.appearance = nil
+        isPopoverOpen = true
+        startTimer(interval: 2, leeway: 0.25, fullMode: true)
+        startEventMonitor()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        isPopoverOpen = false
+        popoverSession += 1
+        includeProcesses.value = false
+        cancelWarmups()
+        stopEventMonitor()
+        popover.contentViewController = nil
+        dashboard = nil
+        _ = malloc_zone_pressure_relief(nil, 0)
+        startTimer(interval: 3, leeway: 1, fullMode: false)
+    }
+}
