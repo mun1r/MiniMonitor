@@ -376,7 +376,7 @@ final class DashboardViewController: NSViewController {
         sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            sparkline.widthAnchor.constraint(equalToConstant: 148),
+            sparkline.widthAnchor.constraint(equalToConstant: 136),
             sparkline.heightAnchor.constraint(equalToConstant: 44),
         ])
 

@@ -47,8 +47,8 @@ final class SparklineView: NSView {
             maxValue = max(autoScaleFloor, points.max() ?? 0) * 1.12
         }
 
-        let padTop: CGFloat = 2.5
-        let padBottom: CGFloat = 1.5
+        let padTop: CGFloat = 3.0
+        let padBottom: CGFloat = 3.0
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
         let step = width / CGFloat(Self.historyLength - 1)
@@ -114,9 +114,10 @@ final class SparklineView: NSView {
         // Latest-value dot anchors the eye at the live edge.
         if let last = drawPoints.last {
             let r: CGFloat = 2.6
+            let cx = min(max(last.x, r), width - r)
+            let cy = min(max(last.y, r), bounds.height - r)
             context.setFillColor(lineColor.cgColor)
-            context.fillEllipse(in: CGRect(x: min(last.x, width - r) - r,
-                                           y: last.y - r, width: r * 2, height: r * 2))
+            context.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
         }
     }
 
