@@ -373,7 +373,7 @@ final class DashboardViewController: NSViewController {
                                   value: String, sub: String, autoScale: Bool,
                                   valueLabel: inout NSTextField!,
                                   subLabel: inout NSTextField!,
-                                  chart: inout SparklineView!) -> NSStackView {
+                                  chart: inout SparklineView!) -> NSView {
         let titleRow = makeStack(
             [Symbol.iconView(name: icon, color: color, size: 13.5),
              makeLabel(title, font: .systemFont(ofSize: 13, weight: .medium))],
@@ -383,22 +383,32 @@ final class DashboardViewController: NSViewController {
         let subField = makeLabel(sub, font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
         let leftColumn = makeStack([titleRow, valueField, subField],
                                    orientation: .vertical, alignment: .leading, spacing: 2)
+        leftColumn.translatesAutoresizingMaskIntoConstraints = false
 
         let sparkline = SparklineView()
         sparkline.lineColor = color
         sparkline.autoScale = autoScale
         sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            sparkline.widthAnchor.constraint(equalToConstant: 136),
-            sparkline.heightAnchor.constraint(equalToConstant: 42),
-        ])
 
         valueLabel = valueField
         subLabel = subField
         chart = sparkline
-        let row = makeRow([leftColumn, NSView(), sparkline], width: innerWidth)
-        row.alignment = .bottom
+
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(leftColumn)
+        row.addSubview(sparkline)
+        NSLayoutConstraint.activate([
+            row.widthAnchor.constraint(equalToConstant: innerWidth),
+            leftColumn.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            leftColumn.topAnchor.constraint(equalTo: row.topAnchor),
+            leftColumn.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            sparkline.widthAnchor.constraint(equalToConstant: 136),
+            sparkline.heightAnchor.constraint(equalToConstant: 42),
+            sparkline.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            sparkline.centerYAnchor.constraint(equalTo: valueField.centerYAnchor),
+        ])
         return row
     }
 

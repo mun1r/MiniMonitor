@@ -87,7 +87,7 @@ final class SparklineView: NSView {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular),
             .foregroundColor: NSColor.tertiaryLabelColor,
         ]
-        ("2m" as NSString).draw(at: CGPoint(x: 4, y: bounds.height - 12), withAttributes: spanAttrs)
+        ("2m" as NSString).draw(at: CGPoint(x: 4, y: padBottom + 1), withAttributes: spanAttrs)
 
         // Area gradient under the curve.
         let areaPath = CGMutablePath()
