@@ -1,4 +1,4 @@
-# MiniMonitor 0.2.1 — Swift + AppKit UI, C sampler core
+# MiniMonitor — Swift + AppKit UI, C sampler core
 
 Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 

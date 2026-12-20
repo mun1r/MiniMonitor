@@ -149,6 +149,11 @@ typedef struct {
 
 typedef struct MMSystemMonitor MMSystemMonitor;
 
+// Threading contract: a monitor is NOT thread-safe. Every mm_monitor_*
+// call for one monitor must run on the same serial queue (the app uses its
+// sampler queue), including create/destroy. Internal caches (SCDynamicStore,
+// interface types) rely on that serialization instead of locks.
+
 MMSystemMonitor *mm_monitor_create(void);
 void mm_monitor_destroy(MMSystemMonitor *m);
 
