@@ -692,15 +692,15 @@ private final class HoverButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                  owner: self, userInfo: nil)
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        if isCursorInside() { options.insert(.assumeInside) }
+        let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
+        addCursorRect(visibleRect, cursor: .pointingHand)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -711,6 +711,38 @@ private final class HoverButton: NSButton {
     override func mouseExited(with event: NSEvent) {
         isHovering = false
         updateHoverBackground()
+    }
+
+    // If the popover opens with the cursor already over this view, no
+    // mouseEntered fires until the cursor leaves and re-enters. Reconcile
+    // once after the window is onscreen and arm .assumeInside so mouseExited
+    // fires cleanly when the cursor leaves.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
+        } else if isHovering {
+            isHovering = false
+            updateHoverBackground()
+        }
+    }
+
+    private func isCursorInside() -> Bool {
+        guard !isHiddenOrHasHiddenAncestor, let window else { return false }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return visibleRect.contains(point)
+    }
+
+    private func syncHoverWithCursor() {
+        let hovering = isCursorInside()
+        if hovering != isHovering {
+            isHovering = hovering
+            updateHoverBackground()
+        }
+        if hovering {
+            updateTrackingAreas()
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -738,15 +770,15 @@ private final class ProcessRowView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                  owner: self, userInfo: nil)
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        if isCursorInside() { options.insert(.assumeInside) }
+        let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverArea = area
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .pointingHand)
+        addCursorRect(visibleRect, cursor: .pointingHand)
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -757,6 +789,34 @@ private final class ProcessRowView: NSView {
     override func mouseExited(with event: NSEvent) {
         isHovering = false
         updateHoverBackground()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
+        } else if isHovering {
+            isHovering = false
+            updateHoverBackground()
+        }
+    }
+
+    private func isCursorInside() -> Bool {
+        guard !isHiddenOrHasHiddenAncestor, let window else { return false }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return visibleRect.contains(point)
+    }
+
+    private func syncHoverWithCursor() {
+        let hovering = isCursorInside()
+        if hovering != isHovering {
+            isHovering = hovering
+            updateHoverBackground()
+        }
+        if hovering {
+            updateTrackingAreas()
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
