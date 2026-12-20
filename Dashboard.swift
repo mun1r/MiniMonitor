@@ -14,6 +14,8 @@ final class DashboardViewController: NSViewController {
     private var scrollView: NSScrollView!
     private var docView: FlippedView!
     private var listButton: HoverButton!
+    private var activityButton: HoverButton!
+    private var quitButton: HoverButton!
 
     private var cpuValueLabel: NSTextField!
     private var cpuSubLabel: NSTextField!
@@ -282,7 +284,7 @@ final class DashboardViewController: NSViewController {
         processDrawer.isHidden = true
 
         // Footer
-        let activityButton = HoverButton(
+        activityButton = HoverButton(
             title: " Activity Monitor",
             image: Symbol.image(name: "arrow.up.right.square", size: 12, weight: .regular) ?? NSImage(),
             target: self,
@@ -293,7 +295,7 @@ final class DashboardViewController: NSViewController {
         activityButton.contentTintColor = .secondaryLabelColor
         activityButton.toolTip = "Open Activity Monitor"
 
-        let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
+        quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
         quitButton.isBordered = false
         quitButton.font = .systemFont(ofSize: 12)
         quitButton.contentTintColor = .secondaryLabelColor
@@ -424,6 +426,10 @@ final class DashboardViewController: NSViewController {
 
     func update(with snapshot: MMMonitorSnapshot) {
         if !isViewLoaded { _ = view }
+        listButton.syncHoverWithCursor()
+        activityButton.syncHoverWithCursor()
+        quitButton.syncHoverWithCursor()
+        for row in cpuRows + ramRows { row.view.syncHoverWithCursor() }
         let m = snapshot
 
         // CPU
@@ -748,7 +754,7 @@ private final class HoverButton: NSButton {
         return visibleRect.contains(point)
     }
 
-    private func syncHoverWithCursor() {
+    func syncHoverWithCursor() {
         let hovering = isCursorInside()
         if hovering != isHovering {
             isHovering = hovering
@@ -826,7 +832,7 @@ private final class ProcessRowView: NSView {
         return visibleRect.contains(point)
     }
 
-    private func syncHoverWithCursor() {
+    func syncHoverWithCursor() {
         let hovering = isCursorInside()
         if hovering != isHovering {
             isHovering = hovering
