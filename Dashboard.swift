@@ -35,7 +35,7 @@ final class DashboardViewController: NSViewController {
     private var netUpLabel: NSTextField!
     private var netChart: SparklineView!
 
-    private var ethRow: NSStackView!
+    private var ethRow: DynamicToolTipStack!
     private var ethIcon: NSImageView!
     private var ethTitleLabel: NSTextField!
     private var ethSpeedLabel: NSTextField!
@@ -44,7 +44,7 @@ final class DashboardViewController: NSViewController {
     private var ethIfaceLabel: NSTextField!
     private var lastEthSymbol = "cable.connector"
 
-    private var wifiRow: NSStackView!
+    private var wifiRow: DynamicToolTipStack!
     private var wifiIcon: NSImageView!
     private var wifiRssiLabel: NSTextField!
     private var wifiQualityLabel: NSTextField!
@@ -60,7 +60,7 @@ final class DashboardViewController: NSViewController {
     private let socPowerWarnW: Double = 18.0
     private let socPowerHotW: Double = 28.0
 
-    private var powerLeft: NSStackView!
+    private var powerLeft: DynamicToolTipStack!
     private var powerIcon: NSImageView!
     private var powerValueLabel: NSTextField!
     private var powerSubLabel: NSTextField!
@@ -203,7 +203,12 @@ final class DashboardViewController: NSViewController {
         ethIfaceLabel.alignment = .right
         let ethRight = makeStack([ethIPLabel, ethIfaceLabel],
                                  orientation: .vertical, alignment: .trailing, spacing: 1)
-        ethRow = makeRow([ethLeft, ethStats, NSView(), ethRight], width: innerWidth)
+        ethRow = DynamicToolTipStack(views: [ethLeft, ethStats, NSView(), ethRight])
+        ethRow.orientation = .horizontal
+        ethRow.alignment = .centerY
+        ethRow.spacing = 0
+        ethRow.translatesAutoresizingMaskIntoConstraints = false
+        ethRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
         ethRow.isHidden = true
 
         // Wi-Fi (same 3-column grid as Ethernet)
@@ -230,7 +235,12 @@ final class DashboardViewController: NSViewController {
         wifiSubRightLabel.alignment = .right
         let wifiRight = makeStack([wifiIPLabel, wifiSubRightLabel],
                                   orientation: .vertical, alignment: .trailing, spacing: 1)
-        wifiRow = makeRow([wifiLeft, wifiStats, NSView(), wifiRight], width: innerWidth)
+        wifiRow = DynamicToolTipStack(views: [wifiLeft, wifiStats, NSView(), wifiRight])
+        wifiRow.orientation = .horizontal
+        wifiRow.alignment = .centerY
+        wifiRow.spacing = 0
+        wifiRow.translatesAutoresizingMaskIntoConstraints = false
+        wifiRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
         let connectionSection = makeStack([ethRow, wifiRow],
                                           orientation: .vertical, alignment: .leading, spacing: 4)
@@ -270,8 +280,10 @@ final class DashboardViewController: NSViewController {
         powerValueLabel = makeLabel("SoC --W", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold))
         powerSubLabel = makeLabel("--°C", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
                                   color: Theme.secondaryText)
-        powerLeft = makeStack([powerIcon, powerValueLabel, powerSubLabel],
-                              orientation: .horizontal, alignment: .centerY, spacing: 5)
+        powerLeft = DynamicToolTipStack(views: [powerIcon, powerValueLabel, powerSubLabel])
+        powerLeft.orientation = .horizontal
+        powerLeft.alignment = .centerY
+        powerLeft.spacing = 5
 
         thermalIcon = Symbol.iconView(name: "thermometer.medium", color: Theme.good, size: 12.5)
         thermalLabel = makeLabel("Normal", font: .systemFont(ofSize: 11.5, weight: .regular),
@@ -589,11 +601,11 @@ final class DashboardViewController: NSViewController {
             ethIPLabel.setText(ip)
             ethIfaceLabel.setText(iface)
             if isEthernet {
-                ethRow.setToolTipText("↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))")
+                ethRow.dynamicToolTip = "↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))"
             } else if m.ethConnected {
-                ethRow.setToolTipText("Ethernet \(m.ethInterfaceName) · \(m.ethIPAddressText) · ↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))")
+                ethRow.dynamicToolTip = "Ethernet \(m.ethInterfaceName) · \(m.ethIPAddressText) · ↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))"
             } else {
-                ethRow.setToolTipText(nil)
+                ethRow.dynamicToolTip = ""
             }
         }
         if prevEthHidden != !showEth {
@@ -625,11 +637,11 @@ final class DashboardViewController: NSViewController {
                     ? "\(m.wifiInterfaceName) · \(format("%.0f", m.wifiTxRateMbps)) Mbps"
                     : m.wifiInterfaceName
                 wifiSubRightLabel.setText(rightSub)
-                wifiRow.setToolTipText("Noise \(m.wifiNoise) dBm · ↓ \(formatRate(m.wifiInBps)) · ↑ \(formatRate(m.wifiOutBps))")
+                wifiRow.dynamicToolTip = "Noise \(m.wifiNoise) dBm · ↓ \(formatRate(m.wifiInBps)) · ↑ \(formatRate(m.wifiOutBps))"
             } else {
                 wifiIPLabel.setText("-")
                 wifiSubRightLabel.setText(m.wifiPowerOn ? "Not connected" : "Off")
-                wifiRow.setToolTipText(nil)
+                wifiRow.dynamicToolTip = ""
             }
         }
         if prevWifiHidden != !showWifi {
@@ -684,7 +696,7 @@ final class DashboardViewController: NSViewController {
                 powerTooltipParts.append(format("Fan %.0f RPM", m.fanRPM))
             }
         }
-        powerLeft.setToolTipText(powerTooltipParts.isEmpty ? nil : powerTooltipParts.joined(separator: "\n"))
+        powerLeft.dynamicToolTip = powerTooltipParts.joined(separator: "\n")
 
         // Thermal state
         let (thermalText, thermalColor): (String, NSColor)
@@ -726,7 +738,7 @@ final class DashboardViewController: NSViewController {
             let (text, color) = value(item)
             row.valueLabel.setText(text)
             row.valueLabel.setColor(color)
-            row.view.setToolTipText("\(item.processName) (PID \(item.pid)) · Click for Activity Monitor")
+            row.view.dynamicToolTip = "\(item.processName) (PID \(item.pid)) · Click for Activity Monitor"
             row.view.setAccessibilityLabel("\(item.processName), \(text), opens Activity Monitor")
         }
     }
@@ -826,11 +838,54 @@ private final class HoverButton: NSButton {
     }
 }
 
-/// Row view with hover highlight and pointing-hand cursor so the click
-/// target is discoverable without relying on the tooltip alone.
-private final class ProcessRowView: NSView {
+/// Stack view whose tooltip text updates dynamically via NSViewToolTipOwner
+/// without mutating `view.toolTip` (which resets AppKit's hover timer on every 2s tick).
+private final class DynamicToolTipStack: NSStackView, NSViewToolTipOwner {
+    var dynamicToolTip: String = ""
+    private var tipTag: NSView.ToolTipTag?
+    private var lastTipBounds: NSRect = .zero
+
+    override func layout() {
+        super.layout()
+        if bounds != lastTipBounds {
+            if let tipTag { removeToolTip(tipTag) }
+            lastTipBounds = bounds
+            tipTag = bounds.isEmpty ? nil : addToolTip(bounds, owner: self, userData: nil)
+        }
+    }
+
+    func view(_ view: NSView,
+              stringForToolTip tag: NSView.ToolTipTag,
+              point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        dynamicToolTip
+    }
+}
+
+/// Row view with hover highlight, pointing-hand cursor, and dynamic tooltip
+/// so the click target is discoverable and 2s refreshes never cancel tooltips.
+private final class ProcessRowView: NSView, NSViewToolTipOwner {
+    var dynamicToolTip: String = ""
     private var hoverArea: NSTrackingArea?
+    private var tipTag: NSView.ToolTipTag?
+    private var lastTipBounds: NSRect = .zero
     private var isHovering = false
+
+    override func layout() {
+        super.layout()
+        if bounds != lastTipBounds {
+            if let tipTag { removeToolTip(tipTag) }
+            lastTipBounds = bounds
+            tipTag = bounds.isEmpty ? nil : addToolTip(bounds, owner: self, userData: nil)
+        }
+    }
+
+    func view(_ view: NSView,
+              stringForToolTip tag: NSView.ToolTipTag,
+              point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        dynamicToolTip
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
