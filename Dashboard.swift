@@ -56,9 +56,14 @@ final class DashboardViewController: NSViewController {
     private var diskUsedLabel: NSTextField!
     private var diskTotalLabel: NSTextField!
 
-    private var batteryIcon: NSImageView!
-    private var batteryPercentLabel: NSTextField!
-    private var batteryStatusLabel: NSTextField!
+    // Mac mini M4 SoC package power thresholds (tune to your own idle/load measurements).
+    private let socPowerWarnW: Double = 18.0
+    private let socPowerHotW: Double = 28.0
+
+    private var powerLeft: NSStackView!
+    private var powerIcon: NSImageView!
+    private var powerValueLabel: NSTextField!
+    private var powerSubLabel: NSTextField!
     private var thermalIcon: NSImageView!
     private var thermalLabel: NSTextField!
     private var thermalBox: NSStackView!
@@ -67,7 +72,6 @@ final class DashboardViewController: NSViewController {
     private var cpuRows: [ProcessRow] = []
     private var ramRows: [ProcessRow] = []
 
-    private var lastBatterySymbol = "battery.100"
     private var lastWifiSymbol = "wifi"
 
     init() {
@@ -119,7 +123,7 @@ final class DashboardViewController: NSViewController {
 
         listButton = HoverButton(
             title: " Processes",
-            image: Symbol.image(names: ["list.bullet.rectangle", "list.bullet"], size: 11.5, weight: .medium) ?? NSImage(),
+            image: Symbol.image(name: "list.bullet.rectangle", size: 11.5, weight: .medium) ?? NSImage(),
             target: self,
             action: #selector(toggleProcessesClicked))
         listButton.isBordered = false
@@ -175,7 +179,7 @@ final class DashboardViewController: NSViewController {
         let connLeftColWidth: CGFloat = 84
         let connMidColWidth: CGFloat = 88
 
-        ethIcon = Symbol.iconView(names: ["cable.connector", "network"], color: Theme.network, size: 13.5)
+        ethIcon = Symbol.iconView(name: "cable.connector", color: Theme.network, size: 13.5)
         ethTitleLabel = makeLabel("Ethernet", font: .systemFont(ofSize: 12.5, weight: .medium))
         let ethTitle: NSTextField = ethTitleLabel
         let ethLeft = makeStack([ethIcon, ethTitle],
@@ -261,22 +265,21 @@ final class DashboardViewController: NSViewController {
                                        orientation: .vertical, alignment: .leading, spacing: 3)
         storageSection.translatesAutoresizingMaskIntoConstraints = false
 
-        // Battery & thermal (explicit SoC label on desktop; high-contrast secondary text)
-        batteryIcon = Symbol.iconView(name: "battery.100", color: Theme.good, size: 13.5)
-        batteryPercentLabel = makeLabel("100%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold))
-        batteryStatusLabel = makeLabel("Plugged in", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
-                                       color: Theme.secondaryText)
-        let batteryLeft = makeStack([batteryIcon, batteryPercentLabel, batteryStatusLabel],
-                                    orientation: .horizontal, alignment: .centerY, spacing: 5)
+        // SoC Power & Thermal (Mac mini M4)
+        powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.good, size: 12.5)
+        powerValueLabel = makeLabel("SoC --W", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold))
+        powerSubLabel = makeLabel("--°C", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+                                  color: Theme.secondaryText)
+        powerLeft = makeStack([powerIcon, powerValueLabel, powerSubLabel],
+                              orientation: .horizontal, alignment: .centerY, spacing: 5)
 
-        thermalIcon = Symbol.iconView(names: ["thermometer.medium", "thermometer"],
-                                      color: Theme.good, size: 12.5)
+        thermalIcon = Symbol.iconView(name: "thermometer.medium", color: Theme.good, size: 12.5)
         thermalLabel = makeLabel("Normal", font: .systemFont(ofSize: 11.5, weight: .regular),
                                  color: Theme.secondaryText)
         thermalBox = makeStack([thermalIcon, thermalLabel],
                                orientation: .horizontal, alignment: .centerY, spacing: 4)
 
-        let powerRow = makeRow([batteryLeft, NSView(), thermalBox], width: innerWidth)
+        let powerRow = makeRow([powerLeft, NSView(), thermalBox], width: innerWidth)
 
         // Top processes drawer (hidden by default: zero process syscalls)
         let cpuColumn = processColumn(title: "TOP CPU", rows: &cpuRows)
@@ -499,13 +502,10 @@ final class DashboardViewController: NSViewController {
         cpuSubLabel.setText("System load · \(m.coreCount)C")
         cpuChart.update(values: m.cpuPoints)
         let corePoints = m.cpuCorePoints
-        coreBars.update(values: corePoints, efficiencyCount: Int(m.effCoreCount))
-        if m.effCoreCount > 0, m.perfCoreCount > 0,
-           Int(m.effCoreCount + m.perfCoreCount) == corePoints.count {
-            let eff = corePoints.prefix(Int(m.effCoreCount))
-            let perf = corePoints.suffix(Int(m.perfCoreCount))
-            let effAvg = eff.reduce(0, +) / Double(eff.count)
-            let perfAvg = perf.reduce(0, +) / Double(perf.count)
+        coreBars.update(values: corePoints)
+        if corePoints.count >= 10 {
+            let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
+            let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
             cpuClusterLabel.setText(format("E %.0f%% · P %.0f%%", effAvg, perfAvg))
         } else {
             cpuClusterLabel.setText("\(m.coreCount) cores")
@@ -575,7 +575,7 @@ final class DashboardViewController: NSViewController {
                 : primaryType == MMNetInterfaceCellular ? "antenna.radiowaves.left.and.right" : "network"
             if symbol != lastEthSymbol {
                 lastEthSymbol = symbol
-                ethIcon.image = Symbol.image(names: [symbol, "network"], size: 13.5, weight: .medium)
+                ethIcon.image = Symbol.image(name: symbol, size: 13.5, weight: .medium)
             }
             ethTitleLabel.setText(isEthernet ? "Ethernet"
                                   : primaryType == MMNetInterfaceCellular ? "Cellular" : "Network")
@@ -647,52 +647,46 @@ final class DashboardViewController: NSViewController {
         diskUsedLabel.setText(format("%.0f GB used", m.diskUsedGB))
         diskTotalLabel.setText(format("%.0f GB total", m.diskTotalGB))
 
-        // Battery / Desktop SoC Power + Temp + Fan
-        if m.hasBattery {
-            let symbol: String
-            switch (m.batteryCharging, m.batteryPercent) {
-            case (true, _): symbol = "battery.100.bolt"
-            case (_, ...15): symbol = "battery.0"
-            case (_, ...35): symbol = "battery.25"
-            case (_, ...65): symbol = "battery.50"
-            case (_, ...88): symbol = "battery.75"
-            default: symbol = "battery.100"
-            }
-            if symbol != lastBatterySymbol {
-                lastBatterySymbol = symbol
-                batteryIcon.image = Symbol.image(name: symbol, size: 13.5, weight: .medium)
-            }
-            let color: NSColor = (m.batteryPercent <= 10 && !m.batteryPluggedIn) ? Theme.hot
-                : (m.batteryPercent <= 20 && !m.batteryPluggedIn) ? Theme.warn
-                : Theme.good
-            batteryIcon.setTint(color)
-            batteryPercentLabel.setText("\(m.batteryPercent)%")
-            batteryStatusLabel.setText(m.batteryCharging ? "Charging"
-                                       : m.batteryPluggedIn ? "Plugged in" : "On battery")
+        // Mac mini M4 SoC Power + Temp + Fan
+        let powerColor: NSColor = !m.hasSystemPower ? Theme.good
+            : m.systemPowerW >= socPowerHotW ? Theme.hot
+            : m.systemPowerW >= socPowerWarnW ? Theme.warn
+            : Theme.good
+        powerIcon.setTint(powerColor)
+        let fanSuffix = m.hasFan ? format(" · %.0f RPM", m.fanRPM) : ""
+        if m.hasSystemPower {
+            powerValueLabel.setText(format("SoC %.1fW", m.systemPowerW))
+            let sub = m.hasCpuTemp
+                ? format("%.0f°C", m.cpuTempC) + fanSuffix
+                : (m.hasFan ? format("%.0f RPM", m.fanRPM) : "Package")
+            powerSubLabel.setText(sub)
+        } else if m.hasCpuTemp {
+            powerValueLabel.setText(format("SoC %.0f°C", m.cpuTempC))
+            powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Temp")
         } else {
-            if lastBatterySymbol != "bolt.fill" {
-                lastBatterySymbol = "bolt.fill"
-                batteryIcon.image = Symbol.image(names: ["bolt.fill", "powerplug.fill"],
-                                                 size: 12.5, weight: .medium)
-            }
-            batteryIcon.setTint(Theme.good)
-            let fanSuffix = m.hasFan ? format(" · %.0f RPM", m.fanRPM) : ""
-            if m.hasSystemPower {
-                batteryPercentLabel.setText(format("SoC %.1fW", m.systemPowerW))
-                let sub = m.hasCpuTemp
-                    ? format("%.0f°C", m.cpuTempC) + fanSuffix
-                    : (m.hasFan ? format("%.0f RPM", m.fanRPM) : "Package")
-                batteryStatusLabel.setText(sub)
-            } else if m.hasCpuTemp {
-                batteryPercentLabel.setText(format("SoC %.0f°C", m.cpuTempC))
-                batteryStatusLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Temp")
-            } else {
-                batteryPercentLabel.setText("AC")
-                batteryStatusLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Power")
-            }
+            powerValueLabel.setText("AC")
+            powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Power")
         }
 
-        // Thermal state + SoC power / fan tooltip
+        var powerTooltipParts: [String] = []
+        if m.hasSystemPower, m.cpuPowerW + m.gpuPowerW + m.anePowerW + m.dramPowerW > 0 {
+            powerTooltipParts.append(format("CPU %.1fW · GPU %.1fW · ANE %.1fW · DRAM %.1fW",
+                                            m.cpuPowerW, m.gpuPowerW, m.anePowerW, m.dramPowerW))
+        } else if m.hasCpuTemp, m.hasSystemPower {
+            powerTooltipParts.append(format("SoC %.0f°C · %.1fW", m.cpuTempC, m.systemPowerW))
+        } else if m.hasCpuTemp {
+            powerTooltipParts.append(format("SoC %.0f°C", m.cpuTempC))
+        }
+        if m.hasFan {
+            if m.fanMaxRPM > 0 {
+                powerTooltipParts.append(format("Fan %.0f / %.0f RPM", m.fanRPM, m.fanMaxRPM))
+            } else {
+                powerTooltipParts.append(format("Fan %.0f RPM", m.fanRPM))
+            }
+        }
+        powerLeft.setToolTipText(powerTooltipParts.isEmpty ? nil : powerTooltipParts.joined(separator: "\n"))
+
+        // Thermal state
         let (thermalText, thermalColor): (String, NSColor)
         switch ProcessInfo.processInfo.thermalState {
         case .fair: (thermalText, thermalColor) = ("Fair", Theme.warn)
@@ -703,24 +697,7 @@ final class DashboardViewController: NSViewController {
         thermalIcon.setTint(thermalColor)
         thermalLabel.setText(thermalText)
         thermalLabel.setColor(thermalText == "Normal" ? Theme.secondaryText : thermalColor)
-
-        var tooltipParts: [String] = []
-        if m.hasSystemPower, m.cpuPowerW + m.gpuPowerW + m.anePowerW + m.dramPowerW > 0 {
-            tooltipParts.append(format("CPU %.1fW · GPU %.1fW · ANE %.1fW · DRAM %.1fW",
-                                       m.cpuPowerW, m.gpuPowerW, m.anePowerW, m.dramPowerW))
-        } else if m.hasCpuTemp, m.hasSystemPower {
-            tooltipParts.append(format("SoC %.0f°C · %.1fW", m.cpuTempC, m.systemPowerW))
-        } else if m.hasCpuTemp {
-            tooltipParts.append(format("SoC %.0f°C", m.cpuTempC))
-        }
-        if m.hasFan {
-            if m.fanMaxRPM > 0 {
-                tooltipParts.append(format("Fan %.0f / %.0f RPM", m.fanRPM, m.fanMaxRPM))
-            } else {
-                tooltipParts.append(format("Fan %.0f RPM", m.fanRPM))
-            }
-        }
-        thermalBox.setToolTipText(tooltipParts.isEmpty ? nil : tooltipParts.joined(separator: "\n"))
+        thermalBox.setToolTipText("macOS thermal pressure: \(thermalText)")
 
         // Top processes drawer
         if processesVisible {

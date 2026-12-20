@@ -167,11 +167,10 @@ struct MMSystemMonitor {
     uint64_t light_tick_count;
     double   last_cpu_uptime;
     double   last_disk_uptime;
-    double   last_battery_uptime;
+    double   last_power_uptime;
     double   last_temp_uptime;
 
     // Cached IOKit services
-    io_service_t battery_service;
     io_service_t gpu_service;
     io_connect_t smc_conn;
     int          smc_fan_count;
@@ -237,12 +236,6 @@ static bool mm_cfnumber_to_double(CFTypeRef ref, double *out) {
 static bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out) {
     if (!ref || CFGetTypeID(ref) != CFNumberGetTypeID()) return false;
     return CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, out);
-}
-
-static bool mm_cfboolean_value(CFTypeRef ref, bool *out) {
-    if (!ref || CFGetTypeID(ref) != CFBooleanGetTypeID()) return false;
-    *out = CFBooleanGetValue((CFBooleanRef)ref) ? true : false;
-    return true;
 }
 
 static io_service_t mm_find_best_gpu_service(void) {
@@ -514,10 +507,9 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->last_cpu_uptime = -1000.0;
     m->last_disk_uptime = -1000.0;
     m->last_ip_uptime = -1000.0;
-    m->last_battery_uptime = -1000.0;
+    m->last_power_uptime = -1000.0;
     m->last_temp_uptime = -1000.0;
 
-    m->battery_service = IOServiceGetMatchingService(MM_IO_MAIN_PORT, IOServiceMatching("AppleSmartBattery"));
     m->gpu_service = mm_find_best_gpu_service();
     if (m->gpu_service != 0) {
         // gpuAvailable is set by mm_update_gpu once utilization is read.
@@ -531,7 +523,7 @@ MMSystemMonitor *mm_monitor_create(void) {
 
     mm_setup_hid_temp_client(m);
     mm_setup_smc_fan(m);
-    if (m->battery_service == 0) mm_setup_ioreport(m);
+    mm_setup_ioreport(m);
     return m;
 }
 
@@ -541,7 +533,6 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
         vm_size_t sz = (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t);
         vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info, sz);
     }
-    if (m->battery_service != 0) IOObjectRelease(m->battery_service);
     if (m->gpu_service != 0) IOObjectRelease(m->gpu_service);
     if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
     if (m->host_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self_, m->host_port);
@@ -579,7 +570,7 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->last_proc_mach_time = 0;
     m->last_proc_uptime = 0.0;
     m->last_temp_uptime = -1000.0;
-    m->last_battery_uptime = -1000.0;
+    m->last_power_uptime = -1000.0;
     if (m->ioreport_prev_sample) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = NULL;
@@ -916,101 +907,8 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     m->snap.dramPowerW = dram_j / elapsed;
 }
 
-static void mm_update_battery_and_power(MMSystemMonitor *m) {
-    if (m->battery_service == 0) {
-        // Desktop (Mac mini): no battery, SoC power from IOReport.
-        m->snap.hasBattery = false;
-        m->snap.batteryPercent = 0;
-        m->snap.batteryPluggedIn = false;
-        m->snap.batteryCharging = false;
-        mm_update_ioreport_power(m);
-        mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower, "System power");
-        return;
-    }
-
-    // Battery percentage & charging state
-    CFTypeRef cur_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("CurrentCapacity"), kCFAllocatorDefault, 0);
-    CFTypeRef max_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("MaxCapacity"), kCFAllocatorDefault, 0);
-    int64_t cur_val = 0, max_val = 0;
-    bool ok_cur = cur_ref && mm_cfnumber_to_int64(cur_ref, &cur_val);
-    bool ok_max = max_ref && mm_cfnumber_to_int64(max_ref, &max_val);
-    if (cur_ref) CFRelease(cur_ref);
-    if (max_ref) CFRelease(max_ref);
-
-    if (ok_cur && ok_max && max_val > 0) {
-        m->snap.hasBattery = true;
-        int pct = (int)llround(((double)cur_val * 100.0) / (double)max_val);
-        if (pct < 0) pct = 0;
-        if (pct > 100) pct = 100;
-        m->snap.batteryPercent = pct;
-    } else {
-        m->snap.hasBattery = false;
-        m->snap.batteryPercent = 0;
-    }
-
-    // Reset flags so missing properties never leave stale state
-    m->snap.batteryPluggedIn = false;
-    bool plugged_known = false;
-    CFTypeRef ext_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("ExternalConnected"), kCFAllocatorDefault, 0);
-    if (ext_ref) {
-        bool b = false;
-        if (mm_cfboolean_value(ext_ref, &b)) {
-            m->snap.batteryPluggedIn = b;
-            plugged_known = true;
-        }
-        CFRelease(ext_ref);
-    }
-
-    m->snap.batteryCharging = false;
-    CFTypeRef chg_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("IsCharging"), kCFAllocatorDefault, 0);
-    if (chg_ref) {
-        bool b = false;
-        if (mm_cfboolean_value(chg_ref, &b)) m->snap.batteryCharging = b;
-        CFRelease(chg_ref);
-    }
-
-    // Power draw (W)
-    bool got_watts = false;
-    double watts = 0.0;
-    CFTypeRef prop = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("PowerTelemetryData"), kCFAllocatorDefault, 0);
-    if (prop) {
-        if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
-            CFDictionaryRef dict = (CFDictionaryRef)prop;
-            double mw = 0.0;
-            if (mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("SystemLoad")), &mw) && mw > 0.0) {
-                watts = mw / 1000.0;
-                got_watts = true;
-            } else if (plugged_known && m->snap.batteryPluggedIn &&
-                       mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("SystemPowerIn")), &mw) &&
-                       mw > 0.0) {
-                watts = mw / 1000.0;
-                got_watts = true;
-            }
-        }
-        CFRelease(prop);
-    }
-    if (!got_watts && plugged_known && !m->snap.batteryPluggedIn) {
-        // On battery, discharge current x voltage is the system draw. While
-        // plugged in it is charging current, not system load.
-        CFTypeRef amp_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("InstantAmperage"), kCFAllocatorDefault, 0);
-        CFTypeRef volt_ref = IORegistryEntryCreateCFProperty(m->battery_service, CFSTR("Voltage"), kCFAllocatorDefault, 0);
-        int64_t signed_ma = 0;
-        double volt_mv = 0.0;
-        if (amp_ref && volt_ref && mm_cfnumber_to_int64(amp_ref, &signed_ma) &&
-            mm_cfnumber_to_double(volt_ref, &volt_mv) && volt_mv > 0.0 && signed_ma != 0) {
-            watts = fabs((double)signed_ma * volt_mv) / 1e6;
-            got_watts = true;
-        }
-        if (amp_ref) CFRelease(amp_ref);
-        if (volt_ref) CFRelease(volt_ref);
-    }
-    if (got_watts && watts > 0.0 && watts < 500.0) {
-        m->snap.hasSystemPower = true;
-        m->snap.systemPowerW = watts;
-    } else {
-        m->snap.hasSystemPower = false;
-        m->snap.systemPowerW = 0.0;
-    }
+static void mm_update_power(MMSystemMonitor *m) {
+    mm_update_ioreport_power(m);
     mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower, "System power");
 }
 
@@ -1700,9 +1598,9 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSn
         mm_update_fan(m);
         m->last_temp_uptime = now;
     }
-    if (force_sensors || m->light_tick_count == 0 || (now - m->last_battery_uptime) >= 6.0) {
-        mm_update_battery_and_power(m);
-        m->last_battery_uptime = now;
+    if (force_sensors || m->light_tick_count == 0 || (now - m->last_power_uptime) >= 6.0) {
+        mm_update_power(m);
+        m->last_power_uptime = now;
     }
     m->light_tick_count++;
     if (out_snap) *out_snap = m->snap;
@@ -1734,9 +1632,9 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
         mm_update_fan(m);
         m->last_temp_uptime = now;
     }
-    if (force_all || (now - m->last_battery_uptime) >= 5.0) {
-        mm_update_battery_and_power(m);
-        m->last_battery_uptime = now;
+    if (force_all || (now - m->last_power_uptime) >= 5.0) {
+        mm_update_power(m);
+        m->last_power_uptime = now;
     }
     if (refresh_disk) {
         mm_update_disk(m);

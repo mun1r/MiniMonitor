@@ -12,11 +12,11 @@ enum Theme {
     static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
     static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
-    /// High-contrast secondary text (>= 4.5:1 WCAG AA on translucent popover surfaces).
+    /// Secondary text with clear hierarchy below primary labels while keeping >= 4.5:1 WCAG AA contrast.
     static let secondaryText = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(white: 1.0, alpha: 0.78)
-            : NSColor(white: 0.0, alpha: 0.68)
+            ? NSColor(white: 1.0, alpha: 0.68)
+            : NSColor(white: 0.0, alpha: 0.58)
     }
 
     private static func adaptive(dark: (CGFloat, CGFloat, CGFloat),
@@ -53,31 +53,20 @@ extension NSView {
     }
 }
 
-// MARK: - SF Symbol helpers
+// MARK: - SF Symbol helpers (macOS 15+)
 
 enum Symbol {
-    /// First name that resolves on this macOS version. Symbols introduced
-    /// after the deployment target (e.g. thermometer.medium, SF Symbols 4 /
-    /// macOS 13) resolve to nil on older systems, so callers pass the
-    /// pre-rename name as a fallback instead of showing an empty icon.
-    static func image(names: [String], size: CGFloat, weight: NSFont.Weight) -> NSImage? {
-        for name in names {
-            guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
-                continue
-            }
-            let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
-            return image.withSymbolConfiguration(configuration)
-        }
-        return nil
-    }
-
     static func image(name: String, size: CGFloat, weight: NSFont.Weight) -> NSImage? {
-        image(names: [name], size: size, weight: weight)
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+            return nil
+        }
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+        return image.withSymbolConfiguration(configuration)
     }
 
-    static func iconView(names: [String], color: NSColor, size: CGFloat) -> NSImageView {
+    static func iconView(name: String, color: NSColor, size: CGFloat) -> NSImageView {
         let imageView = NSImageView()
-        imageView.image = image(names: names, size: size, weight: .medium)
+        imageView.image = image(name: name, size: size, weight: .medium)
         imageView.contentTintColor = color
         imageView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -85,10 +74,6 @@ enum Symbol {
             imageView.heightAnchor.constraint(equalToConstant: size + 4),
         ])
         return imageView
-    }
-
-    static func iconView(name: String, color: NSColor, size: CGFloat) -> NSImageView {
-        iconView(names: [name], color: color, size: size)
     }
 }
 

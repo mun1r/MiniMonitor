@@ -426,8 +426,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func fittedPopoverSize(for dashboard: DashboardViewController) -> NSSize {
         let fitting = dashboard.preferredContentSizeForPopover
-        let screenHeight = (statusItem.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
-        let maxHeight = floor(max(360, screenHeight - 36))
+        let screenHeight = (statusItem.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 768
+        let maxHeight = floor(min(690, max(360, screenHeight - 36)))
         let needsScroll = fitting.height > maxHeight + 1
         dashboard.setVerticalScrollingEnabled(needsScroll)
         return NSSize(width: fitting.width, height: min(fitting.height, maxHeight))

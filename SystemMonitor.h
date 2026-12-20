@@ -119,11 +119,7 @@ typedef struct {
     double diskFreeGB;
     double diskPercent;
 
-    // Battery & Power
-    bool   hasBattery;
-    int    batteryPercent;
-    bool   batteryPluggedIn;
-    bool   batteryCharging;
+    // SoC Power (IOReport "Energy Model")
     bool   hasSystemPower;
     double systemPowerW;
     // IOReport "Energy Model" breakdown (desktop / Apple Silicon).
