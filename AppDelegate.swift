@@ -58,8 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 button.imagePosition = .imageLeading
             }
             button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            button.alignment = .left
-            button.title = " 0%"
+            button.alignment = .center
+            button.title = "0%"
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -293,19 +293,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: Menu bar title
 
-    /// Fixed status-item width sized to the sensors available on this Mac,
-    /// so digits never jitter and unavailable sensors leave no blank gap.
-    private func updateStatusItemLength() {
+    /// Fixed status-item width sized to typical sensor values on this Mac
+    /// so digits never jitter while keeping tight native menu bar spacing.
+    private func updateStatusItemLength(for title: String? = nil) {
         guard let button = statusItem.button else { return }
         let font = button.font ?? .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        var sample = " 100%"
+        var sample = "99%"
         if detailedMenuBar {
-            if menuBarHasTemp { sample += " 100°C" }
+            if menuBarHasTemp { sample += " 99°C" }
             if menuBarHasPower { sample += " 99.9W" }
         }
-        let textWidth = sample.size(withAttributes: [.font: font]).width
+        var textWidth = sample.size(withAttributes: [.font: font]).width
+        if let title {
+            textWidth = max(textWidth, title.size(withAttributes: [.font: font]).width)
+        }
         let imageWidth = button.image?.size.width ?? 0
-        statusItem.length = ceil(imageWidth + textWidth + 14)
+        let targetLength = ceil(imageWidth + textWidth + 6)
+        if statusItem.length != targetLength {
+            statusItem.length = targetLength
+        }
     }
 
     private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
@@ -314,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             menuBarHasPower = snapshot.hasSystemPower
             if detailedMenuBar { updateStatusItemLength() }
         }
-        var title = format(" %.0f%%", snapshot.cpuUsage)
+        var title = format("%.0f%%", snapshot.cpuUsage)
         if detailedMenuBar {
             if snapshot.hasCpuTemp {
                 title += format(" %.0f°C", snapshot.cpuTempC)
@@ -325,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         guard title != lastMenuTitle else { return }
         lastMenuTitle = title
+        updateStatusItemLength(for: title)
         statusItem.button?.title = title
     }
 
