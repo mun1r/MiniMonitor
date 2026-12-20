@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 // Popover opened before this first sample landed: its
                 // full-mode timer is already running, don't replace it.
                 if !self.isPopoverOpen {
-                    self.startTimer(interval: 3, leeway: 1, fullMode: false)
+                    self.startTimer(interval: 2, leeway: 0.5, fullMode: false)
                 }
             }
         }
@@ -153,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     self.startTimer(interval: 2, leeway: 0.25, fullMode: true)
                     self.scheduleNetWarmup(session: session)
                 } else if !self.isPopoverOpen {
-                    self.startTimer(interval: 3, leeway: 1, fullMode: false)
+                    self.startTimer(interval: 2, leeway: 0.5, fullMode: false)
                 }
             }
         }
@@ -488,13 +488,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.appearance = nil
 
         _ = viewController.view
-        if var initial = latestSnapshot {
-            // Instant first paint from the last snapshot, with chart history
-            // cleared so no stale series flashes before fresh points land.
-            initial.cpuHistoryCount = 0
-            initial.gpuHistoryCount = 0
-            initial.memHistoryCount = 0
-            initial.netHistoryCount = 0
+        if let initial = latestSnapshot {
+            // Instant first paint with the continuous 2-minute background history.
             viewController.update(with: initial)
         }
         popover.contentSize = fittedPopoverSize(for: viewController)
@@ -502,14 +497,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
 
-        // First full sample asynchronously in the background (incl. CoreWLAN).
+        // Refresh UI-only sensors (CoreWLAN, IP, Disk) asynchronously without
+        // resetting histories or pushing an off-cadence chart point.
         samplerQueue.async { [weak self] in
             guard let self, let monitor = self.monitor else { return }
-            mm_monitor_reset_histories(monitor)
             let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
             self.sampleWiFi()
             var snap = MMMonitorSnapshot()
-            mm_monitor_sample_full(monitor, true, false, true, &snap)
+            mm_monitor_sample_full(monitor, true, self.includeProcesses.value, false, &snap)
             let snapshot = snap
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPopoverOpen, !self.isSleeping,
@@ -542,6 +537,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = nil
         dashboard = nil
         _ = malloc_zone_pressure_relief(nil, 0)
-        startTimer(interval: 3, leeway: 1, fullMode: false)
+        startTimer(interval: 2, leeway: 0.5, fullMode: false)
     }
 }

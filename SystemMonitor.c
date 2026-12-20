@@ -1590,8 +1590,12 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
 void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSnapshot *out_snap) {
     if (!m) return;
     double now = mm_uptime_seconds();
-    // Never push chart history during light (closed-popover) polling
-    mm_update_cpu(m, false, now);
+    // Keep all 4 sparkline histories continuously populated on the same 2s grid
+    // while skipping heavy/UI-only work (CoreWLAN, configd/IP, Disk, Processes).
+    mm_update_cpu(m, true, now);
+    mm_update_gpu(m, true);
+    mm_update_memory(m, true);
+    mm_update_network(m, false, true, false, true, now);
 
     if (force_sensors || m->light_tick_count == 0 || (now - m->last_temp_uptime) >= 6.0) {
         mm_update_temperature(m);
