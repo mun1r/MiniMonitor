@@ -108,7 +108,7 @@ final class DashboardViewController: NSViewController {
         root.blendingMode = .behindWindow
         root.state = .followsWindowActiveState
 
-        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 6)
+        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 5)
         outer.translatesAutoresizingMaskIntoConstraints = false
 
         // Header
@@ -127,8 +127,8 @@ final class DashboardViewController: NSViewController {
         listButton.font = .systemFont(ofSize: 11, weight: .medium)
         listButton.horizontalPadding = 7
         listButton.verticalPadding = 3
-        listButton.contentTintColor = .secondaryLabelColor
-        listButton.toolTip = "Toggle top processes"
+        listButton.contentTintColor = .labelColor
+        listButton.toolTip = "Show/hide top CPU and memory processes"
         listButton.setAccessibilityLabel("Toggle top processes")
 
         let headerRow = makeRow([headerLeft, NSView(), listButton], width: innerWidth)
@@ -143,33 +143,31 @@ final class DashboardViewController: NSViewController {
         let memRow = sparklineSection(icon: "memorychip", color: Theme.memory, title: "Memory",
                                       value: "0.0 / 0 GB", sub: "Pressure · Normal", autoScale: false,
                                       valueLabel: &memValueLabel, subLabel: &memSubLabel, chart: &memChart)
-        let netRow = sparklineSection(icon: "globe", color: Theme.network, title: "Network",
-                                      value: "↓ 0 B/s", sub: "↑ 0 B/s", autoScale: true,
-                                      valueLabel: &netDownLabel, subLabel: &netUpLabel, chart: &netChart)
+        let netRow = networkSparklineSection(downLabel: &netDownLabel, upLabel: &netUpLabel, chart: &netChart)
 
-        // Per-core bars + cluster averages under the CPU row
+        // Per-core bars (with E / P labels above clusters) + cluster averages
         coreBars = CoreBarsView()
         coreBars.setAccessibilityLabel("Per-core CPU utilization")
         coreBars.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             coreBars.widthAnchor.constraint(equalToConstant: 196),
-            coreBars.heightAnchor.constraint(equalToConstant: 24),
+            coreBars.heightAnchor.constraint(equalToConstant: 28),
         ])
         cpuClusterLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                    color: .secondaryLabelColor)
+                                    color: Theme.secondaryText)
         cpuClusterLabel.alignment = .right
         let cpuDetailRow = makeRow([coreBars, NSView(), cpuClusterLabel], width: innerWidth)
         let cpuSection = makeStack([cpuRow, cpuDetailRow],
-                                   orientation: .vertical, alignment: .leading, spacing: 4)
+                                   orientation: .vertical, alignment: .leading, spacing: 3)
         cpuSection.translatesAutoresizingMaskIntoConstraints = false
 
-        // Memory breakdown under the Memory row
-        memDetailLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                   color: .secondaryLabelColor)
-        memDetail2Label = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                    color: .secondaryLabelColor)
+        // Memory breakdown under the Memory row (compact for 768pt screens)
+        memDetailLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                                   color: Theme.secondaryText)
+        memDetail2Label = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                                    color: Theme.secondaryText)
         let memSection = makeStack([memRow, memDetailLabel, memDetail2Label],
-                                   orientation: .vertical, alignment: .leading, spacing: 2)
+                                   orientation: .vertical, alignment: .leading, spacing: 1)
         memSection.translatesAutoresizingMaskIntoConstraints = false
 
         // Connection rows: balanced 3-column grid (left 84pt, middle 88pt, right trailing)
@@ -177,8 +175,8 @@ final class DashboardViewController: NSViewController {
         let connLeftColWidth: CGFloat = 84
         let connMidColWidth: CGFloat = 88
 
-        ethIcon = Symbol.iconView(names: ["cable.connector", "network"], color: Theme.network, size: 14)
-        ethTitleLabel = makeLabel("Ethernet", font: .systemFont(ofSize: 13, weight: .medium))
+        ethIcon = Symbol.iconView(names: ["cable.connector", "network"], color: Theme.network, size: 13.5)
+        ethTitleLabel = makeLabel("Ethernet", font: .systemFont(ofSize: 12.5, weight: .medium))
         let ethTitle: NSTextField = ethTitleLabel
         let ethLeft = makeStack([ethIcon, ethTitle],
                                 orientation: .horizontal, alignment: .centerY, spacing: 6)
@@ -186,8 +184,8 @@ final class DashboardViewController: NSViewController {
         ethLeft.widthAnchor.constraint(equalToConstant: connLeftColWidth).isActive = true
 
         ethSpeedLabel = makeLabel("Connected", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
-        ethStatusLabel = makeLabel("Primary", font: .systemFont(ofSize: 10.5),
-                                   color: .secondaryLabelColor)
+        ethStatusLabel = makeLabel("Primary", font: .systemFont(ofSize: 10),
+                                   color: Theme.secondaryText)
         let ethStats = makeStack([ethSpeedLabel, ethStatusLabel],
                                  orientation: .vertical, alignment: .leading, spacing: 1)
         ethStats.translatesAutoresizingMaskIntoConstraints = false
@@ -196,8 +194,8 @@ final class DashboardViewController: NSViewController {
         ethIPLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         ethIPLabel.alignment = .right
         ethIPLabel.lineBreakMode = .byTruncatingMiddle
-        ethIfaceLabel = makeLabel("en0", font: .systemFont(ofSize: 10.5),
-                                  color: .secondaryLabelColor)
+        ethIfaceLabel = makeLabel("en0", font: .systemFont(ofSize: 10),
+                                  color: Theme.secondaryText)
         ethIfaceLabel.alignment = .right
         let ethRight = makeStack([ethIPLabel, ethIfaceLabel],
                                  orientation: .vertical, alignment: .trailing, spacing: 1)
@@ -205,16 +203,16 @@ final class DashboardViewController: NSViewController {
         ethRow.isHidden = true
 
         // Wi-Fi (same 3-column grid as Ethernet)
-        wifiIcon = Symbol.iconView(name: "wifi", color: Theme.wifi, size: 14)
-        let wifiTitle = makeLabel("Wi-Fi", font: .systemFont(ofSize: 13, weight: .medium))
+        wifiIcon = Symbol.iconView(name: "wifi", color: Theme.wifi, size: 13.5)
+        let wifiTitle = makeLabel("Wi-Fi", font: .systemFont(ofSize: 12.5, weight: .medium))
         let wifiLeft = makeStack([wifiIcon, wifiTitle],
                                  orientation: .horizontal, alignment: .centerY, spacing: 6)
         wifiLeft.translatesAutoresizingMaskIntoConstraints = false
         wifiLeft.widthAnchor.constraint(equalToConstant: connLeftColWidth).isActive = true
 
         wifiRssiLabel = makeLabel("-- dBm", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
-        wifiQualityLabel = makeLabel("Checking", font: .systemFont(ofSize: 10.5),
-                                     color: .secondaryLabelColor)
+        wifiQualityLabel = makeLabel("Checking", font: .systemFont(ofSize: 10),
+                                     color: Theme.secondaryText)
         let wifiStats = makeStack([wifiRssiLabel, wifiQualityLabel],
                                   orientation: .vertical, alignment: .leading, spacing: 1)
         wifiStats.translatesAutoresizingMaskIntoConstraints = false
@@ -223,23 +221,23 @@ final class DashboardViewController: NSViewController {
         wifiIPLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         wifiIPLabel.alignment = .right
         wifiIPLabel.lineBreakMode = .byTruncatingMiddle
-        wifiSubRightLabel = makeLabel("en1", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                      color: .secondaryLabelColor)
+        wifiSubRightLabel = makeLabel("en1", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                                      color: Theme.secondaryText)
         wifiSubRightLabel.alignment = .right
         let wifiRight = makeStack([wifiIPLabel, wifiSubRightLabel],
                                   orientation: .vertical, alignment: .trailing, spacing: 1)
         wifiRow = makeRow([wifiLeft, wifiStats, NSView(), wifiRight], width: innerWidth)
 
         let connectionSection = makeStack([ethRow, wifiRow],
-                                          orientation: .vertical, alignment: .leading, spacing: 5)
+                                          orientation: .vertical, alignment: .leading, spacing: 4)
         connectionSection.translatesAutoresizingMaskIntoConstraints = false
 
         // Storage
         let diskTitleRow = makeStack(
-            [Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13.5),
-             makeLabel("Storage", font: .systemFont(ofSize: 13, weight: .medium))],
+            [Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13),
+             makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
-        diskFreeLabel = makeLabel("0 GB free", font: .monospacedDigitSystemFont(ofSize: 13, weight: .semibold))
+        diskFreeLabel = makeLabel("0 GB free", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
         diskFreeLabel.alignment = .right
         let diskTop = makeRow([diskTitleRow, NSView(), diskFreeLabel], width: innerWidth)
 
@@ -249,32 +247,32 @@ final class DashboardViewController: NSViewController {
         diskBar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             diskBar.widthAnchor.constraint(equalToConstant: innerWidth),
-            diskBar.heightAnchor.constraint(equalToConstant: 7),
+            diskBar.heightAnchor.constraint(equalToConstant: 6),
         ])
 
-        diskUsedLabel = makeLabel("0 GB used", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
-                                  color: .secondaryLabelColor)
-        diskTotalLabel = makeLabel("0 GB total", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
-                                   color: .secondaryLabelColor)
+        diskUsedLabel = makeLabel("0 GB used", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+                                  color: Theme.secondaryText)
+        diskTotalLabel = makeLabel("0 GB total", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+                                   color: Theme.secondaryText)
         diskTotalLabel.alignment = .right
         let diskSub = makeRow([diskUsedLabel, NSView(), diskTotalLabel], width: innerWidth)
 
         let storageSection = makeStack([diskTop, diskBar, diskSub],
-                                       orientation: .vertical, alignment: .leading, spacing: 4)
+                                       orientation: .vertical, alignment: .leading, spacing: 3)
         storageSection.translatesAutoresizingMaskIntoConstraints = false
 
-        // Battery & thermal (keep thermal status subtle so power/temp remains primary)
-        batteryIcon = Symbol.iconView(name: "battery.100", color: Theme.good, size: 14)
-        batteryPercentLabel = makeLabel("100%", font: .monospacedDigitSystemFont(ofSize: 13, weight: .bold))
-        batteryStatusLabel = makeLabel("Plugged in", font: .systemFont(ofSize: 12),
-                                       color: .secondaryLabelColor)
+        // Battery & thermal (explicit SoC label on desktop; high-contrast secondary text)
+        batteryIcon = Symbol.iconView(name: "battery.100", color: Theme.good, size: 13.5)
+        batteryPercentLabel = makeLabel("100%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold))
+        batteryStatusLabel = makeLabel("Plugged in", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+                                       color: Theme.secondaryText)
         let batteryLeft = makeStack([batteryIcon, batteryPercentLabel, batteryStatusLabel],
-                                    orientation: .horizontal, alignment: .centerY, spacing: 6)
+                                    orientation: .horizontal, alignment: .centerY, spacing: 5)
 
         thermalIcon = Symbol.iconView(names: ["thermometer.medium", "thermometer"],
                                       color: Theme.good, size: 12.5)
         thermalLabel = makeLabel("Normal", font: .systemFont(ofSize: 11.5, weight: .regular),
-                                 color: .secondaryLabelColor)
+                                 color: Theme.secondaryText)
         thermalBox = makeStack([thermalIcon, thermalLabel],
                                orientation: .horizontal, alignment: .centerY, spacing: 4)
 
@@ -290,7 +288,7 @@ final class DashboardViewController: NSViewController {
         processColumns.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
         processDrawer = makeStack([makeDivider(), processColumns],
-                                  orientation: .vertical, alignment: .leading, spacing: 6)
+                                  orientation: .vertical, alignment: .leading, spacing: 5)
         processDrawer.isHidden = true
 
         // Footer
@@ -301,14 +299,14 @@ final class DashboardViewController: NSViewController {
             action: #selector(activityMonitorClicked))
         activityButton.isBordered = false
         activityButton.imagePosition = .imageLeading
-        activityButton.font = .systemFont(ofSize: 12)
-        activityButton.contentTintColor = .secondaryLabelColor
+        activityButton.font = .systemFont(ofSize: 11.5)
+        activityButton.contentTintColor = Theme.secondaryText
         activityButton.toolTip = "Open Activity Monitor"
 
         let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
         quitButton.isBordered = false
-        quitButton.font = .systemFont(ofSize: 12)
-        quitButton.contentTintColor = .secondaryLabelColor
+        quitButton.font = .systemFont(ofSize: 11.5)
+        quitButton.contentTintColor = Theme.secondaryText
         quitButton.toolTip = "Quit MiniMonitor"
 
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
@@ -321,16 +319,16 @@ final class DashboardViewController: NSViewController {
         for section in sections {
             outer.addArrangedSubview(section)
         }
-        outer.setCustomSpacing(10, after: footerDivider)
+        outer.setCustomSpacing(8, after: footerDivider)
 
         let doc = FlippedView()
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.addSubview(outer)
         NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: doc.topAnchor, constant: 10),
+            outer.topAnchor.constraint(equalTo: doc.topAnchor, constant: 9),
             outer.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
             outer.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -16),
-            outer.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -12),
+            outer.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -10),
         ])
         docView = doc
 
@@ -375,14 +373,14 @@ final class DashboardViewController: NSViewController {
                                   subLabel: inout NSTextField!,
                                   chart: inout SparklineView!) -> NSView {
         let titleRow = makeStack(
-            [Symbol.iconView(name: icon, color: color, size: 13.5),
-             makeLabel(title, font: .systemFont(ofSize: 13, weight: .medium))],
+            [Symbol.iconView(name: icon, color: color, size: 13),
+             makeLabel(title, font: .systemFont(ofSize: 12.5, weight: .medium))],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
 
-        let valueField = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 20, weight: .bold))
-        let subField = makeLabel(sub, font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+        let valueField = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 18, weight: .bold))
+        let subField = makeLabel(sub, font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)
         let leftColumn = makeStack([titleRow, valueField, subField],
-                                   orientation: .vertical, alignment: .leading, spacing: 2)
+                                   orientation: .vertical, alignment: .leading, spacing: 1.5)
         leftColumn.translatesAutoresizingMaskIntoConstraints = false
 
         let sparkline = SparklineView()
@@ -405,16 +403,60 @@ final class DashboardViewController: NSViewController {
             leftColumn.topAnchor.constraint(equalTo: row.topAnchor),
             leftColumn.bottomAnchor.constraint(equalTo: row.bottomAnchor),
             sparkline.widthAnchor.constraint(equalToConstant: 136),
-            sparkline.heightAnchor.constraint(equalToConstant: 42),
+            sparkline.heightAnchor.constraint(equalToConstant: 36),
             sparkline.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             sparkline.centerYAnchor.constraint(equalTo: valueField.centerYAnchor),
         ])
         return row
     }
 
+    /// Network section with equal visual weight for download (↓) and upload (↑).
+    private func networkSparklineSection(downLabel: inout NSTextField!,
+                                         upLabel: inout NSTextField!,
+                                         chart: inout SparklineView!) -> NSView {
+        let titleRow = makeStack(
+            [Symbol.iconView(name: "globe", color: Theme.network, size: 13),
+             makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))],
+            orientation: .horizontal, alignment: .centerY, spacing: 6)
+
+        let downField = makeLabel("↓ 0 B/s", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
+        let upField = makeLabel("↑ 0 B/s", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
+        let ratesStack = makeStack([downField, upField],
+                                   orientation: .vertical, alignment: .leading, spacing: 1)
+        let leftColumn = makeStack([titleRow, ratesStack],
+                                   orientation: .vertical, alignment: .leading, spacing: 2)
+        leftColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        let sparkline = SparklineView()
+        sparkline.lineColor = Theme.network
+        sparkline.autoScale = true
+        sparkline.setAccessibilityLabel("Network history")
+        sparkline.translatesAutoresizingMaskIntoConstraints = false
+
+        downLabel = downField
+        upLabel = upField
+        chart = sparkline
+
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(leftColumn)
+        row.addSubview(sparkline)
+        NSLayoutConstraint.activate([
+            row.widthAnchor.constraint(equalToConstant: innerWidth),
+            leftColumn.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            leftColumn.topAnchor.constraint(equalTo: row.topAnchor),
+            leftColumn.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            sparkline.widthAnchor.constraint(equalToConstant: 136),
+            sparkline.heightAnchor.constraint(equalToConstant: 36),
+            sparkline.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            sparkline.centerYAnchor.constraint(equalTo: ratesStack.centerYAnchor),
+        ])
+        return row
+    }
+
     private func processColumn(title: String, rows: inout [ProcessRow]) -> NSStackView {
         let header = makeLabel(title, font: .systemFont(ofSize: 10, weight: .bold),
-                               color: .secondaryLabelColor)
+                               color: Theme.secondaryText)
         let column = makeStack([header], orientation: .vertical, alignment: .leading, spacing: 2.5)
         column.translatesAutoresizingMaskIntoConstraints = false
 
@@ -437,7 +479,7 @@ final class DashboardViewController: NSViewController {
         processesVisible.toggle()
         processDrawer.isHidden = !processesVisible
         listButton.isActive = processesVisible
-        listButton.contentTintColor = processesVisible ? Theme.cpu : .secondaryLabelColor
+        listButton.contentTintColor = processesVisible ? Theme.cpu : .labelColor
         onProcessesToggled?(processesVisible)
         onLayoutChanged?()
     }
@@ -480,7 +522,7 @@ final class DashboardViewController: NSViewController {
             gpuChart.update(values: m.gpuPoints)
         } else {
             gpuValueLabel.setText("N/A")
-            gpuValueLabel.setColor(.secondaryLabelColor)
+            gpuValueLabel.setColor(Theme.secondaryText)
             gpuSubLabel.setText("Unavailable")
             if !gpuChart.isHidden { gpuChart.isHidden = true }
         }
@@ -491,7 +533,7 @@ final class DashboardViewController: NSViewController {
         memSubLabel.setText("Pressure · \(pressure)")
         memSubLabel.setColor(pressure == "Critical" ? Theme.hot
                              : pressure == "Warning" ? Theme.warn
-                             : .secondaryLabelColor)
+                             : Theme.secondaryText)
         memChart.update(values: m.memPoints)
         memDetailLabel.setText(format("App %.1f · Wired %.1f · Compressed %.1f GB",
                                       m.memAppGB, m.memWiredGB, m.memCompressedGB))
@@ -533,7 +575,7 @@ final class DashboardViewController: NSViewController {
                 : primaryType == MMNetInterfaceCellular ? "antenna.radiowaves.left.and.right" : "network"
             if symbol != lastEthSymbol {
                 lastEthSymbol = symbol
-                ethIcon.image = Symbol.image(names: [symbol, "network"], size: 14, weight: .medium)
+                ethIcon.image = Symbol.image(names: [symbol, "network"], size: 13.5, weight: .medium)
             }
             ethTitleLabel.setText(isEthernet ? "Ethernet"
                                   : primaryType == MMNetInterfaceCellular ? "Cellular" : "Network")
@@ -563,12 +605,12 @@ final class DashboardViewController: NSViewController {
         let prevWifiHidden = wifiRow.isHidden
         if showWifi {
             let wifiColor: NSColor = (!m.wifiPowerOn || !m.wifiConnected)
-                ? .secondaryLabelColor
+                ? Theme.secondaryText
                 : (m.wifiRSSI < -75 ? Theme.hot : (m.wifiRSSI < -65 ? Theme.warn : Theme.wifi))
             let wifiSymbol = m.wifiConnected ? "wifi" : "wifi.slash"
             if wifiSymbol != lastWifiSymbol {
                 lastWifiSymbol = wifiSymbol
-                wifiIcon.image = Symbol.image(name: wifiSymbol, size: 14, weight: .medium)
+                wifiIcon.image = Symbol.image(name: wifiSymbol, size: 13.5, weight: .medium)
             }
             wifiIcon.setTint(wifiColor)
             wifiRssiLabel.setText(m.wifiConnected ? "\(m.wifiRSSI) dBm" : "-- dBm")
@@ -618,7 +660,7 @@ final class DashboardViewController: NSViewController {
             }
             if symbol != lastBatterySymbol {
                 lastBatterySymbol = symbol
-                batteryIcon.image = Symbol.image(name: symbol, size: 14, weight: .medium)
+                batteryIcon.image = Symbol.image(name: symbol, size: 13.5, weight: .medium)
             }
             let color: NSColor = (m.batteryPercent <= 10 && !m.batteryPluggedIn) ? Theme.hot
                 : (m.batteryPercent <= 20 && !m.batteryPluggedIn) ? Theme.warn
@@ -628,25 +670,25 @@ final class DashboardViewController: NSViewController {
             batteryStatusLabel.setText(m.batteryCharging ? "Charging"
                                        : m.batteryPluggedIn ? "Plugged in" : "On battery")
         } else {
-            if lastBatterySymbol != "powerplug.fill" {
-                lastBatterySymbol = "powerplug.fill"
-                batteryIcon.image = Symbol.image(names: ["powerplug.fill", "bolt.fill"],
-                                                 size: 13, weight: .medium)
+            if lastBatterySymbol != "bolt.fill" {
+                lastBatterySymbol = "bolt.fill"
+                batteryIcon.image = Symbol.image(names: ["bolt.fill", "powerplug.fill"],
+                                                 size: 12.5, weight: .medium)
             }
             batteryIcon.setTint(Theme.good)
             let fanSuffix = m.hasFan ? format(" · %.0f RPM", m.fanRPM) : ""
             if m.hasSystemPower {
-                batteryPercentLabel.setText(format("%.1fW", m.systemPowerW))
+                batteryPercentLabel.setText(format("SoC %.1fW", m.systemPowerW))
                 let sub = m.hasCpuTemp
-                    ? format("SoC %.0f°C", m.cpuTempC) + fanSuffix
-                    : (m.hasFan ? format("%.0f RPM", m.fanRPM) : "SoC")
+                    ? format("%.0f°C", m.cpuTempC) + fanSuffix
+                    : (m.hasFan ? format("%.0f RPM", m.fanRPM) : "Package")
                 batteryStatusLabel.setText(sub)
             } else if m.hasCpuTemp {
-                batteryPercentLabel.setText(format("%.0f°C", m.cpuTempC))
-                batteryStatusLabel.setText("SoC" + fanSuffix)
+                batteryPercentLabel.setText(format("SoC %.0f°C", m.cpuTempC))
+                batteryStatusLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Temp")
             } else {
                 batteryPercentLabel.setText("AC")
-                batteryStatusLabel.setText("Power")
+                batteryStatusLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Power")
             }
         }
 
@@ -660,7 +702,7 @@ final class DashboardViewController: NSViewController {
         }
         thermalIcon.setTint(thermalColor)
         thermalLabel.setText(thermalText)
-        thermalLabel.setColor(thermalText == "Normal" ? .secondaryLabelColor : thermalColor)
+        thermalLabel.setColor(thermalText == "Normal" ? Theme.secondaryText : thermalColor)
 
         var tooltipParts: [String] = []
         if m.hasSystemPower, m.cpuPowerW + m.gpuPowerW + m.anePowerW + m.dramPowerW > 0 {

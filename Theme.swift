@@ -12,6 +12,12 @@ enum Theme {
     static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
     static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
+    /// High-contrast secondary text (>= 4.5:1 WCAG AA on translucent popover surfaces).
+    static let secondaryText = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1.0, alpha: 0.78)
+            : NSColor(white: 0.0, alpha: 0.68)
+    }
 
     private static func adaptive(dark: (CGFloat, CGFloat, CGFloat),
                                  light: (CGFloat, CGFloat, CGFloat)) -> NSColor {

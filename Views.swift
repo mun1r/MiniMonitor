@@ -67,14 +67,14 @@ final class SparklineView: NSView {
             }
         }
 
-        // Subtle chart frame + faint baseline/mid gridlines and "2m" window label
-        // so the chart area feels intentional even before all 60 points fill in.
+        // Subtle chart frame + faint baseline/mid gridlines and readable "2m"
+        // window label so partial history clearly reads as a 2-minute timeline.
         let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
-        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.03).cgColor)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.04).cgColor)
         context.addPath(bgPath)
         context.fillPath()
 
-        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.09).cgColor)
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.11).cgColor)
         context.setLineWidth(1)
         for fraction in [0.0, 0.5] {
             let y = padBottom + CGFloat(fraction) * usableHeight
@@ -83,11 +83,23 @@ final class SparklineView: NSView {
         }
         context.strokePath()
 
+        // Dashed placeholder track on the unfilled left side while history collects.
+        if let first = drawPoints.first, first.x > 16 {
+            context.saveGState()
+            context.setStrokeColor(lineColor.withAlphaComponent(0.28).cgColor)
+            context.setLineWidth(1.0)
+            context.setLineDash(phase: 0, lengths: [2.5, 3.0])
+            context.move(to: CGPoint(x: 4, y: padBottom))
+            context.addLine(to: CGPoint(x: first.x, y: padBottom))
+            context.strokePath()
+            context.restoreGState()
+        }
+
         let spanAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular),
-            .foregroundColor: NSColor.tertiaryLabelColor,
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
+            .foregroundColor: Theme.secondaryText,
         ]
-        ("2m" as NSString).draw(at: CGPoint(x: 4, y: padBottom + 1), withAttributes: spanAttrs)
+        ("2m" as NSString).draw(at: CGPoint(x: 4, y: bounds.height - 12), withAttributes: spanAttrs)
 
         // Area gradient under the curve.
         let areaPath = CGMutablePath()
@@ -138,8 +150,8 @@ final class SparklineView: NSView {
 // MARK: - Per-core CPU bars
 
 /// One vertical bar per logical core, in Mach processor order. When the
-/// efficiency-core count is known, a wider gap separates the E cluster
-/// (first) from the P cluster.
+/// efficiency-core count is known, a wider gap and small "E" / "P" labels
+/// separate the E cluster (first) from the P cluster.
 final class CoreBarsView: NSView {
     private var values: [Double] = []
     private var efficiencyCount = 0
@@ -170,21 +182,34 @@ final class CoreBarsView: NSView {
               let context = NSGraphicsContext.current?.cgContext else { return }
 
         let count = values.count
+        let hasClusters = efficiencyCount > 0 && efficiencyCount < count
+        let labelBand: CGFloat = hasClusters ? 11 : 0
+        let barHeight = max(bounds.height - labelBand, 8)
+
         let gap: CGFloat = count > 24 ? 1.5 : 3
-        let clusterGap: CGFloat = (efficiencyCount > 0 && efficiencyCount < count)
-            ? (count > 24 ? 5 : 8)
-            : 0
+        let clusterGap: CGFloat = hasClusters ? (count > 24 ? 5 : 8) : 0
         let barWidth = (bounds.width - gap * CGFloat(count - 1) - clusterGap) / CGFloat(count)
         guard barWidth > 0.5 else { return }
 
         let cornerX = min(2, barWidth * 0.5)
-        let trackCornerY = min(2, bounds.height * 0.5)
+        let trackCornerY = min(2, barHeight * 0.5)
+
+        if hasClusters {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 8.5, weight: .semibold),
+                .foregroundColor: Theme.secondaryText,
+            ]
+            let pStartX = CGFloat(efficiencyCount) * (barWidth + gap) + clusterGap
+            let labelY = barHeight + 1
+            ("E" as NSString).draw(at: CGPoint(x: 0, y: labelY), withAttributes: attrs)
+            ("P" as NSString).draw(at: CGPoint(x: pStartX, y: labelY), withAttributes: attrs)
+        }
 
         var x: CGFloat = 0
         for (index, value) in values.enumerated() {
             if index == efficiencyCount, clusterGap > 0 { x += clusterGap }
-            let track = CGRect(x: x, y: 0, width: barWidth, height: bounds.height)
-            context.setFillColor(NSColor.labelColor.withAlphaComponent(0.10).cgColor)
+            let track = CGRect(x: x, y: 0, width: barWidth, height: barHeight)
+            context.setFillColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)
             context.addPath(CGPath(roundedRect: track,
                                    cornerWidth: cornerX,
                                    cornerHeight: trackCornerY, transform: nil))
@@ -192,7 +217,7 @@ final class CoreBarsView: NSView {
 
             let fraction = CGFloat(min(max(value, 0), 100) / 100)
             if fraction > 0 {
-                let fillHeight = min(max(bounds.height * fraction, 2), bounds.height)
+                let fillHeight = min(max(barHeight * fraction, 3), barHeight)
                 let fill = CGRect(x: x, y: 0, width: barWidth, height: fillHeight)
                 let color = value >= 85 ? Theme.hot : value >= 60 ? Theme.warn : Theme.cpu
                 context.setFillColor(color.cgColor)
