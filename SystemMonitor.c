@@ -629,6 +629,13 @@ bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m) {
 
 void mm_monitor_handle_wake(MMSystemMonitor *m) {
     if (!m) return;
+    // IOAccelerator services can be recreated across sleep/wake. Drop the
+    // cached service so the first post-wake sample discovers a live one.
+    if (m->gpu_service != 0) {
+        IOObjectRelease(m->gpu_service);
+        m->gpu_service = 0;
+    }
+    m->last_gpu_retry_uptime = 0.0;
     m->last_cpu_uptime = -1000.0;
     m->last_net_uptime = 0.0;
     m->last_disk_io_uptime = 0.0;
