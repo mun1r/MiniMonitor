@@ -38,10 +38,15 @@ code signature are gitignored build output.
 ## Notes
 
 - The headline power figure is **System power** from AppleSMC (`PSTR`,
-  whole-system draw). The SoC breakdown (CPU+GPU+ANE+DRAM, IOReport
-  Energy Model) and adapter power (SMC `PDTR`) are shown separately on
-  the Power detail page; when SMC is unavailable the overview falls back
-  to SoC package power and labels it as such.
+  whole-system draw). The SoC breakdown (package + CPU/GPU/ANE/DRAM) and
+  adapter power (SMC `PDTR`) are shown separately on the Power detail
+  page; when SMC is unavailable the overview falls back to SoC package
+  power and labels it as such. On macOS 27 the IOReport Energy Model mJ
+  rails stop updating for unentitled readers (CPU/ANE/DRAM freeze at
+  0.00 W beside a live GPU rail), so on this M4 the breakdown reads the
+  AppleCLPC driver's aggregate energy reports instead (report IDs from
+  macmon's CLPC discovery, MIT); frozen or implausible samples show `--`,
+  never a confident 0.00 W.
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
   decimal GB, matching Finder.
 - Temperatures use a sensor mapping measured on this Mac mini M4 by

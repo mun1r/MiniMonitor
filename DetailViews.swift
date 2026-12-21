@@ -138,7 +138,7 @@ private func hotspotSublabel(reading: MMTempReading, representative: MMTempReadi
     if reading.source == MM_TEMP_SOURCE_LAST { return lastText }
     let median = representative.available
         ? format("median %.0f°", representative.celsius) : "median --"
-    return "\(median) · peak \(format("%.0f°", reading.rawCelsius))"
+    return "\(median) · raw peak \(format("%.0f°", reading.rawCelsius))"
 }
 
 // MARK: - 1. System detail view (temperatures, charts, Memory breakdown, Uptime)

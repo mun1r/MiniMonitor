@@ -67,15 +67,89 @@ double mm_energy_unit_scale(const char *unit) {
     return 1e-3;
 }
 
-// 0 = ignore, 1 = CPU, 2 = GPU Energy, 3 = ANE, 4 = DRAM, 5 = GPU fallback
+// 0 = ignore, 1 = CPU, 2 = GPU Energy, 3 = ANE, 4 = DRAM, 5 = GPU fallback,
+// 6 = package total, 7 = DCS (memory controller; part of package, not a
+// displayed component). "GPU SRAM" deliberately stays unmapped: it is a
+// sub-rail of GPU, so summing it would double-count.
 int mm_ioreport_channel_kind(const char *name) {
     if (!name || name[0] == '\0') return 0;
     if (mm_has_suffix(name, "CPU Energy")) return 1;
     if (strcmp(name, "GPU Energy") == 0) return 2;
+    if (strcmp(name, "Package Energy") == 0) return 6;
     if (strncmp(name, "ANE", 3) == 0) return 3;
     if (strncmp(name, "DRAM", 4) == 0) return 4;
+    if (strcmp(name, "DCS") == 0) return 7;
     if (strcmp(name, "GPU") == 0) return 5;
     return 0;
+}
+
+// macOS 27 gates IOReport "Energy Model" refresh behind the private
+// com.apple.private.pmgr.nrg.reporting entitlement: unentitled readers
+// (root included) see the mJ rails frozen at 0 while the nJ "GPU Energy"
+// rail stays live. Measured on this Mac mini M4 (macOS 27.3): CPU 99% and
+// SMC system power 13.4 W, yet CPU/ANE/DRAM read exactly 0.00 W. The live
+// rootless source is the AppleCLPC driver's hidden aggregate energy
+// reports, addressed by opaque IDs. The T8132 (standard M4) IDs and table
+// indices below are the protocol facts published by macmon's CLPC
+// discovery (macmon, Copyright (c) 2024 vladkens, MIT License,
+// https://github.com/vladkens/macmon, docs/clpc-discovery.md
+// and src/clpc.rs, generated from macOS 27.2 firmware; IDs unchanged across
+// 27.0-27.2.1). Only this machine's driver is mapped; anything else stays
+// unavailable rather than guessing another chip's counters.
+bool mm_clpc_m4_energy_ids(const char *bundle_id, int os_major,
+                           uint64_t out_ids[6]) {
+    if (!bundle_id || !out_ids || os_major != 27) return false;
+    if (strcmp(bundle_id, "com.apple.driver.AppleT8132CLPC") != 0) return false;
+    // Full report ID = (table index << 32) | low identifier; all nJ.
+    static const struct { uint32_t index; uint32_t key; } kReports[6] = {
+        { 16, 0x4a854d94u }, // CPU
+        { 25, 0x3b3e3b79u }, // GPU
+        { 24, 0x1ff4a9ecu }, // ANE
+        { 26, 0x9a44d225u }, // DRAM
+        { 27, 0x0d8002b6u }, // DCS
+        {  9, 0x6ab990d0u }, // package
+    };
+    for (int i = 0; i < 6; i++) {
+        out_ids[i] = ((uint64_t)kReports[i].index << 32) | kReports[i].key;
+    }
+    return true;
+}
+
+bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
+                                      double ane_w, double dram_w,
+                                      double package_w, bool has_package,
+                                      double elapsed_seconds) {
+    if (!isfinite(elapsed_seconds) || elapsed_seconds < 0.5 ||
+        elapsed_seconds > 60.0) {
+        return false;
+    }
+    const double rails[4] = { cpu_w, gpu_w, ane_w, dram_w };
+    for (int i = 0; i < 4; i++) {
+        // 200 W per rail is far above anything this Mac mini can draw; a
+        // larger value is a frozen counter's catch-up jump divided by one
+        // sample interval, not a reading.
+        if (!isfinite(rails[i]) || rails[i] < 0.0 || rails[i] > 200.0) {
+            return false;
+        }
+    }
+    // An awake CPU and DRAM always draw measurable power. Exactly-zero
+    // CPU/DRAM beside a live GPU rail is the macOS 27 frozen-Energy-Model
+    // signature, not consumption. ANE and GPU may legitimately sit at 0.
+    if (cpu_w <= 0.01 || dram_w <= 0.01) return false;
+    double component_sum = cpu_w + gpu_w + ane_w + dram_w;
+    if (has_package) {
+        if (!isfinite(package_w) || package_w <= 0.01 || package_w > 250.0) {
+            return false;
+        }
+        // Package also covers DCS/media/fabric, so it must not fall below
+        // the displayed components (small tolerance for rail rounding).
+        double tolerance = component_sum * 0.05;
+        if (tolerance < 0.05) tolerance = 0.05;
+        if (package_w + tolerance < component_sum) return false;
+    } else if (component_sum <= 0.01 || component_sum > 250.0) {
+        return false;
+    }
+    return true;
 }
 
 void mm_format_rate(double bps, char *buf, size_t len) {

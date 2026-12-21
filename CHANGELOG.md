@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fix SoC power breakdown on macOS 27: the IOReport Energy Model mJ
+  rails (CPU/ANE/DRAM) no longer update for unentitled readers, so the
+  breakdown showed CPU 0.00 W under full load beside a live GPU rail.
+  On this M4 the breakdown now reads the AppleCLPC aggregate energy
+  reports (package + CPU/GPU/ANE/DRAM, IDs from macmon's CLPC discovery,
+  MIT), with Energy Model as fallback; frozen or catch-up-jump samples
+  are rejected as `--` instead of a confident 0.00 W. Hotspot sublabel
+  now says "raw peak" so a smoothed value above it during cooldown is
+  not mistaken for an inconsistency.
+
 - Temperature sensor remap measured on this Mac mini M4 (probe of all
   1369 SMC keys + 40 IOHID temperature services, idle/gpu/disk/cpu
   phases), replacing the substring `tdie`/`gdie`/`gpu` selection and

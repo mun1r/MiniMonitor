@@ -139,9 +139,12 @@ typedef double (*MMIOHIDGetFloatValueFunc)(CFTypeRef, uint32_t);
 
 // Private IOReport (libIOReport.dylib), resolved with dlopen/dlsym like the
 // IOHID temperature client, so a future macOS removing it degrades to
-// "power unavailable" instead of a launch failure. This is the same
-// "Energy Model" channel group powermetrics and macmon read; energy is
-// cumulative, so power is delta-energy / delta-time.
+// "power unavailable" instead of a launch failure. Energy is cumulative,
+// so power is delta-energy / delta-time. On macOS 27 the named
+// "Energy Model" mJ rails stop updating for unentitled readers (see
+// CoreHelpers.c), so on this M4 the live source is the AppleCLPC driver's
+// aggregate energy reports, subscribed alongside Energy Model and told
+// apart by their "CLPC" group; Energy Model remains the fallback.
 typedef CFDictionaryRef (*MMIOReportCopyChannelsInGroupFunc)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t);
 typedef void *(*MMIOReportCreateSubscriptionFunc)(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef);
 typedef CFDictionaryRef (*MMIOReportCreateSamplesFunc)(void *, CFMutableDictionaryRef, CFTypeRef);
@@ -283,6 +286,8 @@ struct MMSystemMonitor {
     MMIOReportCreateSamplesDeltaFunc       ioreport_create_samples_delta;
     MMIOReportChannelGetStringFunc         ioreport_channel_name;
     MMIOReportChannelGetStringFunc         ioreport_channel_unit;
+    MMIOReportChannelGetStringFunc         ioreport_channel_group;
+    bool                                   ioreport_has_clpc;
     MMIOReportSimpleGetIntegerValueFunc    ioreport_simple_value;
 };
 
@@ -379,6 +384,151 @@ static io_service_t mm_find_best_gpu_service(void) {
     }
     IOObjectRelease(iter);
     return selected;
+}
+
+
+static int mm_os_major_version(void) {
+    char version[32] = "";
+    size_t size = sizeof(version);
+    if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0) != 0) {
+        return 0;
+    }
+    return atoi(version);
+}
+
+static CFNumberRef mm_cf_number_i64(int64_t value) {
+    return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &value);
+}
+
+// One synthetic CLPC channel descriptor, in the shape IOReport expects in
+// a subscription's channel array (protocol facts from macmon's CLPC
+// discovery, MIT; see CoreHelpers.c). All aggregate reports are nJ.
+static CFMutableDictionaryRef mm_make_clpc_channel(uint64_t driver_id,
+                                                   uint64_t report_id,
+                                                   const char *name) {
+    CFStringRef name_ref = CFStringCreateWithCString(kCFAllocatorDefault, name,
+                                                     kCFStringEncodingUTF8);
+    CFNumberRef id_ref = mm_cf_number_i64((int64_t)report_id);
+    // Simple integer, power category, one element.
+    CFNumberRef type_ref = mm_cf_number_i64(1 | (2 << 16) | (1LL << 32));
+    CFNumberRef unit_ref = mm_cf_number_i64((3LL << 56) | (118LL << 32));
+    CFNumberRef driver_ref = mm_cf_number_i64((int64_t)driver_id);
+    if (!name_ref || !id_ref || !type_ref || !unit_ref || !driver_ref) {
+        if (name_ref) CFRelease(name_ref);
+        if (id_ref) CFRelease(id_ref);
+        if (type_ref) CFRelease(type_ref);
+        if (unit_ref) CFRelease(unit_ref);
+        if (driver_ref) CFRelease(driver_ref);
+        return NULL;
+    }
+    const void *legend_values[3] = { id_ref, type_ref, name_ref };
+    CFArrayRef legend = CFArrayCreate(kCFAllocatorDefault, legend_values, 3,
+                                      &kCFTypeArrayCallBacks);
+    CFMutableDictionaryRef info = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (info) CFDictionarySetValue(info, CFSTR("IOReportChannelUnit"), unit_ref);
+    CFMutableDictionaryRef channel = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 6, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (channel && legend && info) {
+        CFDictionarySetValue(channel, CFSTR("DriverID"), driver_ref);
+        CFDictionarySetValue(channel, CFSTR("DriverName"), CFSTR("AppleCLPC"));
+        CFDictionarySetValue(channel, CFSTR("IOReportGroupName"), CFSTR("CLPC"));
+        CFDictionarySetValue(channel, CFSTR("IOReportSubGroupName"),
+                             CFSTR("Energy Counters"));
+        CFDictionarySetValue(channel, CFSTR("IOReportChannelInfo"), info);
+        CFDictionarySetValue(channel, CFSTR("LegendChannel"), legend);
+    } else if (channel) {
+        CFRelease(channel);
+        channel = NULL;
+    }
+    if (legend) CFRelease(legend);
+    if (info) CFRelease(info);
+    CFRelease(name_ref);
+    CFRelease(id_ref);
+    CFRelease(type_ref);
+    CFRelease(unit_ref);
+    CFRelease(driver_ref);
+    return channel;
+}
+
+// Append this M4's CLPC aggregate channels to the desired subscription
+// dictionary. Returns how many were appended (0 = not macOS 27, unknown
+// driver, or no AppleCLPC service; the caller then relies on Energy Model
+// plus the plausibility gate, never on guessed counters).
+static int mm_append_clpc_channels(CFMutableDictionaryRef desired) {
+    int os_major = mm_os_major_version();
+    if (os_major != 27) return 0;
+    CFMutableDictionaryRef matching = IOServiceMatching("AppleCLPC");
+    if (!matching) return 0;
+    io_iterator_t iterator = 0;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iterator) !=
+            KERN_SUCCESS ||
+        iterator == 0) {
+        return 0;
+    }
+    static const char *const kNames[6] = {
+        "CPU Energy", "GPU Energy", "ANE", "DRAM", "DCS", "Package Energy",
+    };
+    int appended = 0;
+    io_service_t service;
+    while (appended == 0 && (service = IOIteratorNext(iterator)) != 0) {
+        uint64_t driver_id = 0;
+        CFMutableDictionaryRef props = NULL;
+        bool have_props =
+            IORegistryEntryGetRegistryEntryID(service, &driver_id) == KERN_SUCCESS &&
+            IORegistryEntryCreateCFProperties(service, &props,
+                                              kCFAllocatorDefault, 0) == KERN_SUCCESS &&
+            props != NULL;
+        uint64_t ids[6];
+        bool mapped = false;
+        if (have_props) {
+            CFStringRef bundle = (CFStringRef)CFDictionaryGetValue(
+                props, CFSTR("CFBundleIdentifier"));
+            char bundle_text[128] = "";
+            if (bundle && CFGetTypeID(bundle) == CFStringGetTypeID() &&
+                CFStringGetCString(bundle, bundle_text, sizeof(bundle_text),
+                                   kCFStringEncodingUTF8)) {
+                mapped = mm_clpc_m4_energy_ids(bundle_text, os_major, ids);
+            }
+        }
+        if (props) CFRelease(props);
+        IOObjectRelease(service);
+        if (!mapped) continue;
+
+        CFArrayRef existing = (CFArrayRef)CFDictionaryGetValue(
+            desired, CFSTR("IOReportChannels"));
+        CFMutableArrayRef channels = NULL;
+        if (existing && CFGetTypeID(existing) == CFArrayGetTypeID()) {
+            channels = CFArrayCreateMutableCopy(kCFAllocatorDefault, 0, existing);
+        } else {
+            channels = CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                            &kCFTypeArrayCallBacks);
+        }
+        if (!channels) break;
+        for (int i = 0; i < 6; i++) {
+            CFMutableDictionaryRef channel =
+                mm_make_clpc_channel(driver_id, ids[i], kNames[i]);
+            if (!channel) continue;
+            CFArrayAppendValue(channels, channel);
+            CFRelease(channel);
+            appended++;
+        }
+        if (appended > 0) {
+            CFDictionarySetValue(desired, CFSTR("IOReportChannels"), channels);
+        }
+        CFRelease(channels);
+    }
+    IOObjectRelease(iterator);
+    return appended;
+}
+
+static void mm_clear_soc_power(MMSystemMonitor *m) {
+    m->snap.hasSystemPower = false;
+    m->snap.systemPowerW = 0.0;
+    m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
+    m->snap.anePowerW = m->snap.dramPowerW = 0.0;
 }
 
 static void mm_setup_ioreport(MMSystemMonitor *m);
@@ -716,6 +866,10 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     mm_clear_temp_readings(m);
     mm_clear_temp_smoothers(m);
     m->last_power_uptime = -1000.0;
+    m->snap.hasSystemPower = false;
+    m->snap.systemPowerW = 0.0;
+    m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
+    m->snap.anePowerW = m->snap.dramPowerW = 0.0;
     if (m->ioreport_prev_sample) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = NULL;
@@ -1207,6 +1361,8 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
         (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetChannelName");
     m->ioreport_channel_unit =
         (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetUnitLabel");
+    m->ioreport_channel_group =
+        (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetGroup");
     m->ioreport_simple_value =
         (MMIOReportSimpleGetIntegerValueFunc)dlsym(lib, "IOReportSimpleGetIntegerValue");
     if (!copy_channels || !create_subscription || !m->ioreport_create_samples ||
@@ -1224,6 +1380,10 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
         CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
     CFRelease(channels);
     if (!desired) return;
+    m->ioreport_has_clpc = mm_append_clpc_channels(desired) > 0;
+    os_log_info(mm_log(), "SoC power source: %{public}s",
+                m->ioreport_has_clpc ? "AppleCLPC aggregate reports (macOS 27)"
+                                     : "IOReport Energy Model");
     CFMutableDictionaryRef subbed = NULL;
     void *subscription = create_subscription(NULL, desired, &subbed, 0, NULL);
     CFRelease(desired);
@@ -1242,7 +1402,7 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
 
 static void mm_update_ioreport_power(MMSystemMonitor *m) {
     if (!m->ioreport_subscription || !m->ioreport_subbed_channels) {
-        m->snap.hasSystemPower = false;
+        mm_clear_soc_power(m);
         return;
     }
     double now = mm_uptime_seconds();
@@ -1257,12 +1417,13 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         m->ioreport_create_samples(m->ioreport_subscription,
                                    m->ioreport_subbed_channels, NULL);
     if (!sample) {
-        m->snap.hasSystemPower = false;
+        mm_clear_soc_power(m);
         return;
     }
     if (!m->ioreport_prev_sample) {
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
+        mm_clear_soc_power(m);
         return;
     }
     double elapsed = now - m->ioreport_prev_uptime;
@@ -1270,6 +1431,7 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
+        mm_clear_soc_power(m);
         return;
     }
     CFDictionaryRef delta =
@@ -1278,13 +1440,22 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     m->ioreport_prev_sample = sample;
     m->ioreport_prev_uptime = now;
     if (!delta) {
-        m->snap.hasSystemPower = false;
+        mm_clear_soc_power(m);
         return;
     }
 
-    double cpu_j = 0.0, gpu_j = 0.0, ane_j = 0.0, dram_j = 0.0;
-    bool saw_gpu_energy = false;
-    double gpu_fallback_j = 0.0;
+    // CLPC and Energy Model channels share display names ("CPU Energy"
+    // etc.), so accumulate them separately by group and prefer CLPC: on
+    // macOS 27 the Energy Model mJ rails are frozen for unentitled readers
+    // while its nJ GPU rail stays live, which is exactly the misleading
+    // 0.00 W CPU beside a live GPU this separation exists to avoid.
+    // Kind indices match mm_ioreport_channel_kind (1 CPU, 2 GPU, 3 ANE,
+    // 4 DRAM, 5 GPU fallback, 6 package, 7 DCS).
+    double energy_j[8] = {0};
+    double clpc_j[8] = {0};
+    bool energy_saw[8] = {false};
+    bool clpc_saw[8] = {false};
+    bool invalid = false;
     CFArrayRef items = (CFArrayRef)CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
     if (items && CFGetTypeID(items) == CFArrayGetTypeID()) {
         CFIndex count = CFArrayGetCount(items);
@@ -1299,6 +1470,17 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
             int kind = mm_ioreport_channel_kind(name);
             if (kind == 0) continue;
 
+            CFStringRef group_ref = m->ioreport_channel_group
+                ? m->ioreport_channel_group(channel)
+                : (CFStringRef)CFDictionaryGetValue(channel,
+                                                    CFSTR("IOReportGroupName"));
+            bool is_clpc = group_ref &&
+                CFGetTypeID(group_ref) == CFStringGetTypeID() &&
+                CFStringCompare(group_ref, CFSTR("CLPC"), 0) == kCFCompareEqualTo;
+            // Package/DCS are CLPC aggregate reports we named ourselves;
+            // a same-named Energy Model rail has unproven semantics.
+            if (kind >= 6 && !is_clpc) continue;
+
             double scale = 1e-3;
             if (m->ioreport_channel_unit) {
                 CFStringRef unit_ref = m->ioreport_channel_unit(channel);
@@ -1309,36 +1491,49 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
                 }
                 scale = mm_energy_unit_scale(unit);
             }
-            double joules = (double)m->ioreport_simple_value(channel, 0) * scale;
-            if (joules < 0.0) joules = 0.0;
-            switch (kind) {
-                case 1: cpu_j += joules; break;
-                case 2: gpu_j += joules; saw_gpu_energy = true; break;
-                case 3: ane_j += joules; break;
-                case 4: dram_j += joules; break;
-                case 5: gpu_fallback_j += joules; break;
+            int64_t raw = m->ioreport_simple_value(channel, 0);
+            if (raw < 0) {
+                // A negative delta means the counter reset; the whole
+                // sample is unusable rather than clamped to a fake 0.
+                invalid = true;
+                continue;
+            }
+            double joules = (double)raw * scale;
+            if (is_clpc) {
+                clpc_j[kind] += joules;
+                clpc_saw[kind] = true;
+            } else {
+                energy_j[kind] += joules;
+                energy_saw[kind] = true;
             }
         }
     }
     CFRelease(delta);
-    if (!saw_gpu_energy) gpu_j = gpu_fallback_j;
 
-    double total_w = (cpu_j + gpu_j + ane_j + dram_j) / elapsed;
-    if (total_w <= 0.01) {
-        // Channels present but not updating (seen for unprivileged readers
-        // on some macOS versions): report unavailable rather than 0.0W.
-        m->snap.hasSystemPower = false;
-        m->snap.systemPowerW = 0.0;
-        m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
-        m->snap.anePowerW = m->snap.dramPowerW = 0.0;
+    const double *src_j = clpc_saw[1] ? clpc_j : energy_j;
+    const bool *src_saw = clpc_saw[1] ? clpc_saw : energy_saw;
+    double cpu_w = src_j[1] / elapsed;
+    double gpu_w = (src_saw[2] ? src_j[2] : src_j[5]) / elapsed;
+    double ane_w = src_j[3] / elapsed;
+    double dram_w = src_j[4] / elapsed;
+    bool has_package = src_saw[6];
+    double package_w = has_package ? src_j[6] / elapsed
+                                   : cpu_w + gpu_w + ane_w + dram_w;
+    if (invalid || !src_saw[1] ||
+        !mm_soc_power_sample_is_plausible(cpu_w, gpu_w, ane_w, dram_w,
+                                          package_w, has_package, elapsed)) {
+        // Frozen rails, a catch-up jump, or no CPU rail at all: report
+        // unavailable ("--" in the UI), never a confident 0.00 W or a
+        // package total summed from only the rails that still move.
+        mm_clear_soc_power(m);
         return;
     }
     m->snap.hasSystemPower = true;
-    m->snap.systemPowerW = total_w;
-    m->snap.cpuPowerW = cpu_j / elapsed;
-    m->snap.gpuPowerW = gpu_j / elapsed;
-    m->snap.anePowerW = ane_j / elapsed;
-    m->snap.dramPowerW = dram_j / elapsed;
+    m->snap.systemPowerW = package_w;
+    m->snap.cpuPowerW = cpu_w;
+    m->snap.gpuPowerW = gpu_w;
+    m->snap.anePowerW = ane_w;
+    m->snap.dramPowerW = dram_w;
 }
 
 static void mm_update_power(MMSystemMonitor *m) {

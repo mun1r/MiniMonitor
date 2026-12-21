@@ -26,10 +26,55 @@ static void test_ioreport_channel_kind(void) {
     assert(mm_ioreport_channel_kind("ANE0") == 3);
     assert(mm_ioreport_channel_kind("DRAM0") == 4);
     assert(mm_ioreport_channel_kind("GPU") == 5);
+    assert(mm_ioreport_channel_kind("Package Energy") == 6);
+    assert(mm_ioreport_channel_kind("DCS") == 7);
     assert(mm_ioreport_channel_kind("GPU SRAM") == 0);
     assert(mm_ioreport_channel_kind("Other") == 0);
     assert(mm_ioreport_channel_kind("") == 0);
     assert(mm_ioreport_channel_kind(NULL) == 0);
+}
+
+static void test_clpc_m4_energy_ids(void) {
+    uint64_t ids[6] = {0};
+    assert(mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 27, ids));
+    // Full IDs: (table index << 32) | low identifier, CPU/GPU/ANE/DRAM/DCS/package.
+    assert(ids[0] == 0x000000104a854d94ULL);
+    assert(ids[1] == 0x000000193b3e3b79ULL);
+    assert(ids[2] == 0x000000181ff4a9ecULL);
+    assert(ids[3] == 0x0000001a9a44d225ULL);
+    assert(ids[4] == 0x0000001b0d8002b6ULL);
+    assert(ids[5] == 0x000000096ab990d0ULL);
+    // Unknown driver or OS major version: never guess counters.
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT6041CLPC", 27, ids));
+    assert(!mm_clpc_m4_energy_ids("AppleT8132CLPC", 27, ids));
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 26, ids));
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 28, ids));
+    assert(!mm_clpc_m4_energy_ids(NULL, 27, ids));
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 27, NULL));
+}
+
+static void test_soc_power_plausibility(void) {
+    // Sustained all-core load: CPU dominates, package covers components + DCS.
+    assert(mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 11.2, true, 5.0));
+    // Idle: small but nonzero always-on rails, ANE/GPU may sit at 0.
+    assert(mm_soc_power_sample_is_plausible(0.25, 0.05, 0.0, 0.35, 0.8, true, 6.0));
+    // No package counter: component sum is the package.
+    assert(mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 5.0));
+    // The macOS 27 frozen-Energy-Model signature from the M4 screenshot:
+    // CPU/ANE/DRAM exactly 0 beside a live GPU rail is unavailable, not 0 W.
+    assert(!mm_soc_power_sample_is_plausible(0.0, 0.18, 0.0, 0.0, 0.2, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(0.0, 0.18, 0.0, 0.4, 0.6, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.0, 10.0, false, 5.0));
+    // Frozen-counter catch-up jump divided by one interval.
+    assert(!mm_soc_power_sample_is_plausible(2400.0, 0.4, 0.0, 0.8, 2401.0, true, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 900.0, true, 5.0));
+    // Package below its own components cannot be a package total.
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 5.0, true, 5.0));
+    // Negative, non-finite, and bad elapsed values are rejected.
+    assert(!mm_soc_power_sample_is_plausible(-1.0, 0.4, 0.0, 0.8, 0.0, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(NAN, 0.4, 0.0, 0.8, 0.0, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 0.1));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 3600.0));
 }
 
 static void test_history_push(void) {
@@ -284,6 +329,8 @@ static void test_smc_decode_value(void) {
 int main(void) {
     test_energy_unit_scale();
     test_ioreport_channel_kind();
+    test_clpc_m4_energy_ids();
+    test_soc_power_plausibility();
     test_history_push();
     test_natural_cmp();
     test_formatters_and_labels();

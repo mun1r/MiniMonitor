@@ -225,6 +225,18 @@ void mm_history_push(double *arr, int *count, double value);
 int mm_natural_cmp(const char *a, const char *b);
 double mm_energy_unit_scale(const char *unit);
 int mm_ioreport_channel_kind(const char *name);
+// AppleCLPC aggregate energy report IDs for the standard M4 (T8132) on
+// macOS 27, in CPU/GPU/ANE/DRAM/DCS/package order. False for any other
+// driver or OS major version: unknown counters are never guessed.
+bool mm_clpc_m4_energy_ids(const char *bundle_id, int os_major,
+                           uint64_t out_ids[6]);
+// A SoC breakdown is only a reading when the always-on rails moved and no
+// rail shows a frozen-counter catch-up jump. package_w is used only when
+// has_package is true; otherwise the package is the component sum.
+bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
+                                      double ane_w, double dram_w,
+                                      double package_w, bool has_package,
+                                      double elapsed_seconds);
 void mm_format_rate(double bps, char *buf, size_t len);
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
