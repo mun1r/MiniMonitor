@@ -134,6 +134,8 @@ final class SystemDetailView: NSView {
     private let cpuBar: PillBarView
     private let cpuPctLabel: NSTextField
     private let cpuChart: SparklineView
+    private let coreBars: CoreBarsView
+    private let cpuClusterLabel: NSTextField
     private let gpuBar: PillBarView
     private let gpuPctLabel: NSTextField
     private let gpuChart: SparklineView
@@ -160,6 +162,11 @@ final class SystemDetailView: NSView {
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
+        coreBars = CoreBarsView()
+        coreBars.setAccessibilityLabel("Per-core CPU utilization")
+        cpuClusterLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                                    color: Theme.secondaryText)
+        cpuClusterLabel.alignment = .right
 
         gpuBar = PillBarView()
         gpuBar.fillColor = Theme.gpu
@@ -212,8 +219,15 @@ final class SystemDetailView: NSView {
         cpuChart.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             cpuChart.widthAnchor.constraint(equalToConstant: width),
-            cpuChart.heightAnchor.constraint(equalToConstant: 40),
+            cpuChart.heightAnchor.constraint(equalToConstant: 36),
         ])
+
+        coreBars.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            coreBars.widthAnchor.constraint(equalToConstant: 196),
+            coreBars.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        let coreRow = makeRow([coreBars, NSView(), cpuClusterLabel], width: width)
 
         let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12, weight: .medium))
         gpuLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -228,7 +242,7 @@ final class SystemDetailView: NSView {
         gpuChart.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             gpuChart.widthAnchor.constraint(equalToConstant: width),
-            gpuChart.heightAnchor.constraint(equalToConstant: 40),
+            gpuChart.heightAnchor.constraint(equalToConstant: 36),
         ])
 
         let memTitle = makeLabel("Memory", font: .systemFont(ofSize: 11, weight: .semibold),
@@ -242,7 +256,7 @@ final class SystemDetailView: NSView {
         memChart.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             memChart.widthAnchor.constraint(equalToConstant: width),
-            memChart.heightAnchor.constraint(equalToConstant: 36),
+            memChart.heightAnchor.constraint(equalToConstant: 34),
         ])
 
         let uptimeRow = makeStack(
@@ -251,10 +265,10 @@ final class SystemDetailView: NSView {
 
         let stack = makeStack(
             [tempTitle, tempRow, makeDetailDivider(width: width),
-             usageTitle, cpuBarRow, cpuChart, gpuBarRow, gpuChart, makeDetailDivider(width: width),
+             usageTitle, cpuBarRow, cpuChart, coreRow, gpuBarRow, gpuChart, makeDetailDivider(width: width),
              memTitle, memTopRow, appRow, wiredRow, compRow, cacheRow, swapRow, memChart,
              makeDetailDivider(width: width), uptimeRow],
-            orientation: .vertical, alignment: .leading, spacing: 5)
+            orientation: .vertical, alignment: .leading, spacing: 4.5)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -282,6 +296,15 @@ final class SystemDetailView: NSView {
         cpuBar.progress = m.cpuUsage / 100.0
         cpuPctLabel.setText(format("%.0f%%", m.cpuUsage))
         cpuChart.update(values: m.cpuPoints)
+        let corePoints = m.cpuCorePoints
+        coreBars.update(values: corePoints)
+        if corePoints.count >= 10 {
+            let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
+            let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
+            cpuClusterLabel.setText(format("E %.0f%% · P %.0f%%", effAvg, perfAvg))
+        } else {
+            cpuClusterLabel.setText("\(m.coreCount) cores")
+        }
 
         gpuBar.progress = m.gpuAvailable ? m.gpuUsage / 100.0 : 0
         gpuPctLabel.setText(m.gpuAvailable ? format("%.0f%%", m.gpuUsage) : "N/A")

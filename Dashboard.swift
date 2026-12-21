@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - Compact dashboard
+// MARK: - Super-compact overview + 4 clickable detail pages
 
 final class DashboardViewController: NSViewController {
     var onOpenActivityMonitor: (() -> Void)?
@@ -12,6 +12,10 @@ final class DashboardViewController: NSViewController {
     private(set) var currentPage: DetailPage = .overview
 
     private let innerWidth: CGFloat = 286
+
+    // Mac mini M4 SoC package power thresholds (tune to your own idle/load measurements).
+    private let socPowerWarnW: Double = 18.0
+    private let socPowerHotW: Double = 28.0
 
     private var scrollView: NSScrollView!
     private var docView: FlippedView!
@@ -28,64 +32,29 @@ final class DashboardViewController: NSViewController {
     private var diskDetailView: DiskDetailView?
     private var powerDetailView: PowerDetailView?
 
+    // Compact overview rows
     private var cpuValueLabel: NSTextField!
-    private var cpuSubLabel: NSTextField!
     private var cpuChart: SparklineView!
-    private var coreBars: CoreBarsView!
-    private var cpuClusterLabel: NSTextField!
 
     private var gpuValueLabel: NSTextField!
-    private var gpuSubLabel: NSTextField!
     private var gpuChart: SparklineView!
 
     private var memValueLabel: NSTextField!
-    private var memSubLabel: NSTextField!
     private var memChart: SparklineView!
-    private var memDetailLabel: NSTextField!
-    private var memDetail2Label: NSTextField!
 
-    private var netDownLabel: NSTextField!
-    private var netUpLabel: NSTextField!
-    private var netChart: SparklineView!
+    private var netValueLabel: NSTextField!
+    private var netSubLabel: NSTextField!
 
-    private var ethRow: DynamicToolTipStack!
-    private var ethIcon: NSImageView!
-    private var ethTitleLabel: NSTextField!
-    private var ethSpeedLabel: NSTextField!
-    private var ethStatusLabel: NSTextField!
-    private var ethIPLabel: NSTextField!
-    private var ethIfaceLabel: NSTextField!
-    private var lastEthSymbol = "cable.connector"
-
-    private var wifiRow: DynamicToolTipStack!
-    private var wifiIcon: NSImageView!
-    private var wifiRssiLabel: NSTextField!
-    private var wifiQualityLabel: NSTextField!
-    private var wifiIPLabel: NSTextField!
-    private var wifiSubRightLabel: NSTextField!
-
-    private var diskFreeLabel: NSTextField!
+    private var diskValueLabel: NSTextField!
     private var diskBar: PillBarView!
-    private var diskUsedLabel: NSTextField!
-    private var diskTotalLabel: NSTextField!
 
-    // Mac mini M4 SoC package power thresholds (tune to your own idle/load measurements).
-    private let socPowerWarnW: Double = 18.0
-    private let socPowerHotW: Double = 28.0
-
-    private var powerLeft: DynamicToolTipStack!
     private var powerIcon: NSImageView!
     private var powerValueLabel: NSTextField!
     private var powerSubLabel: NSTextField!
-    private var thermalIcon: NSImageView!
-    private var thermalLabel: NSTextField!
-    private var thermalBox: NSStackView!
 
     private var processDrawer: NSStackView!
     private var cpuRows: [ProcessRow] = []
     private var ramRows: [ProcessRow] = []
-
-    private var lastWifiSymbol = "wifi"
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -120,19 +89,19 @@ final class DashboardViewController: NSViewController {
     // MARK: Layout
 
     override func loadView() {
-        let root = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: innerWidth + 32, height: 480))
+        let root = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: innerWidth + 32, height: 280))
         root.material = .popover
         root.blendingMode = .behindWindow
         root.state = .followsWindowActiveState
 
-        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 5)
+        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 6)
         outer.translatesAutoresizingMaskIntoConstraints = false
 
         // Header (Overview vs Detail with Back button)
         overviewHeaderLeft = makeStack(
-            [Symbol.iconView(name: "waveform.path.ecg", color: .labelColor, size: 15),
-             makeLabel("MiniMonitor", font: .systemFont(ofSize: 15, weight: .semibold))],
-            orientation: .horizontal, alignment: .centerY, spacing: 7)
+            [Symbol.iconView(name: "waveform.path.ecg", color: .labelColor, size: 14.5),
+             makeLabel("MiniMonitor", font: .systemFont(ofSize: 14.5, weight: .semibold))],
+            orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         let backButton = HoverButton(
             title: " Back",
@@ -168,161 +137,68 @@ final class DashboardViewController: NSViewController {
 
         let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), listButton], width: innerWidth)
 
-        // CPU / GPU / Memory / Network
-        let cpuRow = sparklineSection(icon: "cpu", color: Theme.cpu, title: "CPU",
-                                      value: "0%", sub: "System load", autoScale: false,
-                                      valueLabel: &cpuValueLabel, subLabel: &cpuSubLabel, chart: &cpuChart)
-        let gpuRow = sparklineSection(icon: "cube", color: Theme.gpu, title: "GPU",
-                                      value: "0%", sub: "Device utilization", autoScale: false,
-                                      valueLabel: &gpuValueLabel, subLabel: &gpuSubLabel, chart: &gpuChart)
-        let memRow = sparklineSection(icon: "memorychip", color: Theme.memory, title: "Memory",
-                                      value: "0.0 / 0 GB", sub: "Pressure · Normal", autoScale: false,
-                                      valueLabel: &memValueLabel, subLabel: &memSubLabel, chart: &memChart)
-        let netRow = networkSparklineSection(downLabel: &netDownLabel, upLabel: &netUpLabel, chart: &netChart)
+        // 1-3: Compact System rows (CPU, GPU, Memory) -> System detail
+        let cpuRow = compactSparklineRow(icon: "cpu", color: Theme.cpu, title: "CPU",
+                                         value: "0%", valueLabel: &cpuValueLabel, chart: &cpuChart) { [weak self] in
+            self?.showPage(.system)
+        }
+        let gpuRow = compactSparklineRow(icon: "cube", color: Theme.gpu, title: "GPU",
+                                         value: "0%", valueLabel: &gpuValueLabel, chart: &gpuChart) { [weak self] in
+            self?.showPage(.system)
+        }
+        let memRow = compactSparklineRow(icon: "memorychip", color: Theme.memory, title: "Memory",
+                                         value: "0.0 / 16 GB", valueLabel: &memValueLabel, chart: &memChart) { [weak self] in
+            self?.showPage(.system)
+        }
 
-        // Per-core bars (with E / P labels above clusters) + cluster averages
-        coreBars = CoreBarsView()
-        coreBars.setAccessibilityLabel("Per-core CPU utilization")
-        coreBars.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            coreBars.widthAnchor.constraint(equalToConstant: 196),
-            coreBars.heightAnchor.constraint(equalToConstant: 28),
-        ])
-        cpuClusterLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                    color: Theme.secondaryText)
-        cpuClusterLabel.alignment = .right
-        let cpuDetailRow = makeRow([coreBars, NSView(), cpuClusterLabel], width: innerWidth)
-        let cpuSection = makeStack([cpuRow, cpuDetailRow],
-                                   orientation: .vertical, alignment: .leading, spacing: 3)
-        cpuSection.translatesAutoresizingMaskIntoConstraints = false
-
-        // Memory breakdown under the Memory row (compact for 768pt screens)
-        memDetailLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                                   color: Theme.secondaryText)
-        memDetail2Label = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                                    color: Theme.secondaryText)
-        let memSection = makeStack([memRow, memDetailLabel, memDetail2Label],
+        // 4: Compact Network row (live rates + Eth/Wi-Fi summary) -> Network detail
+        let netIcon = Symbol.iconView(name: "globe", color: Theme.network, size: 13)
+        let netTitle = makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))
+        netTitle.translatesAutoresizingMaskIntoConstraints = false
+        netTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        netValueLabel = makeLabel("↓ 0 B/s · ↑ 0 B/s", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        netSubLabel = makeLabel("Checking…", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+                                color: Theme.secondaryText)
+        let netTextCol = makeStack([netValueLabel, netSubLabel],
                                    orientation: .vertical, alignment: .leading, spacing: 1)
-        memSection.translatesAutoresizingMaskIntoConstraints = false
-
-        // Connection rows: balanced 3-column grid (left 84pt, middle 88pt, right trailing)
-        // so Ethernet and Wi-Fi align symmetrically across all three columns.
-        let connLeftColWidth: CGFloat = 84
-        let connMidColWidth: CGFloat = 88
-
-        ethIcon = Symbol.iconView(name: "cable.connector", color: Theme.network, size: 13.5)
-        ethTitleLabel = makeLabel("Ethernet", font: .systemFont(ofSize: 12.5, weight: .medium))
-        let ethTitle: NSTextField = ethTitleLabel
-        let ethLeft = makeStack([ethIcon, ethTitle],
+        let netLeft = makeStack([netIcon, netTitle, netTextCol],
                                 orientation: .horizontal, alignment: .centerY, spacing: 6)
-        ethLeft.translatesAutoresizingMaskIntoConstraints = false
-        ethLeft.widthAnchor.constraint(equalToConstant: connLeftColWidth).isActive = true
+        let netRow = ClickableSectionView(content: makeRow([netLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
+            self?.showPage(.network)
+        }
 
-        ethSpeedLabel = makeLabel("Connected", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
-        ethStatusLabel = makeLabel("Primary", font: .systemFont(ofSize: 10),
-                                   color: Theme.secondaryText)
-        let ethStats = makeStack([ethSpeedLabel, ethStatusLabel],
-                                 orientation: .vertical, alignment: .leading, spacing: 1)
-        ethStats.translatesAutoresizingMaskIntoConstraints = false
-        ethStats.widthAnchor.constraint(equalToConstant: connMidColWidth).isActive = true
-
-        ethIPLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        ethIPLabel.alignment = .right
-        ethIPLabel.lineBreakMode = .byTruncatingMiddle
-        ethIfaceLabel = makeLabel("en0", font: .systemFont(ofSize: 10),
-                                  color: Theme.secondaryText)
-        ethIfaceLabel.alignment = .right
-        let ethRight = makeStack([ethIPLabel, ethIfaceLabel],
-                                 orientation: .vertical, alignment: .trailing, spacing: 1)
-        ethRow = DynamicToolTipStack(views: [ethLeft, ethStats, NSView(), ethRight])
-        ethRow.orientation = .horizontal
-        ethRow.alignment = .centerY
-        ethRow.spacing = 0
-        ethRow.translatesAutoresizingMaskIntoConstraints = false
-        ethRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
-        ethRow.isHidden = true
-
-        // Wi-Fi (same 3-column grid as Ethernet)
-        wifiIcon = Symbol.iconView(name: "wifi", color: Theme.wifi, size: 13.5)
-        let wifiTitle = makeLabel("Wi-Fi", font: .systemFont(ofSize: 12.5, weight: .medium))
-        let wifiLeft = makeStack([wifiIcon, wifiTitle],
+        // 5: Compact Storage row (free GB + inline pill bar) -> Disk detail
+        let diskIcon = Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13)
+        let diskTitle = makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))
+        diskTitle.translatesAutoresizingMaskIntoConstraints = false
+        diskTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        diskValueLabel = makeLabel("0 GB free", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        let diskLeft = makeStack([diskIcon, diskTitle, diskValueLabel],
                                  orientation: .horizontal, alignment: .centerY, spacing: 6)
-        wifiLeft.translatesAutoresizingMaskIntoConstraints = false
-        wifiLeft.widthAnchor.constraint(equalToConstant: connLeftColWidth).isActive = true
-
-        wifiRssiLabel = makeLabel("-- dBm", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
-        wifiQualityLabel = makeLabel("Checking", font: .systemFont(ofSize: 10),
-                                     color: Theme.secondaryText)
-        let wifiStats = makeStack([wifiRssiLabel, wifiQualityLabel],
-                                  orientation: .vertical, alignment: .leading, spacing: 1)
-        wifiStats.translatesAutoresizingMaskIntoConstraints = false
-        wifiStats.widthAnchor.constraint(equalToConstant: connMidColWidth).isActive = true
-
-        wifiIPLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        wifiIPLabel.alignment = .right
-        wifiIPLabel.lineBreakMode = .byTruncatingMiddle
-        wifiSubRightLabel = makeLabel("en1", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                                      color: Theme.secondaryText)
-        wifiSubRightLabel.alignment = .right
-        let wifiRight = makeStack([wifiIPLabel, wifiSubRightLabel],
-                                  orientation: .vertical, alignment: .trailing, spacing: 1)
-        wifiRow = DynamicToolTipStack(views: [wifiLeft, wifiStats, NSView(), wifiRight])
-        wifiRow.orientation = .horizontal
-        wifiRow.alignment = .centerY
-        wifiRow.spacing = 0
-        wifiRow.translatesAutoresizingMaskIntoConstraints = false
-        wifiRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
-
-        let connectionSection = makeStack([ethRow, wifiRow],
-                                          orientation: .vertical, alignment: .leading, spacing: 4)
-        connectionSection.translatesAutoresizingMaskIntoConstraints = false
-
-        // Storage
-        let diskTitleRow = makeStack(
-            [Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13),
-             makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))],
-            orientation: .horizontal, alignment: .centerY, spacing: 6)
-        diskFreeLabel = makeLabel("0 GB free", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
-        diskFreeLabel.alignment = .right
-        let diskTop = makeRow([diskTitleRow, NSView(), diskFreeLabel], width: innerWidth)
 
         diskBar = PillBarView()
         diskBar.fillColor = Theme.storage
         diskBar.setAccessibilityLabel("Storage usage")
         diskBar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            diskBar.widthAnchor.constraint(equalToConstant: innerWidth),
+            diskBar.widthAnchor.constraint(equalToConstant: 64),
             diskBar.heightAnchor.constraint(equalToConstant: 6),
         ])
+        let diskRight = makeStack([diskBar, makeChevron()], orientation: .horizontal, alignment: .centerY, spacing: 6)
+        let diskRow = ClickableSectionView(content: makeRow([diskLeft, NSView(), diskRight], width: innerWidth)) { [weak self] in
+            self?.showPage(.disk)
+        }
 
-        diskUsedLabel = makeLabel("0 GB used", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                  color: Theme.secondaryText)
-        diskTotalLabel = makeLabel("0 GB total", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-                                   color: Theme.secondaryText)
-        diskTotalLabel.alignment = .right
-        let diskSub = makeRow([diskUsedLabel, NSView(), diskTotalLabel], width: innerWidth)
-
-        let storageSection = makeStack([diskTop, diskBar, diskSub],
-                                       orientation: .vertical, alignment: .leading, spacing: 3)
-        storageSection.translatesAutoresizingMaskIntoConstraints = false
-
-        // SoC Power & Thermal (Mac mini M4)
+        // 6: Compact Power & Thermal row -> Power detail
         powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.good, size: 12.5)
-        powerValueLabel = makeLabel("SoC --W", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold))
-        powerSubLabel = makeLabel("--°C", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular),
+        powerValueLabel = makeLabel("SoC --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
+        powerSubLabel = makeLabel("--°C · Normal", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
                                   color: Theme.secondaryText)
-        powerLeft = DynamicToolTipStack(views: [powerIcon, powerValueLabel, powerSubLabel])
-        powerLeft.orientation = .horizontal
-        powerLeft.alignment = .centerY
-        powerLeft.spacing = 5
-
-        thermalIcon = Symbol.iconView(name: "thermometer.medium", color: Theme.good, size: 12.5)
-        thermalLabel = makeLabel("Normal", font: .systemFont(ofSize: 11.5, weight: .regular),
-                                 color: Theme.secondaryText)
-        thermalBox = makeStack([thermalIcon, thermalLabel],
-                               orientation: .horizontal, alignment: .centerY, spacing: 4)
-
-        let powerRow = makeRow([powerLeft, NSView(), thermalBox], width: innerWidth)
+        let powerLeft = makeStack([powerIcon, powerValueLabel, powerSubLabel],
+                                  orientation: .horizontal, alignment: .centerY, spacing: 5)
+        let powerRow = ClickableSectionView(content: makeRow([powerLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
+            self?.showPage(.power)
+        }
 
         // Top processes drawer (hidden by default: zero process syscalls)
         let cpuColumn = processColumn(title: "TOP CPU", rows: &cpuRows)
@@ -358,19 +234,13 @@ final class DashboardViewController: NSViewController {
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
         let footerDivider = makeDivider()
 
-        let clickCpu = ClickableSectionView(content: cpuSection) { [weak self] in self?.showPage(.system) }
-        let clickGpu = ClickableSectionView(content: gpuRow) { [weak self] in self?.showPage(.system) }
-        let clickMem = ClickableSectionView(content: memSection) { [weak self] in self?.showPage(.system) }
-        let clickNet = ClickableSectionView(content: netRow) { [weak self] in self?.showPage(.network) }
-        let clickConn = ClickableSectionView(content: connectionSection) { [weak self] in self?.showPage(.network) }
-        let clickDisk = ClickableSectionView(content: storageSection) { [weak self] in self?.showPage(.disk) }
-        let clickPower = ClickableSectionView(content: powerRow) { [weak self] in self?.showPage(.power) }
-
         overviewBody = makeStack(
-            [clickCpu, makeDivider(), clickGpu, makeDivider(), clickMem, makeDivider(),
-             clickNet, makeDivider(), clickConn, makeDivider(), clickDisk, makeDivider(),
-             clickPower, processDrawer],
-            orientation: .vertical, alignment: .leading, spacing: 5)
+            [cpuRow, gpuRow, memRow,
+             makeDivider(), netRow,
+             makeDivider(), diskRow,
+             makeDivider(), powerRow,
+             processDrawer],
+            orientation: .vertical, alignment: .leading, spacing: 3)
         overviewBody.translatesAutoresizingMaskIntoConstraints = false
 
         detailContainer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 0)
@@ -429,91 +299,43 @@ final class DashboardViewController: NSViewController {
         return line
     }
 
-    private func sparklineSection(icon: String, color: NSColor, title: String,
-                                  value: String, sub: String, autoScale: Bool,
-                                  valueLabel: inout NSTextField!,
-                                  subLabel: inout NSTextField!,
-                                  chart: inout SparklineView!) -> NSView {
-        let titleRow = makeStack(
-            [Symbol.iconView(name: icon, color: color, size: 13),
-             makeLabel(title, font: .systemFont(ofSize: 12.5, weight: .medium))],
-            orientation: .horizontal, alignment: .centerY, spacing: 6)
+    private func makeChevron() -> NSTextField {
+        let chevron = makeLabel("›", font: .systemFont(ofSize: 13, weight: .semibold), color: Theme.secondaryText)
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        return chevron
+    }
 
-        let valueField = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 18, weight: .bold))
-        let subField = makeLabel(sub, font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)
-        let leftColumn = makeStack([titleRow, valueField, subField],
-                                   orientation: .vertical, alignment: .leading, spacing: 1.5)
-        leftColumn.translatesAutoresizingMaskIntoConstraints = false
+    private func compactSparklineRow(icon: String,
+                                     color: NSColor,
+                                     title: String,
+                                     value: String,
+                                     valueLabel: inout NSTextField!,
+                                     chart: inout SparklineView!,
+                                     onClick: @escaping () -> Void) -> NSView {
+        let iconView = Symbol.iconView(name: icon, color: color, size: 13)
+        let titleLabel = makeLabel(title, font: .systemFont(ofSize: 12.5, weight: .medium))
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.widthAnchor.constraint(equalToConstant: 56).isActive = true
+
+        let valField = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
+        let left = makeStack([iconView, titleLabel, valField],
+                             orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         let sparkline = SparklineView()
         sparkline.lineColor = color
-        sparkline.autoScale = autoScale
+        sparkline.showSpanBadge = false
         sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            sparkline.widthAnchor.constraint(equalToConstant: 64),
+            sparkline.heightAnchor.constraint(equalToConstant: 18),
+        ])
 
-        valueLabel = valueField
-        subLabel = subField
+        let right = makeStack([sparkline, makeChevron()], orientation: .horizontal, alignment: .centerY, spacing: 6)
+        valueLabel = valField
         chart = sparkline
 
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(leftColumn)
-        row.addSubview(sparkline)
-        NSLayoutConstraint.activate([
-            row.widthAnchor.constraint(equalToConstant: innerWidth),
-            leftColumn.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            leftColumn.topAnchor.constraint(equalTo: row.topAnchor),
-            leftColumn.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            sparkline.widthAnchor.constraint(equalToConstant: 136),
-            sparkline.heightAnchor.constraint(equalToConstant: 36),
-            sparkline.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            sparkline.centerYAnchor.constraint(equalTo: valueField.centerYAnchor),
-        ])
-        return row
-    }
-
-    /// Network section with equal visual weight for download (↓) and upload (↑).
-    private func networkSparklineSection(downLabel: inout NSTextField!,
-                                         upLabel: inout NSTextField!,
-                                         chart: inout SparklineView!) -> NSView {
-        let titleRow = makeStack(
-            [Symbol.iconView(name: "globe", color: Theme.network, size: 13),
-             makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))],
-            orientation: .horizontal, alignment: .centerY, spacing: 6)
-
-        let downField = makeLabel("↓ 0 B/s", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
-        let upField = makeLabel("↑ 0 B/s", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
-        let ratesStack = makeStack([downField, upField],
-                                   orientation: .vertical, alignment: .leading, spacing: 1)
-        let leftColumn = makeStack([titleRow, ratesStack],
-                                   orientation: .vertical, alignment: .leading, spacing: 2)
-        leftColumn.translatesAutoresizingMaskIntoConstraints = false
-
-        let sparkline = SparklineView()
-        sparkline.lineColor = Theme.network
-        sparkline.autoScale = true
-        sparkline.setAccessibilityLabel("Network history")
-        sparkline.translatesAutoresizingMaskIntoConstraints = false
-
-        downLabel = downField
-        upLabel = upField
-        chart = sparkline
-
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(leftColumn)
-        row.addSubview(sparkline)
-        NSLayoutConstraint.activate([
-            row.widthAnchor.constraint(equalToConstant: innerWidth),
-            leftColumn.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            leftColumn.topAnchor.constraint(equalTo: row.topAnchor),
-            leftColumn.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            sparkline.widthAnchor.constraint(equalToConstant: 136),
-            sparkline.heightAnchor.constraint(equalToConstant: 36),
-            sparkline.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            sparkline.centerYAnchor.constraint(equalTo: ratesStack.centerYAnchor),
-        ])
-        return row
+        return ClickableSectionView(content: makeRow([left, NSView(), right], width: innerWidth), onClick: onClick)
     }
 
     private func processColumn(title: String, rows: inout [ProcessRow]) -> NSStackView {
@@ -630,206 +452,76 @@ final class DashboardViewController: NSViewController {
         }
 
         // CPU
-        cpuValueLabel.setText(format("%.0f%%", m.cpuUsage))
-        cpuSubLabel.setText("System load · \(m.coreCount)C")
+        let cpuText = m.hasCpuTemp
+            ? format("%.0f%% · %.0f°C", m.cpuUsage, m.cpuTempC)
+            : format("%.0f%%", m.cpuUsage)
+        cpuValueLabel.setText(cpuText)
         cpuChart.update(values: m.cpuPoints)
-        let corePoints = m.cpuCorePoints
-        coreBars.update(values: corePoints)
-        if corePoints.count >= 10 {
-            let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
-            let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
-            cpuClusterLabel.setText(format("E %.0f%% · P %.0f%%", effAvg, perfAvg))
-        } else {
-            cpuClusterLabel.setText("\(m.coreCount) cores")
-        }
 
         // GPU
         if m.gpuAvailable {
             gpuValueLabel.setText(format("%.0f%%", m.gpuUsage))
             gpuValueLabel.setColor(.labelColor)
-            gpuSubLabel.setText(m.gpuCoreCount > 0
-                ? "Device utilization · \(m.gpuCoreCount)C"
-                : "Device utilization")
             if gpuChart.isHidden { gpuChart.isHidden = false }
             gpuChart.update(values: m.gpuPoints)
         } else {
             gpuValueLabel.setText("N/A")
             gpuValueLabel.setColor(Theme.secondaryText)
-            gpuSubLabel.setText("Unavailable")
             if !gpuChart.isHidden { gpuChart.isHidden = true }
         }
 
         // Memory
-        memValueLabel.setText(format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB))
         let pressure = m.memoryPressureText
-        memSubLabel.setText("Pressure · \(pressure)")
-        memSubLabel.setColor(pressure == "Critical" ? Theme.hot
-                             : pressure == "Warning" ? Theme.warn
-                             : Theme.secondaryText)
+        memValueLabel.setText(format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB))
+        memValueLabel.setColor(pressure == "Critical" ? Theme.hot
+                               : pressure == "Warning" ? Theme.warn : .labelColor)
         memChart.update(values: m.memPoints)
-        memDetailLabel.setText(format("App %.1f · Wired %.1f · Compressed %.1f GB",
-                                      m.memAppGB, m.memWiredGB, m.memCompressedGB))
-        if m.swapTotalGB > 0 {
-            memDetail2Label.setText(format("Cache %.1f · Free %.1f · Swap %.1f/%.1f GB",
-                                           m.memCachedGB, m.memFreeGB,
-                                           m.swapUsedGB, m.swapTotalGB))
-        } else {
-            memDetail2Label.setText(format("Cache %.1f · Free %.1f · Swap 0 GB",
-                                           m.memCachedGB, m.memFreeGB))
-        }
 
-        // Network (tag active interface when Ethernet & Wi-Fi are both up)
-        netDownLabel.setText("↓ \(formatRate(m.netInBps))")
-        var netUpText = "↑ \(formatRate(m.netOutBps))"
-        if m.ethConnected && m.wifiConnected {
-            let ethTotal = m.ethInBps + m.ethOutBps
-            let wifiTotal = m.wifiInBps + m.wifiOutBps
-            if ethTotal >= 1024 && ethTotal >= wifiTotal * 2 {
-                netUpText += " · Eth"
-            } else if wifiTotal >= 1024 && wifiTotal >= ethTotal * 2 {
-                netUpText += " · Wi-Fi"
-            }
+        // Network
+        netValueLabel.setText("↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))")
+        var netParts: [String] = []
+        if m.ethConnected {
+            let spd = m.ethLinkSpeedBps > 0 ? " \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
+            netParts.append("Eth\(spd)")
         }
-        netUpLabel.setText(netUpText)
-        netChart.update(values: m.netPoints)
-
-        // Ethernet / wired / primary non-Wi-Fi connection row (no graph; inline IP + interface on right).
-        let primaryType = m.netInterfaceType
-        let hasPrimaryIP = m.netIPAddressText != "-"
-        let showWiredPrimary = hasPrimaryIP
-            && (primaryType == MMNetInterfaceCellular || primaryType == MMNetInterfaceOther)
-        let showEth = m.ethConnected || showWiredPrimary
-        let prevEthHidden = ethRow.isHidden
-        if showEth {
-            let useOtherPrimary = showWiredPrimary
-            let isEthernet = !useOtherPrimary
-            let symbol = isEthernet ? "cable.connector"
-                : primaryType == MMNetInterfaceCellular ? "antenna.radiowaves.left.and.right" : "network"
-            if symbol != lastEthSymbol {
-                lastEthSymbol = symbol
-                ethIcon.image = Symbol.image(name: symbol, size: 13.5, weight: .medium)
-            }
-            ethTitleLabel.setText(isEthernet ? "Ethernet"
-                                  : primaryType == MMNetInterfaceCellular ? "Cellular" : "Network")
-            let iface = isEthernet ? m.ethInterfaceName : m.netInterfaceName
-            let ip = isEthernet ? m.ethIPAddressText : m.netIPAddressText
-            let speed = isEthernet ? m.ethLinkSpeedBps : m.netLinkSpeedBps
-            ethSpeedLabel.setText(speed > 0 ? formatLinkSpeed(speed) : "Connected")
-            let isPrimary = (isEthernet && primaryType == MMNetInterfaceEthernet) || useOtherPrimary
-            ethStatusLabel.setText(isPrimary && (m.wifiConnected || (useOtherPrimary && m.ethConnected))
-                                   ? "Primary" : "Connected")
-            ethIPLabel.setText(ip)
-            ethIfaceLabel.setText(iface)
-            if isEthernet {
-                ethRow.dynamicToolTip = "↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))"
-            } else if m.ethConnected {
-                ethRow.dynamicToolTip = "Ethernet \(m.ethInterfaceName) · \(m.ethIPAddressText) · ↓ \(formatRate(m.ethInBps)) · ↑ \(formatRate(m.ethOutBps))"
-            } else {
-                ethRow.dynamicToolTip = ""
-            }
+        if m.wifiConnected {
+            netParts.append("Wi-Fi \(m.wifiRSSI) dBm")
         }
-        if prevEthHidden != !showEth {
-            ethRow.isHidden = !showEth
-        }
-
-        // Wi-Fi row (shown whenever Wi-Fi is on/connected, or as fallback when wired is absent).
-        let showWifi = !showEth || m.wifiPowerOn || m.wifiConnected
-        let prevWifiHidden = wifiRow.isHidden
-        if showWifi {
-            let wifiColor: NSColor = (!m.wifiPowerOn || !m.wifiConnected)
-                ? Theme.secondaryText
-                : (m.wifiRSSI < -75 ? Theme.hot : (m.wifiRSSI < -65 ? Theme.warn : Theme.wifi))
-            let wifiSymbol = m.wifiConnected ? "wifi" : "wifi.slash"
-            if wifiSymbol != lastWifiSymbol {
-                lastWifiSymbol = wifiSymbol
-                wifiIcon.image = Symbol.image(name: wifiSymbol, size: 13.5, weight: .medium)
-            }
-            wifiIcon.setTint(wifiColor)
-            wifiRssiLabel.setText(m.wifiConnected ? "\(m.wifiRSSI) dBm" : "-- dBm")
-            let qual = (m.wifiConnected && primaryType == MMNetInterfaceWiFi && showEth)
-                ? "\(m.wifiQualityText) · Primary"
-                : m.wifiQualityText
-            wifiQualityLabel.setText(qual)
-
-            if m.wifiConnected {
-                wifiIPLabel.setText(m.wifiIPAddressText)
-                let rightSub = m.wifiTxRateMbps > 0
-                    ? "\(m.wifiInterfaceName) · \(format("%.0f", m.wifiTxRateMbps)) Mbps"
-                    : m.wifiInterfaceName
-                wifiSubRightLabel.setText(rightSub)
-                wifiRow.dynamicToolTip = "Noise \(m.wifiNoise) dBm · ↓ \(formatRate(m.wifiInBps)) · ↑ \(formatRate(m.wifiOutBps))"
-            } else {
-                wifiIPLabel.setText("-")
-                wifiSubRightLabel.setText(m.wifiPowerOn ? "Not connected" : "Off")
-                wifiRow.dynamicToolTip = ""
-            }
-        }
-        if prevWifiHidden != !showWifi {
-            wifiRow.isHidden = !showWifi
-        }
-        if prevEthHidden != ethRow.isHidden || prevWifiHidden != wifiRow.isHidden {
-            onLayoutChanged?()
-        }
+        netSubLabel.setText(netParts.isEmpty ? "Offline" : netParts.joined(separator: " · "))
 
         // Storage
-        diskFreeLabel.setText(format("%.0f GB free", m.diskFreeGB))
-        diskBar.progress = m.diskPercent / 100
+        diskValueLabel.setText(format("%.0f GB free", m.diskFreeGB))
+        diskBar.progress = m.diskPercent / 100.0
         diskBar.fillColor = m.diskPercent >= 90 ? Theme.hot
             : m.diskPercent >= 75 ? Theme.warn : Theme.storage
-        diskUsedLabel.setText(format("%.0f GB used", m.diskUsedGB))
-        diskTotalLabel.setText(format("%.0f GB total", m.diskTotalGB))
 
-        // Mac mini M4 SoC Power + Temp + Fan
-        let powerColor: NSColor = !m.hasSystemPower ? Theme.good
-            : m.systemPowerW >= socPowerHotW ? Theme.hot
-            : m.systemPowerW >= socPowerWarnW ? Theme.warn
-            : Theme.good
+        // Power & Thermal
+        let displayPowerW = m.hasSmcSystemPower ? m.smcSystemPowerW : m.systemPowerW
+        let hasPower = m.hasSmcSystemPower || m.hasSystemPower
+        let powerColor: NSColor = !hasPower ? Theme.good
+            : displayPowerW >= socPowerHotW ? Theme.hot
+            : displayPowerW >= socPowerWarnW ? Theme.warn : Theme.good
         powerIcon.setTint(powerColor)
-        let fanSuffix = m.hasFan ? format(" · %.0f RPM", m.fanRPM) : ""
-        if m.hasSystemPower {
-            powerValueLabel.setText(format("SoC %.1fW", m.systemPowerW))
-            let sub = m.hasCpuTemp
-                ? format("%.0f°C", m.cpuTempC) + fanSuffix
-                : (m.hasFan ? format("%.0f RPM", m.fanRPM) : "Package")
-            powerSubLabel.setText(sub)
-        } else if m.hasCpuTemp {
-            powerValueLabel.setText(format("SoC %.0f°C", m.cpuTempC))
-            powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Temp")
+
+        if hasPower {
+            powerValueLabel.setText(format("SoC %.1fW", displayPowerW))
         } else {
             powerValueLabel.setText("SoC --")
-            powerSubLabel.setText(m.hasFan ? format("%.0f RPM", m.fanRPM) : "Unavailable")
         }
 
-        var powerTooltipParts: [String] = []
-        if m.hasSystemPower, m.cpuPowerW + m.gpuPowerW + m.anePowerW + m.dramPowerW > 0 {
-            powerTooltipParts.append(format("CPU %.1fW · GPU %.1fW · ANE %.1fW · DRAM %.1fW",
-                                            m.cpuPowerW, m.gpuPowerW, m.anePowerW, m.dramPowerW))
-        } else if m.hasCpuTemp, m.hasSystemPower {
-            powerTooltipParts.append(format("SoC %.0f°C · %.1fW", m.cpuTempC, m.systemPowerW))
-        } else if m.hasCpuTemp {
-            powerTooltipParts.append(format("SoC %.0f°C", m.cpuTempC))
-        }
-        if m.hasFan {
-            if m.fanMaxRPM > 0 {
-                powerTooltipParts.append(format("Fan %.0f / %.0f RPM", m.fanRPM, m.fanMaxRPM))
-            } else {
-                powerTooltipParts.append(format("Fan %.0f RPM", m.fanRPM))
-            }
-        }
-        powerLeft.dynamicToolTip = powerTooltipParts.joined(separator: "\n")
-
-        // Thermal state
-        let (thermalText, thermalColor): (String, NSColor)
+        let thermalText: String
         switch ProcessInfo.processInfo.thermalState {
-        case .fair: (thermalText, thermalColor) = ("Fair", Theme.warn)
-        case .serious: (thermalText, thermalColor) = ("Serious", Theme.warn)
-        case .critical: (thermalText, thermalColor) = ("Critical", Theme.hot)
-        default: (thermalText, thermalColor) = ("Normal", Theme.good)
+        case .fair:     thermalText = "Fair"
+        case .serious:  thermalText = "Serious"
+        case .critical: thermalText = "Critical"
+        default:        thermalText = "Normal"
         }
-        thermalIcon.setTint(thermalColor)
-        thermalLabel.setText(thermalText)
-        thermalLabel.setColor(thermalText == "Normal" ? Theme.secondaryText : thermalColor)
-        thermalBox.setToolTipText("macOS thermal pressure: \(thermalText)")
+        var subParts: [String] = []
+        if m.hasFan { subParts.append(format("%.0f RPM", m.fanRPM)) }
+        subParts.append(thermalText)
+        powerSubLabel.setText(subParts.joined(separator: " · "))
+        powerSubLabel.setColor(thermalText == "Critical" ? Theme.hot
+                               : thermalText == "Normal" ? Theme.secondaryText : Theme.warn)
 
         // Top processes drawer
         if processesVisible {
@@ -864,10 +556,10 @@ final class DashboardViewController: NSViewController {
     }
 }
 
-// MARK: - One top-process row
+// MARK: - Interactive controls
 
-/// Clickable wrapper for summary sections: subtle hover highlight and
-/// pointing-hand cursor so each section reads as navigable to its detail page.
+/// Clickable wrapper for summary rows: subtle hover highlight and
+/// pointing-hand cursor so each row reads as navigable to its detail page.
 private final class ClickableSectionView: NSView {
     var onClick: (() -> Void)?
     private var hoverArea: NSTrackingArea?
@@ -880,8 +572,8 @@ private final class ClickableSectionView: NSView {
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
             content.leadingAnchor.constraint(equalTo: leadingAnchor),
             content.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
@@ -931,7 +623,7 @@ private final class ClickableSectionView: NSView {
         layer?.cornerRadius = 6
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = isHovering
-                ? NSColor.labelColor.withAlphaComponent(0.05).cgColor
+                ? NSColor.labelColor.withAlphaComponent(0.06).cgColor
                 : NSColor.clear.cgColor
         }
     }
@@ -1026,30 +718,6 @@ final class HoverButton: NSButton {
             }
             layer?.backgroundColor = color.cgColor
         }
-    }
-}
-
-/// Stack view whose tooltip text updates dynamically via NSViewToolTipOwner
-/// without mutating `view.toolTip` (which resets AppKit's hover timer on every 2s tick).
-private final class DynamicToolTipStack: NSStackView, NSViewToolTipOwner {
-    var dynamicToolTip: String = ""
-    private var tipTag: NSView.ToolTipTag?
-    private var lastTipBounds: NSRect = .zero
-
-    override func layout() {
-        super.layout()
-        if bounds != lastTipBounds {
-            if let tipTag { removeToolTip(tipTag) }
-            lastTipBounds = bounds
-            tipTag = bounds.isEmpty ? nil : addToolTip(bounds, owner: self, userData: nil)
-        }
-    }
-
-    func view(_ view: NSView,
-              stringForToolTip tag: NSView.ToolTipTag,
-              point: NSPoint,
-              userData data: UnsafeMutableRawPointer?) -> String {
-        dynamicToolTip
     }
 }
 

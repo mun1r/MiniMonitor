@@ -15,6 +15,9 @@ final class SparklineView: NSView {
     var autoScaleFloor = 10_240.0 {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
+    var showSpanBadge = true {
+        didSet { if showSpanBadge != oldValue { needsDisplay = true } }
+    }
 
     private var points: [Double] = []
 
@@ -138,18 +141,20 @@ final class SparklineView: NSView {
         }
 
         // "2m" span badge drawn on a subtle translucent pill so high curves never obscure it.
-        let spanText = "2m" as NSString
-        let spanAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
-            .foregroundColor: Theme.secondaryText,
-        ]
-        let textSize = spanText.size(withAttributes: spanAttrs)
-        let badgeRect = CGRect(x: 3, y: bounds.height - textSize.height - 3,
-                               width: textSize.width + 5, height: textSize.height + 1)
-        context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.68).cgColor)
-        context.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
-        context.fillPath()
-        spanText.draw(at: CGPoint(x: badgeRect.minX + 2.5, y: badgeRect.minY + 0.5), withAttributes: spanAttrs)
+        if showSpanBadge, bounds.height >= 28 {
+            let spanText = "2m" as NSString
+            let spanAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
+                .foregroundColor: Theme.secondaryText,
+            ]
+            let textSize = spanText.size(withAttributes: spanAttrs)
+            let badgeRect = CGRect(x: 3, y: bounds.height - textSize.height - 3,
+                                   width: textSize.width + 5, height: textSize.height + 1)
+            context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.68).cgColor)
+            context.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
+            context.fillPath()
+            spanText.draw(at: CGPoint(x: badgeRect.minX + 2.5, y: badgeRect.minY + 0.5), withAttributes: spanAttrs)
+        }
     }
 
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
