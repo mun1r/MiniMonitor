@@ -1080,7 +1080,8 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     // Avoid noisy readings on very short sampling windows (< 0.4s)
     if (m->prev_cpu_info && (now_uptime - m->last_cpu_uptime) < 0.4) {
         if (push_history) {
-            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount,
+                            m->snap.cpuAvailable ? m->snap.cpuUsage : NAN);
         }
         return;
     }
