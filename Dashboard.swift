@@ -114,17 +114,18 @@ final class DashboardViewController: NSViewController {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         backButton = HoverButton(
-            title: " Back",
+            title: "Back",
             image: Symbol.image(name: "chevron.left", size: 11, weight: .semibold) ?? NSImage(),
             target: self,
             action: #selector(backClicked))
         backButton.isBordered = false
         backButton.imagePosition = .imageLeading
+        backButton.imageHugsTitle = true
         backButton.font = .systemFont(ofSize: 11.5, weight: .medium)
         backButton.horizontalPadding = 7
         backButton.verticalPadding = 3
         backButton.contentTintColor = .labelColor
-        backButton.toolTip = "Back to overview"
+        backButton.toolTip = "Back to overview (⌘[)"
 
         detailTitleLabel = makeLabel("System", font: .systemFont(ofSize: 14, weight: .semibold))
         detailHeaderLeft = makeStack([backButton, detailTitleLabel],
@@ -132,12 +133,13 @@ final class DashboardViewController: NSViewController {
         detailHeaderLeft.isHidden = true
 
         listButton = HoverButton(
-            title: " Processes",
+            title: "Processes",
             image: Symbol.image(name: "list.bullet.rectangle", size: 11.5, weight: .medium) ?? NSImage(),
             target: self,
             action: #selector(toggleProcessesClicked))
         listButton.isBordered = false
         listButton.imagePosition = .imageLeading
+        listButton.imageHugsTitle = true
         listButton.font = .systemFont(ofSize: 11, weight: .medium)
         listButton.horizontalPadding = 7
         listButton.verticalPadding = 3
@@ -150,6 +152,7 @@ final class DashboardViewController: NSViewController {
         let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), listButton], width: innerWidth)
 
         // 1: Single clickable System section (CPU + GPU + Memory) -> System detail
+        // Matches storageSection's 6 pt gap + 8 pt chevron so right edges align vertically.
         let systemContentWidth = innerWidth - 14
         let cpuLine = compactSparklineLine(icon: "cpu", color: Theme.cpu, title: "CPU",
                                            value: "0%", width: systemContentWidth,
@@ -163,7 +166,7 @@ final class DashboardViewController: NSViewController {
         let systemLines = makeStack([cpuLine, gpuLine, memLine],
                                     orientation: .vertical, alignment: .leading, spacing: 5)
         systemSection = ClickableSectionView(
-            content: makeRow([systemLines, NSView(), makeChevron()], width: innerWidth)
+            content: makeRow([systemLines, makeChevron()], width: innerWidth, spacing: 6)
         ) { [weak self] in
             self?.showPage(.system)
         }
@@ -244,12 +247,13 @@ final class DashboardViewController: NSViewController {
 
         // Footer
         let activityButton = HoverButton(
-            title: " Activity Monitor",
+            title: "Activity Monitor",
             image: Symbol.image(name: "arrow.up.right.square", size: 12, weight: .regular) ?? NSImage(),
             target: self,
             action: #selector(activityMonitorClicked))
         activityButton.isBordered = false
         activityButton.imagePosition = .imageLeading
+        activityButton.imageHugsTitle = true
         activityButton.font = .systemFont(ofSize: 11.5)
         activityButton.contentTintColor = Theme.secondaryText
         activityButton.toolTip = "Open Activity Monitor"
@@ -370,6 +374,8 @@ final class DashboardViewController: NSViewController {
 
     private func makeChevron() -> NSTextField {
         let chevron = makeLabel("›", font: .systemFont(ofSize: 13, weight: .semibold), color: Theme.secondaryText)
+        chevron.alignment = .right
+        chevron.constrain(width: 8)
         chevron.setContentHuggingPriority(.required, for: .horizontal)
         return chevron
     }
@@ -519,6 +525,13 @@ final class DashboardViewController: NSViewController {
             guard let self, event.window === self.view.window else { return event }
             KeyboardFocusVisibility.isKeyboard = event.type == .keyDown
             self.refreshFocusRingVisibility()
+            if event.type == .keyDown,
+               self.currentPage != .overview,
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers == "[" {
+                self.showPage(.overview)
+                return nil
+            }
             return event
         }
     }
@@ -1073,11 +1086,13 @@ final class HoverButton: NSButton {
         super.init(frame: frameRect)
         // Manual keyboard-only ring; see PressableView.
         focusRingType = .none
+        imageHugsTitle = true
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         focusRingType = .none
+        imageHugsTitle = true
     }
 
     override var intrinsicContentSize: NSSize {
@@ -1160,6 +1175,7 @@ final class HoverButton: NSButton {
         if window != nil {
             // Convenience initializers may not funnel through init(frame:).
             focusRingType = .none
+            imageHugsTitle = true
             updateHoverBackground()
             refreshFocusRing()
             DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }

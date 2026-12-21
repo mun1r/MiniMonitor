@@ -154,6 +154,8 @@ private func makeTempCard(icon: String, title: String, width: CGFloat)
         card.widthAnchor.constraint(equalToConstant: width),
         stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
         stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+        stack.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 6),
+        stack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -6),
         stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
     ])
     card.setAccessibilityLabel(title)
@@ -175,8 +177,8 @@ private func hotspotSublabel(reading: MMTempReading, representative: MMTempReadi
     if reading.source == MM_TEMP_SOURCE_FALLBACK { return fallbackText }
     if reading.source == MM_TEMP_SOURCE_LAST { return lastText }
     let median = representative.available
-        ? format("median %.0f°", representative.celsius) : "median --"
-    return "\(median) · raw peak \(format("%.0f°", reading.rawCelsius))"
+        ? format("med %.0f°", representative.celsius) : "med --"
+    return "\(median) · peak \(format("%.0f°", reading.rawCelsius))"
 }
 
 // MARK: - 1. System detail view (temperatures, charts, Memory breakdown, Uptime)
@@ -212,7 +214,7 @@ final class SystemDetailView: NSView {
         let (pCard, pTemp, pSub) = makeTempCard(icon: "cpu", title: "CPU P hotspot", width: cardWidth)
         let (eCard, eTemp, eSub) = makeTempCard(icon: "cpu", title: "CPU E hotspot", width: cardWidth)
         let (gpuCard, gpuTemp, gpuSub) = makeTempCard(icon: "cube", title: "GPU hotspot", width: cardWidth)
-        let (socCard, socTemp, socSub) = makeTempCard(icon: "memorychip", title: "SoC/PMU die", width: cardWidth)
+        let (socCard, socTemp, socSub) = makeTempCard(icon: "square.stack.3d.up", title: "SoC/PMU die", width: cardWidth)
         pTempLabel = pTemp
         pTempSubLabel = pSub
         eTempLabel = eTemp
@@ -232,6 +234,7 @@ final class SystemDetailView: NSView {
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
+        cpuChart.showSpanBadge = false
         cpuChart.setAccessibilityLabel("CPU history")
 
         gpuBar = PillBarView()
@@ -242,6 +245,7 @@ final class SystemDetailView: NSView {
         gpuPctLabel.alignment = .right
         gpuChart = SparklineView()
         gpuChart.lineColor = Theme.gpu
+        gpuChart.showSpanBadge = false
         gpuChart.setAccessibilityLabel("GPU history")
 
         pressureBadge = BadgePillView(text: "● Normal", fontSize: 10, textColor: Theme.good)
@@ -261,6 +265,7 @@ final class SystemDetailView: NSView {
 
         memChart = SparklineView()
         memChart.lineColor = Theme.memory
+        memChart.showSpanBadge = false
         memChart.setAccessibilityLabel("Memory history")
 
         uptimeLabel = makeLabel("Up for --", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
@@ -274,8 +279,13 @@ final class SystemDetailView: NSView {
         let tempRow1 = makeStack([pCard, eCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
         let tempRow2 = makeStack([gpuCard, socCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
-        let usageTitle = makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
-                                   color: Theme.secondaryText)
+        let usageTitle = makeRow(
+            [makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
+                       color: Theme.secondaryText),
+             NSView(),
+             makeLabel("2m", font: .monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+                       color: Theme.secondaryText)],
+            width: width)
 
         let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12, weight: .medium))
         cpuLabel.constrain(width: 36)
@@ -731,12 +741,13 @@ final class NetworkDetailView: NSView {
         ipWifiLabel.alignment = .right
 
         speedButton = HoverButton(
-            title: " Speed test",
+            title: "Speed test",
             image: Symbol.image(name: "gauge.with.dots.needle.67percent", size: 12, weight: .medium) ?? NSImage(),
             target: nil,
             action: nil)
         speedButton.isBordered = false
         speedButton.imagePosition = .imageLeading
+        speedButton.imageHugsTitle = true
         speedButton.font = .systemFont(ofSize: 11.5, weight: .medium)
         speedButton.contentTintColor = .labelColor
         speedButton.horizontalPadding = 8
@@ -1017,19 +1028,19 @@ final class NetworkDetailView: NSView {
     private func renderSpeedButton() {
         switch speedPhase {
         case .idle:
-            speedButton.title = " Speed test"
+            speedButton.title = "Speed test"
             speedButton.isEnabled = true
             speedButton.isActive = false
             speedButton.toolTip = "Run macOS built-in networkQuality speed test"
             speedButton.setAccessibilityLabel("Run speed test")
         case .running:
-            speedButton.title = " Cancel"
+            speedButton.title = "Cancel"
             speedButton.isEnabled = true
             speedButton.isActive = true
             speedButton.toolTip = "Cancel the running speed test"
             speedButton.setAccessibilityLabel("Cancel speed test")
         case .cancelling:
-            speedButton.title = " Cancelling…"
+            speedButton.title = "Cancelling…"
             speedButton.isEnabled = false
             speedButton.isActive = true
             speedButton.toolTip = "Waiting for networkQuality to exit"
@@ -1273,6 +1284,7 @@ final class DiskDetailView: NSView {
         ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
+        ioChart.spanLabel = "Live · 2m"
         ioChart.accessibilityBaseLabel = "Disk I/O history, all physical drives"
         ioTitleLabel = makeLabel("Live activity · all physical drives", font: .systemFont(ofSize: 11, weight: .semibold),
                                 color: Theme.secondaryText)
@@ -1413,7 +1425,7 @@ final class DiskDetailView: NSView {
             smartSpareLabel.setText("\(m.smartAvailableSparePercent)% · threshold \(m.smartAvailableSpareThresholdPercent)%")
             smartMediaLabel.setText("\(m.smartMediaErrors)")
             smartCyclesLabel.setText("\(m.smartPowerCycles)")
-            smartHoursLabel.setText("\(m.smartPowerOnHours)")
+            smartHoursLabel.setText("\(m.smartPowerOnHours) h")
         } else {
             // Proven search/read distinction from the sampler, not a
             // generic Unavailable: no internal candidate, ambiguous
@@ -1462,9 +1474,11 @@ final class PowerDetailView: NSView {
         systemValueLabel.alignment = .right
 
         powerChart = SparklineView()
-        powerChart.lineColor = Theme.storage
+        powerChart.lineColor = Theme.good
         powerChart.autoScale = true
         powerChart.autoScaleFloor = 5.0
+        powerChart.showScaleLabel = true
+        powerChart.scaleLabelFormatter = { format("%.1f W", $0) }
         // Power points land on the 5-6 s power cadence (~5-6 min span,
         // named in historyLabel), not the 2 s cadence behind "2m".
         powerChart.showSpanBadge = false
@@ -1534,10 +1548,12 @@ final class PowerDetailView: NSView {
         // history's own locked source, which may lag the headline
         // while that source is failing toward the relock bound.
         let power = m.powerPresentation
+        let powerAccent = Theme.powerColor(severity: power.severity)
         systemTitleLabel.setText(power.label)
         systemValueLabel.setText(power.available
             ? format("%.1f W", power.watts) : "-- W")
-        systemIcon.setTint(Theme.powerColor(severity: power.severity))
+        systemIcon.setTint(powerAccent)
+        powerChart.lineColor = power.available ? powerAccent : Theme.storage
         systemValueLabel.toolTip = power.available ? nil
             : "SMC System and SoC package readings unavailable"
         historyLabel.setText(m.powerHistoryLabel)
@@ -1549,7 +1565,7 @@ final class PowerDetailView: NSView {
         breakdownTitleLabel.toolTip = m.hasSystemPower ? nil
             : "SoC package reading unavailable or implausible; not shown as 0 W"
         if m.hasSystemPower {
-            socTotalLabel.setText(format("%.1f W", m.systemPowerW))
+            socTotalLabel.setText(format("%.2f W", m.systemPowerW))
             cpuPowerLabel.setText(format("%.2f W", m.cpuPowerW))
             gpuPowerLabel.setText(format("%.2f W", m.gpuPowerW))
             anePowerLabel.setText(format("%.2f W", m.anePowerW))
@@ -1565,7 +1581,7 @@ final class PowerDetailView: NSView {
         adapterSublabel.setText(m.adapterPowerLabel)
         adapterValueLabel.toolTip = m.hasAdapterPower ? nil
             : "No positive adapter reading; plug state unknown"
-        adapterIcon.setTint(m.hasAdapterPower ? Theme.cpu : Theme.secondaryText)
+        adapterIcon.setTint(Theme.secondaryText)
         if m.hasAdapterPower {
             adapterValueLabel.setText(format("%.1f W", m.adapterPowerW))
         } else {

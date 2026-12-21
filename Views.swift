@@ -20,6 +20,10 @@ final class SparklineView: NSView {
     var showSpanBadge = true {
         didSet { if showSpanBadge != oldValue { needsDisplay = true } }
     }
+    var showScaleLabel = false {
+        didSet { if showScaleLabel != oldValue { needsDisplay = true } }
+    }
+    var scaleLabelFormatter: ((Double) -> String)?
     var accessibilityValueFormatter: ((Double) -> String)? {
         didSet { refreshAccessibilityValue() }
     }
@@ -80,7 +84,8 @@ final class SparklineView: NSView {
             maxValue = max(autoScaleFloor, latestMaximum) * 1.12
         }
 
-        let padTop: CGFloat = 3.0
+        let drawsScale = showScaleLabel && autoScale && bounds.height >= 36
+        let padTop: CGFloat = drawsScale ? 14.0 : 3.0
         let padBottom: CGFloat = 3.0
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
@@ -108,13 +113,32 @@ final class SparklineView: NSView {
         let firstPoint = segments.first?.first
         let latestPoint = points.last?.isFinite == true ? segments.last?.last : nil
 
-        // Subtle chart frame + faint baseline/mid gridlines and readable "2m"
-        // window label so partial history clearly reads as a 2-minute timeline.
+        // Subtle chart frame + faint baseline/mid gridlines and optional ceiling scale.
         let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
         context.setFillColor(NSColor.labelColor.withAlphaComponent(
             Theme.contrastAlpha(normal: 0.04, increased: 0.09)).cgColor)
         context.addPath(bgPath)
         context.fillPath()
+
+        if drawsScale {
+            let topY = padBottom + usableHeight
+            context.saveGState()
+            context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.14, increased: 0.36)).cgColor)
+            context.setLineWidth(Theme.increaseContrast ? 1.25 : 1)
+            context.setLineDash(phase: 0, lengths: [2, 3])
+            context.move(to: CGPoint(x: 4, y: topY))
+            context.addLine(to: CGPoint(x: width - 4, y: topY))
+            context.strokePath()
+            context.restoreGState()
+
+            let scaleString = scaleLabelFormatter?(maxValue) ?? formatRate(maxValue)
+            let scaleAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
+                .foregroundColor: Theme.secondaryText,
+            ]
+            (scaleString as NSString).draw(at: CGPoint(x: 5, y: bounds.height - 13), withAttributes: scaleAttrs)
+        }
 
         context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
             Theme.contrastAlpha(normal: 0.11, increased: 0.32)).cgColor)
@@ -369,6 +393,10 @@ final class DualSparklineView: NSView {
     var accessibilityBaseLabel = "History" {
         didSet { refreshAccessibilityLabel() }
     }
+    /// Optional time-window label drawn top-right (e.g. "2m", "Live · 2m").
+    var spanLabel: String? = "2m" {
+        didSet { if spanLabel != oldValue { needsDisplay = true } }
+    }
 
     private var primaryPoints: [Double] = []
     private var secondaryPoints: [Double] = []
@@ -482,7 +510,30 @@ final class DualSparklineView: NSView {
         ]
         scaleText.draw(at: CGPoint(x: 5, y: bounds.height - 13), withAttributes: scaleAttrs)
 
+        if let span = spanLabel, !span.isEmpty {
+            let spanNS = span as NSString
+            let spanSize = spanNS.size(withAttributes: scaleAttrs)
+            spanNS.draw(at: CGPoint(x: width - spanSize.width - 5, y: bounds.height - 13),
+                        withAttributes: scaleAttrs)
+        }
+
         let step = width / CGFloat(Self.historyLength - 1)
+
+        // Subtle dashed placeholder on the unfilled left side while history collects.
+        let sampleCount = max(primaryPoints.count, secondaryPoints.count)
+        let startX = sampleCount <= 1 ? width : max(4, width - CGFloat(sampleCount - 1) * step)
+        if startX > 16 {
+            context.saveGState()
+            context.setStrokeColor(primaryColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.24, increased: 0.48)).cgColor)
+            context.setLineWidth(1.0)
+            context.setLineDash(phase: 0, lengths: [2.5, 3.0])
+            context.move(to: CGPoint(x: 4, y: padBottom))
+            context.addLine(to: CGPoint(x: startX, y: padBottom))
+            context.strokePath()
+            context.restoreGState()
+        }
+
         drawSeries(primaryPoints, color: primaryColor, maxValue: maxValue,
                    width: width, step: step, padBottom: padBottom,
                    usableHeight: usableHeight, dashed: false, in: context)
