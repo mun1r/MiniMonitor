@@ -420,6 +420,14 @@ bool mm_speed_test_throughputs_valid(double download_bps, double upload_bps);
 void mm_format_mbps_value(double bits_per_second, char *buf, size_t len);
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
+// "1d 4h 26m" / "4h 26m" / "26m"; invalid input reads as "0m".
+void mm_format_uptime(double seconds, char *buf, size_t len);
+// Negotiated link speed as "1 Gbps" / "2.5 Gbps" / "100 Mbps"; invalid
+// input reads as "-".
+void mm_format_link_speed(double bits_per_second, char *buf, size_t len);
+// ProcessInfo.ThermalState raw value (nominal 0, fair 1, serious 2,
+// critical 3) as a label; unknown values read as "Normal".
+const char *mm_thermal_state_label(int raw_state);
 double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi);
 // Saturate a 128-bit NVMe counter (lo/hi words) to uint64_t.
 uint64_t mm_u128_saturate_u64(uint64_t lo, uint64_t hi);

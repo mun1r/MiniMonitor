@@ -1,7 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TMP_BIN="$(mktemp)"
-trap 'rm -f "$TMP_BIN"' EXIT
-cc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined CoreHelpers.c tests/test_core.c -lm -o "$TMP_BIN"
-"$TMP_BIN"
+
+for tool in cc mktemp rm mkdir; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        echo "error: required tool not found: $tool" >&2
+        exit 1
+    }
+done
+for src in CoreHelpers.c tests/test_core.c SystemMonitor.h; do
+    [[ -f "$src" ]] || {
+        echo "error: required test source missing: $src" >&2
+        exit 1
+    }
+done
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/minimonitor-tests.XXXXXX")"
+cleanup() {
+    local status=$?
+    if [[ "$TMP_DIR" == */minimonitor-tests.* && -d "$TMP_DIR" && ! -L "$TMP_DIR" ]]; then
+        rm -rf "$TMP_DIR"
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# -fno-sanitize-recover=all makes the first ASan/UBSan finding fatal
+# instead of letting UBSan print a report and exit 0. -UNDEBUG plus the
+# #error guard in test_core.c keep assert() from becoming a silent no-op.
+cc -O2 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -UNDEBUG \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    CoreHelpers.c tests/test_core.c -lm -o "$TMP_DIR/test_core"
+
+ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
+UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}" \
+    "$TMP_DIR/test_core"

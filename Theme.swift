@@ -33,11 +33,14 @@ enum Theme {
     static func thermalStatus(
         _ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) -> (label: String, color: NSColor) {
+        // Label mapping is pure C logic (unit-tested); only the color
+        // choice stays in Swift.
+        let label = mm_thermal_state_label(Int32(state.rawValue))
+            .map { String(cString: $0) } ?? "Normal"
         switch state {
-        case .fair:     return ("Fair", warn)
-        case .serious:  return ("Serious", warn)
-        case .critical: return ("Critical", hot)
-        default:        return ("Normal", good)
+        case .fair, .serious: return (label, warn)
+        case .critical:       return (label, hot)
+        default:              return (label, good)
         }
     }
 

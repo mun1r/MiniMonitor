@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Atomic build, fatal sanitizers, broader pure-logic tests:
+  `build.sh` now preflights tools/sources/skeleton, builds into a
+  staging bundle inside the repo (same filesystem), strips, ad-hoc
+  signs without the deprecated `--deep` signing flag, and verifies
+  with `codesign --verify --deep --strict` before swapping the staged
+  bundle into `MiniMonitor.app` (`renamex_np`/`RENAME_SWAP`, with a
+  move-aside + restore fallback). A failed or interrupted build
+  leaves the previous bundle untouched and says so; symlinked
+  destination/skeleton paths are refused, and the Swift source list
+  is explicit so a stray root-level Swift file cannot join the build.
+  `tests/run_tests.sh` compiles with `-g -fno-omit-frame-pointer
+  -fno-sanitize-recover=all` (plus halt-on-error sanitizer options),
+  so the first ASan/UBSan finding fails the tests instead of printing
+  a report with a passing exit code, and `NDEBUG` is rejected so
+  `assert()` cannot silently become a no-op. Test coverage adds the
+  remaining pure-logic gaps: corrupt history counts, natural-sort
+  leading-zero/overflow digit runs (comparison no longer saturates
+  through `strtoull`), TB formatter branch, NVMe 128-bit high-word
+  conversion, unknown pressure/thermal labels, RSSI 0, formatter
+  truncation/NULL safety, disk session-total saturation, and the
+  uptime/link-speed/thermal-label formatters extracted from Swift
+  into tested C helpers. Swift-only seams without a test harness
+  (JSON type rejection, tuple conversion, `AtomicFlag`) remain
+  covered by inspection, not unit tests.
+
 - Accessibility activation and invisible process sampling: overview
   section rows and top-process rows are now single VoiceOver buttons
   with current metric labels/values that activate through

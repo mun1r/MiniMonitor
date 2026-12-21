@@ -30,14 +30,19 @@ drills down into a detail page:
 open MiniMonitor.app
 ```
 
-The build runs the pure-logic unit tests first, probes for the newest
-`-mcpu=apple-m*` target your clang knows, and ad-hoc signs the app. Move
-`MiniMonitor.app` to `/Applications` before enabling Launch at Login from
-the right-click menu.
+The build runs the pure-logic unit tests first (ASan/UBSan findings are
+fatal, never a printed report with a passing exit code), probes for the
+newest `-mcpu=apple-m*` target your clang knows, and builds the new
+bundle in a staging directory inside the repo. The staged bundle is
+stripped, ad-hoc signed, and verified with
+`codesign --verify --deep --strict` before it is swapped into
+`MiniMonitor.app`, so a failed or interrupted build leaves the previous
+bundle untouched and says so. Move `MiniMonitor.app` to `/Applications`
+before enabling Launch at Login from the right-click menu.
 
 `MiniMonitor.app/Contents/Info.plist` and the app icon are tracked in git
-on purpose: they are the app skeleton `build.sh` fills in. The binary and
-code signature are gitignored build output.
+on purpose: they are the app skeleton `build.sh` copies into the staged
+bundle. The binary and code signature are gitignored build output.
 
 ## Notes
 

@@ -27,12 +27,27 @@ void mm_history_push(double *arr, int *count, double value) {
 
 int mm_natural_cmp(const char *a, const char *b) {
     if (!a || !b) return (a == b) ? 0 : (a ? 1 : -1);
+    int leading_zero_tiebreak = 0;
     while (*a && *b) {
         if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
-            char *ea = NULL, *eb = NULL;
-            unsigned long long na = strtoull(a, &ea, 10);
-            unsigned long long nb = strtoull(b, &eb, 10);
-            if (na != nb) return (na < nb) ? -1 : 1;
+            const char *ea = a, *eb = b;
+            while (isdigit((unsigned char)*ea)) ea++;
+            while (isdigit((unsigned char)*eb)) eb++;
+            const char *na = a, *nb = b;
+            while (na < ea && *na == '0') na++;
+            while (nb < eb && *nb == '0') nb++;
+            size_t la = (size_t)(ea - na), lb = (size_t)(eb - nb);
+            // Compare digit runs by stripped length, then lexically:
+            // exact for arbitrarily long runs, unlike strtoull, which
+            // saturates and would call distinct huge numbers equal.
+            if (la != lb) return (la < lb) ? -1 : 1;
+            int digit_cmp = la > 0 ? strncmp(na, nb, la) : 0;
+            if (digit_cmp != 0) return (digit_cmp < 0) ? -1 : 1;
+            // Numerically equal: remember the spelling difference (fewer
+            // leading zeros first) but let later characters decide first.
+            if (leading_zero_tiebreak == 0 && (ea - a) != (eb - b)) {
+                leading_zero_tiebreak = (ea - a) < (eb - b) ? -1 : 1;
+            }
             a = ea; b = eb;
         } else {
             int ca = tolower((unsigned char)*a);
@@ -41,8 +56,8 @@ int mm_natural_cmp(const char *a, const char *b) {
             a++; b++;
         }
     }
-    if (*a == *b) return 0;
-    return *a ? 1 : -1;
+    if (*a || *b) return *a ? 1 : -1;
+    return leading_zero_tiebreak;
 }
 
 static bool mm_has_suffix(const char *s, const char *suffix) {
@@ -484,6 +499,60 @@ void mm_format_proc_mem(double mb, char *buf, size_t len) {
         snprintf(buf, len, "%.1fG", mb / 1024.0);
     } else {
         snprintf(buf, len, "%.0fM", mb);
+    }
+}
+
+void mm_format_uptime(double seconds, char *buf, size_t len) {
+    if (!buf || len == 0) return;
+    if (!isfinite(seconds) || seconds < 0.0) seconds = 0.0;
+    // Cap far beyond any real uptime so the minute count cannot overflow.
+    if (seconds > 1.0e12) seconds = 1.0e12;
+    uint64_t total_minutes = (uint64_t)(seconds / 60.0);
+    uint64_t days = total_minutes / (24 * 60);
+    uint64_t hours = (total_minutes % (24 * 60)) / 60;
+    uint64_t minutes = total_minutes % 60;
+    if (days > 0) {
+        snprintf(buf, len, "%llud %lluh %llum",
+                 (unsigned long long)days, (unsigned long long)hours,
+                 (unsigned long long)minutes);
+    } else if (hours > 0) {
+        snprintf(buf, len, "%lluh %llum",
+                 (unsigned long long)hours, (unsigned long long)minutes);
+    } else {
+        snprintf(buf, len, "%llum", (unsigned long long)minutes);
+    }
+}
+
+void mm_format_link_speed(double bits_per_second, char *buf, size_t len) {
+    if (!buf || len == 0) return;
+    if (!isfinite(bits_per_second) || bits_per_second <= 0.0) {
+        snprintf(buf, len, "-");
+    } else if (bits_per_second >= 1.0e9) {
+        double gbps = bits_per_second / 1.0e9;
+        if (gbps == floor(gbps)) {
+            snprintf(buf, len, "%.0f Gbps", gbps);
+        } else {
+            snprintf(buf, len, "%.1f Gbps", gbps);
+        }
+    } else if (bits_per_second >= 1.0e6) {
+        snprintf(buf, len, "%.0f Mbps", bits_per_second / 1.0e6);
+    } else if (bits_per_second >= 1.0e3) {
+        snprintf(buf, len, "%.0f Kbps", bits_per_second / 1.0e3);
+    } else {
+        snprintf(buf, len, "%.0f bps", bits_per_second);
+    }
+}
+
+// ProcessInfo.ThermalState raw values: nominal 0, fair 1, serious 2,
+// critical 3. Unknown future values read as Normal, matching the Swift
+// default branch this replaces.
+const char *mm_thermal_state_label(int raw_state) {
+    switch (raw_state) {
+        case 1:  return "Fair";
+        case 2:  return "Serious";
+        case 3:  return "Critical";
+        case 0:
+        default: return "Normal";
     }
 }
 

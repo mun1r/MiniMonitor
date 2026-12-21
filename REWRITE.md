@@ -22,9 +22,9 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 | `LoginItem.swift` | Toggle Launch at Login via `SMAppService` |
 | `CInterop.swift` | Konversi tuple C → nilai Swift (bounded NUL-safe), formatter C, `AtomicFlag` |
 | `SystemMonitor.c/.h` | Sampler C (CPU/core, GPU, VM memory, 64-bit `NET_RT_IFLIST2` per-interface, `configd`, suhu IOHID/SMC terpetakan, AppleSMC fan/power, IOReport Energy Model + AppleCLPC aggregate reports, `libproc`) |
-| `CoreHelpers.c` | Logika C murni lintas-platform (IOReport parser, unit scale, ring buffer, formatter termasuk validasi/format throughput speed test, presentasi power bersama + state lock/relock history power, tabel tier sensor suhu + agregasi/filter/smoothing + decoder SMC, state I/O disk per-driver + helper status/wear SMART, backoff retry setup + cache tipe interface ber-TTL) |
-| `tests/test_core.c` | Unit test C untuk `CoreHelpers.c` (`./tests/run_tests.sh`) |
-| `build.sh` | `clang -O3 -mcpu=apple-m4` + `swiftc -O -whole-module-optimization`, `strip`, `xattr -cr`, ad-hoc `codesign` |
+| `CoreHelpers.c` | Logika C murni lintas-platform (IOReport parser, unit scale, ring buffer, formatter termasuk validasi/format throughput speed test, uptime/link-speed, label thermal state, presentasi power bersama + state lock/relock history power, tabel tier sensor suhu + agregasi/filter/smoothing + decoder SMC, state I/O disk per-driver + helper status/wear SMART, backoff retry setup + cache tipe interface ber-TTL) |
+| `tests/test_core.c` | Unit test C untuk `CoreHelpers.c` (`./tests/run_tests.sh`; ASan/UBSan dengan `-fno-sanitize-recover=all -g`, jadi temuan sanitizer menggagalkan test, dan `NDEBUG` ditolak agar `assert` tidak jadi no-op) |
+| `build.sh` | Preflight tool/sumber/skeleton, test, lalu `clang -O3 -mcpu=apple-m4` + `swiftc -O -whole-module-optimization` (daftar sumber Swift eksplisit) ke bundle staging di dalam repo; `strip`, `xattr -cr`, ad-hoc `codesign` tanpa `--deep` signing, verify `--deep --strict`, baru swap atomik (`renamex_np`/`RENAME_SWAP`, fallback move-aside + restore) ke `MiniMonitor.app` — build gagal/interupsi sebelum swap tidak menyentuh bundle sebelumnya |
 
 ## Fitur & Definisi Metrik
 
@@ -45,7 +45,7 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 - **Aksesibilitas & sampling proses:** Baris section overview dan baris proses adalah satu elemen button VoiceOver (label + value metrik terkini + help; anak visualnya bukan stop terpisah), bisa diaktifkan lewat `accessibilityPerformPress()` dan Full Keyboard Access (Tab, focus ring hanya saat navigasi keyboard — tidak tampil saat popover dibuka/diklik mouse — Space/Return tanpa aktivasi berulang saat key repeat). Toggle Processes mengumumkan expanded/collapsed, status item menu bar punya tooltip/label/help dan value yang memperluas arti judul ringkasnya (CPU %, suhu hotspot °C, power W berlabel sumber), dan chart/bar detail berlabel konteks dengan satuan benar (CPU/GPU/memory %, network/disk rate B/s, power W berlabel sumber history, storage % used); history kosong/NaN dan bar unavailable mengumumkan N/A, bukan nilai basi/0 palsu. Masuk halaman detail mana pun menutup drawer proses dan mematikan flag sampling sebelum halaman tampil (AppDelegate juga memaksa flag off + membatalkan warmup sebagai pertahanan kedua), jadi tidak ada sampling proses tak terlihat; kembali ke overview tidak membuka drawer lagi. Sampel yang sudah terlanjur berjalan di sampler queue sebelum transisi bisa selesai sekali, tetapi timer/warmup berikutnya tidak meminta proses lagi.
 - **Preferensi & Launch at Login:** Mode `Detailed Menu Bar` tersimpan di `UserDefaults`. Klik kanan ikon menu bar → **Launch at Login** (setelah app disalin ke `/Applications`).
 
-`MiniMonitor.app/Contents/Info.plist` dan `AppIcon.icns` sengaja ter-track di git sebagai skeleton app yang diisi `build.sh`; binary dan `_CodeSignature` adalah output build yang di-gitignore.
+`MiniMonitor.app/Contents/Info.plist` dan `AppIcon.icns` sengaja ter-track di git sebagai skeleton app yang disalin `build.sh` ke bundle staging; binary dan `_CodeSignature` adalah output build yang di-gitignore. Destination/skeleton yang berupa symlink ditolak, bukan diikuti.
 
 ## Build, Test & Instalasi ke `/Applications`
 

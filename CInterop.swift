@@ -191,30 +191,19 @@ func formatBytes(_ bytes: UInt64) -> String {
 }
 
 func formatUptime(_ seconds: TimeInterval) -> String {
-    let totalMinutes = max(0, Int(seconds) / 60)
-    let days = totalMinutes / (24 * 60)
-    let hours = (totalMinutes % (24 * 60)) / 60
-    let minutes = totalMinutes % 60
-    if days > 0 { return "\(days)d \(hours)h \(minutes)m" }
-    if hours > 0 { return "\(hours)h \(minutes)m" }
-    return "\(minutes)m"
+    var buffer = [CChar](repeating: 0, count: 64)
+    mm_format_uptime(seconds, &buffer, buffer.count)
+    buffer[buffer.count - 1] = 0
+    return String(cString: buffer)
 }
 
 /// Negotiated link speed (ifi_baudrate, bits/s) as "1 Gbps" / "2.5 Gbps" /
 /// "100 Mbps".
 func formatLinkSpeed(_ bitsPerSecond: Double) -> String {
-    guard bitsPerSecond.isFinite, bitsPerSecond > 0 else { return "-" }
-    if bitsPerSecond >= 1_000_000_000 {
-        let gbps = bitsPerSecond / 1_000_000_000
-        return gbps == gbps.rounded() ? format("%.0f Gbps", gbps) : format("%.1f Gbps", gbps)
-    }
-    if bitsPerSecond >= 1_000_000 {
-        return format("%.0f Mbps", bitsPerSecond / 1_000_000)
-    }
-    if bitsPerSecond >= 1_000 {
-        return format("%.0f Kbps", bitsPerSecond / 1_000)
-    }
-    return format("%.0f bps", bitsPerSecond)
+    var buffer = [CChar](repeating: 0, count: 64)
+    mm_format_link_speed(bitsPerSecond, &buffer, buffer.count)
+    buffer[buffer.count - 1] = 0
+    return String(cString: buffer)
 }
 
 func formatProcessMemory(_ megabytes: Double) -> String {

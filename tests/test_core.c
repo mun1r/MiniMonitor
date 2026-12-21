@@ -1,5 +1,8 @@
 #include "../SystemMonitor.h"
 
+#ifdef NDEBUG
+#error "test_core.c must be compiled without NDEBUG; assert() would be a no-op"
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -364,12 +367,39 @@ static void test_history_push(void) {
     assert(count == MM_HISTORY_LEN);
     assert_near(buf[0], 10.0, 1e-9);
     assert_near(buf[MM_HISTORY_LEN - 1], (double)(MM_HISTORY_LEN + 9), 1e-9);
+
+    // Corrupt counts are clamped back into range instead of writing
+    // out of bounds; NULL inputs are ignored.
+    count = -5;
+    mm_history_push(buf, &count, 1.0);
+    assert(count == 1);
+    assert_near(buf[0], 1.0, 1e-9);
+    count = MM_HISTORY_LEN + 100;
+    mm_history_push(buf, &count, 2.0);
+    assert(count == MM_HISTORY_LEN);
+    assert_near(buf[MM_HISTORY_LEN - 1], 2.0, 1e-9);
+    mm_history_push(NULL, &count, 3.0);
+    mm_history_push(buf, NULL, 3.0);
 }
 
 static void test_natural_cmp(void) {
     assert(mm_natural_cmp("tdie2", "tdie10") < 0);
     assert(mm_natural_cmp("tdie10", "tdie2") > 0);
     assert(mm_natural_cmp("PMU tdie1", "pmu tdie1") == 0);
+    // Leading zeros: numeric value decides, spelling is only a
+    // deterministic tiebreak after later characters compare equal.
+    assert(mm_natural_cmp("a01b", "a1c") < 0);
+    assert(mm_natural_cmp("a1", "a01") < 0);
+    assert(mm_natural_cmp("a01", "a1") > 0);
+    assert(mm_natural_cmp("a0", "a00") < 0);
+    // Digit runs longer than uint64 compare exactly, never saturate
+    // into a false equality.
+    assert(mm_natural_cmp("x99999999999999999999998",
+                          "x99999999999999999999999") < 0);
+    assert(mm_natural_cmp("x100000000000000000000000",
+                          "x99999999999999999999999") > 0);
+    assert(mm_natural_cmp("x000100000000000000000000000",
+                          "x99999999999999999999999") > 0);
 }
 
 static void test_formatters_and_labels(void) {
@@ -482,7 +512,78 @@ static void test_edge_cases(void) {
     assert(strcmp(buf, "3.2 MB") == 0);
     mm_format_bytes(2ULL * 1073741824ULL, buf, sizeof(buf));
     assert(strcmp(buf, "2.00 GB") == 0);
+    mm_format_bytes(1500000000000ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "1.50 TB") == 0);
     assert_near(mm_nvme_data_units_to_tb(10000000ULL, 0), 5.12, 1e-6);
+    // The 128-bit high word contributes; it is not truncated away.
+    assert_near(mm_nvme_data_units_to_tb(0, 1),
+                18446744073709551616.0 * 512000.0 / 1e12, 1.0);
+
+    // Unknown pressure enum falls back to Normal; RSSI 0/positive is
+    // not a connected reading.
+    assert(strcmp(mm_memory_pressure_label((MMMemoryPressure)99),
+                  "Normal") == 0);
+    assert(strcmp(mm_wifi_quality_label(true, true, 0),
+                  "Disconnected") == 0);
+    assert(strcmp(mm_wifi_quality_label(true, true, 20),
+                  "Disconnected") == 0);
+
+    // Formatters respect small buffers and never write through NULL.
+    char tiny[4];
+    mm_format_bytes(1500000000000ULL, tiny, sizeof(tiny));
+    assert(tiny[sizeof(tiny) - 1] == '\0');
+    assert(strlen(tiny) < sizeof(tiny));
+    mm_format_rate(2048.0, NULL, 64);
+    mm_format_rate(2048.0, buf, 0);
+    mm_format_proc_mem(-1.0, buf, sizeof(buf));
+    assert(strcmp(buf, "0M") == 0);
+    mm_format_proc_mem(NAN, buf, sizeof(buf));
+    assert(strcmp(buf, "0M") == 0);
+}
+
+static void test_extracted_formatters(void) {
+    char buf[64];
+    mm_format_uptime(0.0, buf, sizeof(buf));
+    assert(strcmp(buf, "0m") == 0);
+    mm_format_uptime(59.9, buf, sizeof(buf));
+    assert(strcmp(buf, "0m") == 0);
+    mm_format_uptime(26.0 * 60.0, buf, sizeof(buf));
+    assert(strcmp(buf, "26m") == 0);
+    mm_format_uptime(4.0 * 3600.0 + 26.0 * 60.0, buf, sizeof(buf));
+    assert(strcmp(buf, "4h 26m") == 0);
+    mm_format_uptime(28.0 * 3600.0 + 26.0 * 60.0, buf, sizeof(buf));
+    assert(strcmp(buf, "1d 4h 26m") == 0);
+    mm_format_uptime(-5.0, buf, sizeof(buf));
+    assert(strcmp(buf, "0m") == 0);
+    mm_format_uptime(NAN, buf, sizeof(buf));
+    assert(strcmp(buf, "0m") == 0);
+    mm_format_uptime(INFINITY, buf, sizeof(buf));
+    assert(strcmp(buf, "0m") == 0);
+
+    mm_format_link_speed(0.0, buf, sizeof(buf));
+    assert(strcmp(buf, "-") == 0);
+    mm_format_link_speed(NAN, buf, sizeof(buf));
+    assert(strcmp(buf, "-") == 0);
+    mm_format_link_speed(500.0, buf, sizeof(buf));
+    assert(strcmp(buf, "500 bps") == 0);
+    mm_format_link_speed(100000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "100 Kbps") == 0);
+    mm_format_link_speed(100000000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "100 Mbps") == 0);
+    mm_format_link_speed(1000000000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "1 Gbps") == 0);
+    mm_format_link_speed(2500000000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "2.5 Gbps") == 0);
+    mm_format_link_speed(10000000000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "10 Gbps") == 0);
+
+    // ProcessInfo.ThermalState raw values; unknown reads as Normal.
+    assert(strcmp(mm_thermal_state_label(0), "Normal") == 0);
+    assert(strcmp(mm_thermal_state_label(1), "Fair") == 0);
+    assert(strcmp(mm_thermal_state_label(2), "Serious") == 0);
+    assert(strcmp(mm_thermal_state_label(3), "Critical") == 0);
+    assert(strcmp(mm_thermal_state_label(99), "Normal") == 0);
+    assert(strcmp(mm_thermal_state_label(-1), "Normal") == 0);
 }
 
 static void test_disk_io_state(void) {
@@ -653,6 +754,23 @@ static void test_disk_io_state_invalid(void) {
     assert(result.rate_available);
     assert_near(result.read_bps, 0.0, 1e-9);
     assert_near(result.write_bps, 0.0, 1e-9);
+
+    // Session totals saturate at UINT64_MAX instead of wrapping when
+    // finalized + live segments exceed the counter range.
+    MMDiskIOState saturated;
+    mm_disk_io_state_init(&saturated);
+    const MMDiskDriverSample near_max[] = {
+        { 1, 0, 0 },
+        { 2, 0, 0 },
+    };
+    assert(mm_disk_io_state_update(&saturated, near_max, 2, 0.0, &result));
+    const MMDiskDriverSample maxed[] = {
+        { 1, UINT64_MAX, UINT64_MAX },
+        { 2, UINT64_MAX, UINT64_MAX },
+    };
+    assert(mm_disk_io_state_update(&saturated, maxed, 2, 2.0, &result));
+    assert(result.session_read_bytes == UINT64_MAX);
+    assert(result.session_write_bytes == UINT64_MAX);
 }
 
 static void test_smart_helpers(void) {
@@ -862,6 +980,7 @@ int main(void) {
     test_speed_test_throughput();
     test_clamp();
     test_edge_cases();
+    test_extracted_formatters();
     test_disk_io_state();
     test_disk_io_state_invalid();
     test_smart_helpers();

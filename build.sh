@@ -5,13 +5,92 @@ cd "$(dirname "$0")"
 
 # Personal build target: Mac mini M4 (arm64, macOS 15+; the M4 mini cannot
 # run anything older). No Intel/macOS 12 compatibility is kept.
+#
+# The new bundle is built, stripped, ad-hoc signed, and verified in a
+# staging directory inside this repo (same filesystem as the destination).
+# Only after every step succeeds is it swapped into MiniMonitor.app, so a
+# failed or interrupted build leaves the previous bundle untouched.
 APP_DIR="MiniMonitor.app"
-MACOS_DIR="$APP_DIR/Contents/MacOS"
-BIN_PATH="$MACOS_DIR/MiniMonitor"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+SKELETON_PLIST="$APP_DIR/Contents/Info.plist"
+SKELETON_ICON="$APP_DIR/Contents/Resources/AppIcon.icns"
 
-mkdir -p "$MACOS_DIR"
+SWIFT_SOURCES=(
+    AppDelegate.swift
+    CInterop.swift
+    Dashboard.swift
+    DetailViews.swift
+    LoginItem.swift
+    Theme.swift
+    Views.swift
+    main.swift
+)
+C_SOURCES=(
+    SystemMonitor.c
+    CoreHelpers.c
+)
+
+fail() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+# Preflight: fail before touching anything if the toolchain, sources, or
+# tracked app skeleton are missing. Symlinked destination/skeleton paths
+# are refused rather than followed into destructive operations.
+for tool in bash clang swiftc strip xattr codesign plutil mktemp cp mv rm mkdir du cut; do
+    command -v "$tool" >/dev/null 2>&1 || fail "required tool not found: $tool"
+done
+for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h tests/run_tests.sh; do
+    [[ -f "$src" && ! -L "$src" ]] || fail "required source missing or symlinked: $src"
+done
+[[ ! -L "$APP_DIR" ]] || fail "$APP_DIR is a symlink; refusing to replace through it"
+[[ -d "$APP_DIR" ]] || fail "$APP_DIR skeleton missing; restore the tracked Info.plist/AppIcon.icns skeleton first"
+for dir in "$APP_DIR/Contents" "$APP_DIR/Contents/Resources"; do
+    [[ -d "$dir" && ! -L "$dir" ]] || fail "app skeleton directory missing or symlinked: $dir"
+done
+for file in "$SKELETON_PLIST" "$SKELETON_ICON"; do
+    [[ -f "$file" && ! -L "$file" && -s "$file" ]] ||
+        fail "app skeleton file missing, empty, or symlinked: $file"
+done
+plutil -lint "$SKELETON_PLIST" >/dev/null ||
+    fail "app skeleton Info.plist is not a valid property list: $SKELETON_PLIST"
+
+BUILD_TMP="$(mktemp -d "./.MiniMonitor-build.XXXXXX")"
+STAGE_APP="$BUILD_TMP/MiniMonitor.app"
+STAGE_BIN="$STAGE_APP/Contents/MacOS/MiniMonitor"
+BACKUP_APP="$BUILD_TMP/previous-MiniMonitor.app"
+SWAP_COMPLETE=0
+
+cleanup() {
+    local status=$?
+    # Fallback swap only: if the previous bundle was moved aside and the
+    # new one never landed, put the previous bundle back before cleanup.
+    if [[ $SWAP_COMPLETE -eq 0 && -d "$BACKUP_APP" && ! -e "$APP_DIR" && ! -L "$APP_DIR" ]]; then
+        mv "$BACKUP_APP" "$APP_DIR" 2>/dev/null || true
+    fi
+    # Delete only the staging directory this script created in the repo.
+    if [[ "$BUILD_TMP" == ./.MiniMonitor-build.* && -d "$BUILD_TMP" && ! -L "$BUILD_TMP" ]]; then
+        rm -rf "$BUILD_TMP"
+    fi
+    if [[ $status -ne 0 ]]; then
+        if [[ $SWAP_COMPLETE -eq 1 ]]; then
+            echo "error: build failed after installing the new $APP_DIR (exit $status)." >&2
+        else
+            echo "error: build failed (exit $status); previous $APP_DIR preserved." >&2
+        fi
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
+cp "$SKELETON_PLIST" "$STAGE_APP/Contents/Info.plist"
+cp "$SKELETON_ICON" "$STAGE_APP/Contents/Resources/AppIcon.icns"
+plutil -lint "$STAGE_APP/Contents/Info.plist" >/dev/null
+[[ "$(plutil -extract CFBundleExecutable raw -o - "$STAGE_APP/Contents/Info.plist")" == "MiniMonitor" ]] ||
+    fail "Info.plist CFBundleExecutable is not MiniMonitor"
 
 # -mcpu=apple-m4 needs a recent clang (LLVM 19+). Probe instead of assuming,
 # and fall back to the newest Apple CPU this toolchain knows.
@@ -28,18 +107,19 @@ echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 15+, -mcpu=$MCPU)..."
 # early if they regress.
 bash tests/run_tests.sh
 # Sampler core: plain C, the hot path.
-clang -O3 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
-    -c SystemMonitor.c -o "$TMP_DIR/SystemMonitor.o"
-clang -O3 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
-    -c CoreHelpers.c -o "$TMP_DIR/CoreHelpers.o"
+clang -O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
+    -c SystemMonitor.c -o "$BUILD_TMP/SystemMonitor.o"
+clang -O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
+    -c CoreHelpers.c -o "$BUILD_TMP/CoreHelpers.o"
 
 # App layer: Swift. The Swift runtime ships with macOS, so there is nothing
-# extra to bundle. -import-objc-header exposes the C core.
+# extra to bundle. -import-objc-header exposes the C core. The source list
+# is explicit so a stray root-level Swift file cannot join the build.
 swiftc -O -whole-module-optimization \
     -target arm64-apple-macosx15.0 \
     -import-objc-header SystemMonitor.h \
-    ./*.swift \
-    "$TMP_DIR/SystemMonitor.o" "$TMP_DIR/CoreHelpers.o" \
+    "${SWIFT_SOURCES[@]}" \
+    "$BUILD_TMP/SystemMonitor.o" "$BUILD_TMP/CoreHelpers.o" \
     -framework AppKit \
     -framework CoreWLAN \
     -framework IOKit \
@@ -48,11 +128,50 @@ swiftc -O -whole-module-optimization \
     -framework ServiceManagement \
     -framework SystemConfiguration \
     -Xlinker -dead_strip \
-    -o "$BIN_PATH"
+    -o "$STAGE_BIN"
 
-strip -x "$BIN_PATH"
-xattr -cr "$APP_DIR"
-codesign --force --deep --sign - "$APP_DIR"
+[[ -x "$STAGE_BIN" ]] || fail "staged executable missing or not executable: $STAGE_BIN"
+strip -x "$STAGE_BIN"
+xattr -cr "$STAGE_APP"
+# Ad-hoc signing for this personal app. --deep is deprecated for signing
+# since macOS 13 and there is no nested code to sign; it remains correct
+# for recursive verification below.
+codesign --force --sign - "$STAGE_APP"
+codesign --verify --deep --strict --verbose=2 "$STAGE_APP"
 
-echo "Done: $BIN_PATH ($(du -h "$BIN_PATH" | cut -f1))"
+# Swap the verified staging bundle into place. renamex_np(RENAME_SWAP)
+# exchanges the two directory names in one operation on filesystems that
+# support it (APFS does); the old bundle lands in staging and is removed
+# by cleanup. If the filesystem refuses, fall back to move-aside +
+# move-in with restore-on-failure in cleanup above.
+cat > "$BUILD_TMP/swap.c" <<'EOF'
+#include <stdio.h>
+#include <sys/stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    if (renamex_np(argv[1], argv[2], RENAME_SWAP) != 0) {
+        perror("renamex_np");
+        return 1;
+    }
+    return 0;
+}
+EOF
+clang -O2 -arch arm64 -mmacosx-version-min=15.0 \
+    "$BUILD_TMP/swap.c" -o "$BUILD_TMP/swap"
+
+if "$BUILD_TMP/swap" "$STAGE_APP" "$APP_DIR"; then
+    SWAP_COMPLETE=1
+else
+    echo "warning: atomic rename swap unavailable; using move-aside fallback." >&2
+    mv "$APP_DIR" "$BACKUP_APP"
+    if mv "$STAGE_APP" "$APP_DIR"; then
+        SWAP_COMPLETE=1
+    else
+        mv "$BACKUP_APP" "$APP_DIR"
+        fail "could not install staged bundle; previous $APP_DIR restored"
+    fi
+fi
+
+echo "Done: $APP_DIR/Contents/MacOS/MiniMonitor ($(du -h "$APP_DIR/Contents/MacOS/MiniMonitor" | cut -f1))"
 echo "Run with: open $APP_DIR"
