@@ -4,7 +4,10 @@ Lightweight macOS menu bar system monitor built specifically for a Mac mini
 M4 (arm64, macOS 15+). Swift + AppKit UI with a plain C sampler core.
 
 The popover opens on a compact overview (CPU, GPU, memory, network,
-storage, power/thermal, top processes). Each section is clickable and
+storage, power/thermal, top processes). Network, storage, and power
+are aligned one-line rows; normal secondary detail (Eth/Wi-Fi summary,
+fan RPM, thermal Normal) lives on the detail pages, while abnormal
+network/thermal states stay visible in the row. Each section is clickable and
 drills down into a detail page. Reopening within 30 seconds restores
 the last detail page (the process drawer always starts closed; sleep
 clears the restore). The header (Back/title/Processes) and footer

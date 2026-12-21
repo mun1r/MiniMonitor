@@ -47,14 +47,12 @@ final class DashboardViewController: NSViewController {
     private var memChart: SparklineView!
 
     private var netValueLabel: NSTextField!
-    private var netSubLabel: NSTextField!
 
     private var diskValueLabel: NSTextField!
     private var diskBar: PillBarView!
 
     private var powerIcon: NSImageView!
     private var powerValueLabel: NSTextField!
-    private var powerSubLabel: NSTextField!
 
     private var processDrawer: NSStackView!
     private var processStatusLabel: NSTextField!
@@ -189,17 +187,15 @@ final class DashboardViewController: NSViewController {
         systemSection.setAccessibilityHelp("Opens CPU, GPU, memory, and temperature details")
         systemSection.setAccessibilityValue("CPU, GPU, and memory status unavailable")
 
-        // 2: Compact Network row (live rates + Eth/Wi-Fi summary) -> Network detail
+        // 2: One-line Network row (live rates; Eth/Wi-Fi summary is on
+        // the detail page and in this row's accessibility value, while
+        // abnormal reasons stay visible in the value itself).
         let netIcon = Symbol.iconView(name: "globe", color: Theme.network, size: 13)
         let netTitle = makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))
         netTitle.translatesAutoresizingMaskIntoConstraints = false
         netTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        netValueLabel = makeLabel("Network N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
-        netSubLabel = makeLabel("Checking…", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                                color: Theme.secondaryText)
-        let netTextCol = makeStack([netValueLabel, netSubLabel],
-                                   orientation: .vertical, alignment: .leading, spacing: 1)
-        let netLeft = makeStack([netIcon, netTitle, netTextCol],
+        netValueLabel = makeLabel("N/A · new baseline", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        let netLeft = makeStack([netIcon, netTitle, netValueLabel],
                                 orientation: .horizontal, alignment: .centerY, spacing: 6)
         networkSection = ClickableSectionView(content: makeRow([netLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
             self?.showPage(.network)
@@ -233,13 +229,18 @@ final class DashboardViewController: NSViewController {
         storageSection.setAccessibilityHelp("Opens disk usage, I/O, and internal SSD SMART details")
         storageSection.setAccessibilityValueIfChanged("Storage status unavailable")
 
-        // 4: Compact Power & Thermal row -> Power detail
-        powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 12.5)
-        powerValueLabel = makeLabel("Power --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
-        powerSubLabel = makeLabel("--°C · Unknown", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
-                                  color: Theme.secondaryText)
-        let powerLeft = makeStack([powerIcon, powerValueLabel, powerSubLabel],
-                                  orientation: .horizontal, alignment: .centerY, spacing: 5)
+        // 4: One-line Power row -> Power detail. Same fixed 56 pt
+        // title column as CPU/GPU/Memory/Network/Storage, so the
+        // value column starts at the same x; fan RPM and thermal
+        // Normal live on the detail page/accessibility value, while
+        // non-nominal thermal stays in the value text.
+        powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 13)
+        let powerTitle = makeLabel("Power", font: .systemFont(ofSize: 12.5, weight: .medium))
+        powerTitle.translatesAutoresizingMaskIntoConstraints = false
+        powerTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        powerValueLabel = makeLabel("--W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        let powerLeft = makeStack([powerIcon, powerTitle, powerValueLabel],
+                                  orientation: .horizontal, alignment: .centerY, spacing: 6)
         powerSection = ClickableSectionView(content: makeRow([powerLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
             self?.showPage(.power)
         }
@@ -779,11 +780,10 @@ final class DashboardViewController: NSViewController {
                 + "Memory \(m.memoryAvailable ? memValueLabel.stringValue : "unavailable")"
                 + (m.memoryAvailable ? ", pressure \(pressure)" : ""))
 
-        // Network
-        netValueLabel.setText(!m.networkAvailable ? "Network N/A"
-            : m.networkRateAvailable
-                ? "↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))"
-                : "Rate N/A · \(networkUnavailableLabel(m.networkUnavailableReason))")
+        // Network: one visible line. The Eth/Wi-Fi summary removed
+        // from the row remains in the accessibility value (and on the
+        // detail page); abnormal reasons stay visible via the pure
+        // overview text decision.
         var netParts: [String] = []
         if m.ethConnected {
             let spd = m.ethLinkSpeedBps > 0 ? " \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
@@ -792,19 +792,32 @@ final class DashboardViewController: NSViewController {
         if m.wifiConnected {
             netParts.append("Wi-Fi \(m.wifiRSSI) dBm")
         }
-        netSubLabel.setText(!m.networkIPLookupAvailable
+        let netConnectionSummary = !m.networkIPLookupAvailable
             ? "Address lookup failed"
-            : !m.networkHasIPv4 && netParts.isEmpty
+            : !m.networkHasIPv4
                 ? "No IPv4 address"
             : netParts.isEmpty
-                ? (m.wifiPowerOn ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet")
-                : netParts.joined(separator: " · "))
+                ? (m.wifiPowerOn ? "No Ethernet or Wi-Fi" : "Wi-Fi off, no Ethernet")
+                : netParts.joined(separator: ", ")
+        netValueLabel.setText(overviewNetworkText(
+            countersAvailable: m.networkAvailable,
+            rateAvailable: m.networkRateAvailable,
+            rateReasonRawValue: m.networkUnavailableReason,
+            rateText: "↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))",
+            addressLookupAvailable: m.networkIPLookupAvailable,
+            hasIPv4: m.networkHasIPv4,
+            hasConnection: !netParts.isEmpty,
+            wifiPowerOn: m.wifiPowerOn))
+        netValueLabel.setColor(m.networkAvailable && m.networkRateAvailable
+                               && m.networkIPLookupAvailable && m.networkHasIPv4
+                               && !netParts.isEmpty
+                               ? .labelColor : Theme.secondaryText)
         networkSection.setAccessibilityValueIfChanged(
             !m.networkAvailable
-                ? "Network counters unavailable, \(netSubLabel.stringValue)"
+                ? "Network counters unavailable, \(networkUnavailableLabel(m.networkUnavailableReason)), \(netConnectionSummary)"
                 : m.networkRateAvailable
-                    ? "Download \(formatRate(m.netInBps)), upload \(formatRate(m.netOutBps)), \(netSubLabel.stringValue)"
-                    : "Network rate unavailable, \(networkUnavailableLabel(m.networkUnavailableReason)), \(netSubLabel.stringValue)")
+                    ? "Download \(formatRate(m.netInBps)), upload \(formatRate(m.netOutBps)), \(netConnectionSummary)"
+                    : "Network rate unavailable, \(networkUnavailableLabel(m.networkUnavailableReason)), \(netConnectionSummary)")
 
         // Storage
         diskValueLabel.setText(m.diskAvailable ? format("%.0f GB free", m.diskFreeGB) : "Disk N/A")
@@ -822,21 +835,29 @@ final class DashboardViewController: NSViewController {
         let thermalState = ProcessInfo.processInfo.thermalState
         powerIcon.setTint(Theme.powerColor(available: power.available,
                                            thermalState: thermalState))
-        powerValueLabel.setText(power.available
-            ? format("%@ %.1fW", power.label, power.watts)
-            : "Power --W")
-
         let thermal = Theme.thermalStatus(thermalState)
-        var subParts: [String] = []
-        if m.hasFan { subParts.append(format("%.0f RPM", m.fanRPM)) }
-        subParts.append(thermal.label)
-        powerSubLabel.setText(subParts.joined(separator: " · "))
-        powerSubLabel.setColor(thermal.color)
+        powerValueLabel.setText(overviewPowerText(
+            available: power.available,
+            sourceLabel: power.label,
+            wattsText: format("%.1fW", power.watts),
+            thermalRawValue: thermalState.rawValue,
+            thermalLabel: thermal.label))
+        // Non-nominal thermal colors the whole value (the label is
+        // appended there); nominal available watts stay primary and
+        // unavailable watts stay secondary.
+        powerValueLabel.setColor(thermalState.rawValue != 0
+                                 ? thermal.color
+                                 : power.available ? .labelColor
+                                                   : Theme.secondaryText)
+        // Fan RPM and thermal Normal are no longer visible text, but
+        // VoiceOver keeps both; fan absence is stated, not omitted.
+        let fanText = m.hasFan ? format("fan %.0f RPM", m.fanRPM)
+                               : "fan unavailable"
         powerSection.setAccessibilityValueIfChanged(
             (power.available
                 ? format("%@ %.1f W", power.label, power.watts)
                 : "Power unavailable, SMC System and SoC package readings unavailable")
-                + ", " + powerSubLabel.stringValue)
+                + ", \(fanText), thermal pressure \(thermal.label)")
 
         // Top processes drawer: scope is honest (real UID unless
         // root), CPU ranking waits for a valid delta, and an empty

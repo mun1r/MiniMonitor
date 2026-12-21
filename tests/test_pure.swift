@@ -106,6 +106,80 @@ enum PureTests {
               "ceiling above peak")
         check(ceilingLabel("5.6 W") == "≤5.6 W", "ceiling label prefix")
 
+        // One-line overview Network text: normal is rates only;
+        // abnormal states stay visible concisely.
+        func netText(counters: Bool = true, rate: Bool = true,
+                     reason: Int32 = 0, lookup: Bool = true,
+                     ipv4: Bool = true, connection: Bool = true,
+                     wifiOn: Bool = true) -> String {
+            overviewNetworkText(countersAvailable: counters,
+                                rateAvailable: rate,
+                                rateReasonRawValue: reason,
+                                rateText: "↓ 512 B/s · ↑ 512 B/s",
+                                addressLookupAvailable: lookup,
+                                hasIPv4: ipv4,
+                                hasConnection: connection,
+                                wifiPowerOn: wifiOn)
+        }
+        check(netText() == "↓ 512 B/s · ↑ 512 B/s",
+              "overview network normal rates only")
+        check(netText(counters: false, rate: false, reason: 6)
+              == "N/A · counter scan failed",
+              "overview network counters unavailable")
+        check(netText(counters: false, rate: false, reason: 6,
+                      lookup: false, ipv4: false)
+              == "N/A · scan/address failed",
+              "overview network scan and address failed")
+        check(netText(counters: false, rate: false, reason: 1,
+                      lookup: false, ipv4: false)
+              == "N/A · new baseline",
+              "overview network baseline claims no failure")
+        check(netText(rate: false, reason: 2)
+              == "Rate N/A · interfaces changed",
+              "overview network rate reason")
+        check(netText(rate: false, reason: 5, lookup: false,
+                      ipv4: false)
+              == "Rate N/A · address failed",
+              "overview network rate plus address issue")
+        check(netText(lookup: false, ipv4: false)
+              == "Address lookup failed",
+              "overview network address lookup failed")
+        check(netText(ipv4: false) == "No IPv4 address",
+              "overview network no IPv4")
+        check(netText(ipv4: false, connection: false)
+              == "No IPv4 address",
+              "overview network no IPv4 precedence")
+        check(netText(connection: false) == "No Ethernet or Wi-Fi",
+              "overview network no connection")
+        check(netText(connection: false, wifiOn: false)
+              == "Wi-Fi off · no Ethernet",
+              "overview network Wi-Fi off")
+
+        // One-line overview Power text: nominal hides Normal text;
+        // non-nominal thermal stays visible, unavailable is honest.
+        check(overviewPowerText(available: true, sourceLabel: "System",
+                                wattsText: "4.9W", thermalRawValue: 0,
+                                thermalLabel: "Normal") == "System 4.9W",
+              "overview power nominal")
+        check(overviewPowerText(available: true, sourceLabel: "SoC",
+                                wattsText: "1.6W", thermalRawValue: 1,
+                                thermalLabel: "Fair") == "SoC 1.6W · Fair",
+              "overview power fair visible")
+        check(overviewPowerText(available: true, sourceLabel: "System",
+                                wattsText: "9.0W", thermalRawValue: 3,
+                                thermalLabel: "Critical")
+              == "System 9.0W · Critical",
+              "overview power critical visible")
+        check(overviewPowerText(available: false, sourceLabel: "Power",
+                                wattsText: "--W", thermalRawValue: 0,
+                                thermalLabel: "Normal") == "--W",
+              "overview power unavailable")
+        check(overviewPowerText(available: false, sourceLabel: "Power",
+                                wattsText: "--W", thermalRawValue: 2,
+                                thermalLabel: "Serious")
+              == "--W · Serious",
+              "overview power unavailable serious visible")
+
         // Tuple conversion bounds and C-string handling.
         let doubles: (Double, Double, Double) = (1, 2, 3)
         check(tupleElements(doubles, count: 2) == [1.0, 2.0],

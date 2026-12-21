@@ -180,3 +180,95 @@ func chartCeiling(values: [Double], floor: Double) -> Double {
 func ceilingLabel(_ formatted: String) -> String {
     "≤" + formatted
 }
+
+// MARK: - One-line overview row text
+//
+// The overview Network/Power rows are single-line like Storage: normal
+// secondary detail (Eth/Wi-Fi summary, fan RPM, thermal Normal) lives
+// on the detail pages and in the rows' accessibility values. Abnormal
+// states stay visible in the row itself, in concise wording audited
+// against the 286 pt popover (icon + 56 pt title + chevron leaves
+// ~197 pt for the value at 12 pt semibold).
+
+/// Short overview wording for a network rate-unavailable reason.
+/// Raw values match MM_NETWORK_REASON_* in SystemMonitor.h; the full
+/// proven wording remains available via mm_network_unavailable_label
+/// for detail/accessibility text.
+func overviewNetworkRateReason(_ reasonRawValue: Int32) -> String {
+    switch reasonRawValue {
+    case 1: return "new baseline"
+    case 2: return "interfaces changed"
+    case 3: return "counter reset"
+    case 4: return "sample too soon"
+    case 5: return "sample gap"
+    case 6: return "counter scan failed"
+    case 7: return "no active interface"
+    default: return "unavailable"
+    }
+}
+
+/// Visible one-line Network value. Normal state is just the rates;
+/// counter/rate/address/connection problems replace or qualify them
+/// so an abnormal state is never silently hidden by removing the
+/// old secondary line. `rateText` is preformatted by the caller.
+func overviewNetworkText(countersAvailable: Bool,
+                         rateAvailable: Bool,
+                         rateReasonRawValue: Int32,
+                         rateText: String,
+                         addressLookupAvailable: Bool,
+                         hasIPv4: Bool,
+                         hasConnection: Bool,
+                         wifiPowerOn: Bool) -> String {
+    // Connection/address problem, in the old secondary line's
+    // precedence: lookup failure first, then no IPv4, then no
+    // Ethernet/Wi-Fi at all (distinguishing Wi-Fi off).
+    let issue: String?
+    let shortIssue: String?
+    if !addressLookupAvailable {
+        issue = "Address lookup failed"
+        shortIssue = "address failed"
+    } else if !hasIPv4 {
+        issue = "No IPv4 address"
+        shortIssue = "no IPv4"
+    } else if !hasConnection {
+        issue = wifiPowerOn ? "No Ethernet or Wi-Fi"
+                            : "Wi-Fi off · no Ethernet"
+        shortIssue = wifiPowerOn ? "no connection" : "Wi-Fi/Ethernet off"
+    } else {
+        issue = nil
+        shortIssue = nil
+    }
+
+    if !countersAvailable {
+        // Only an enumeration failure plus a failed lookup may claim
+        // both; a wake/baseline state has not proven either failure.
+        if rateReasonRawValue == 6 && !addressLookupAvailable {
+            return "N/A · scan/address failed"
+        }
+        return "N/A · \(overviewNetworkRateReason(rateReasonRawValue))"
+    }
+    if !rateAvailable {
+        if let shortIssue {
+            return "Rate N/A · \(shortIssue)"
+        }
+        return "Rate N/A · \(overviewNetworkRateReason(rateReasonRawValue))"
+    }
+    if let issue {
+        return issue
+    }
+    return rateText
+}
+
+/// Visible one-line Power value beside the fixed "Power" title:
+/// source-labeled watts, honest "--W" when unavailable, and the
+/// thermal label appended only when it is not nominal (raw 0), so
+/// Fair/Serious/Critical/Unknown stay visible without opening detail.
+func overviewPowerText(available: Bool,
+                       sourceLabel: String,
+                       wattsText: String,
+                       thermalRawValue: Int,
+                       thermalLabel: String) -> String {
+    let base = available ? "\(sourceLabel) \(wattsText)" : "--W"
+    guard thermalRawValue != 0 else { return base }
+    return "\(base) · \(thermalLabel)"
+}
