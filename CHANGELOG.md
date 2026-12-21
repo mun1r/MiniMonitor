@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Power color now follows Apple's official `ProcessInfo.ThermalState`
+  instead of wattage: nominal is neutral, fair is amber, and
+  serious/critical are red for the overview/detail Power icon and the
+  Power history chart; unavailable power is secondary neutral. The
+  former 18/28 W UI load bands and the watt-derived severity field were
+  removed, so a high watt reading alone no longer implies a thermal
+  warning. Thermal-pressure text uses the same fair/serious/critical
+  color mapping and remains visible beside the wattage.
+
 - UX sticky chrome, state restore, unavailable reasons, and
   accessibility appearance: the popover header (Back/title/Processes)
   and footer (Activity Monitor/Quit) now live outside the scroll view
@@ -126,8 +135,7 @@
   (compact `Sys`/`SoC` label), overview, and Power detail now render
   the same source selection (SMC whole-system preferred, SoC package
   fallback, unavailable shown as such on all three instead of a stale
-  or zero wattage), and the overview/detail icon uses the 18/28 W load
-  bands for either labeled figure instead of staying green for SMC.
+  or zero wattage).
   The adapter row says "Plugged in" only when a positive `PDTR`
   reading proves it, otherwise "Power unavailable". The power chart
   labels its locked source and ~5-6 minute span, pushes points only

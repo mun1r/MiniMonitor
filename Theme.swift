@@ -33,15 +33,20 @@ enum Theme {
         percent >= 90 ? hot : percent >= 75 ? warn : storage
     }
 
-    /// Headline-power icon color from the shared presentation severity
-    /// (18/28 W load bands in CoreHelpers.c, applied to the labeled
-    /// System or SoC figure). Unavailable is neutral, never green.
-    static func powerColor(severity: Int32) -> NSColor {
-        switch severity {
-        case MM_POWER_SEVERITY_HOT:  return hot
-        case MM_POWER_SEVERITY_WARN: return warn
-        case MM_POWER_SEVERITY_NORMAL: return good
-        default: return secondaryText
+    /// Power accent from Apple's official thermal state, never from
+    /// wattage: nominal is a neutral primary accent, fair is amber, and
+    /// serious/critical are red. Unavailable power is secondary neutral
+    /// even if the machine is hot, because there is no reading to color;
+    /// the thermal-pressure text still names the state.
+    static func powerColor(
+        available: Bool,
+        thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> NSColor {
+        guard available else { return secondaryText }
+        switch thermalState {
+        case .fair:             return warn
+        case .serious, .critical: return hot
+        default:                return .labelColor
         }
     }
 
@@ -54,9 +59,9 @@ enum Theme {
         let label = mm_thermal_state_label(Int32(state.rawValue))
             .map { String(cString: $0) } ?? "Normal"
         switch state {
-        case .fair, .serious: return (label, warn)
-        case .critical:       return (label, hot)
-        default:              return (label, good)
+        case .fair:             return (label, warn)
+        case .serious, .critical: return (label, hot)
+        default:                return (label, secondaryText)
         }
     }
 
