@@ -391,6 +391,27 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
                 }
                 CFRelease(prop);
             }
+            // Temporary read-only thermal inventory diagnostic. This logs every
+            // IOHID temperature service before the normal selection filters run.
+            // It does not retain additional services or change displayed values.
+            double diagnostic_temp = NAN;
+            bool diagnostic_has_temp = false;
+            if (m->hid_copy_event && m->hid_get_float_value) {
+                CFTypeRef diagnostic_event = m->hid_copy_event(
+                    svc, 15 /* kHIDEventTypeTemperature */, 0, 0);
+                if (diagnostic_event) {
+                    diagnostic_temp = m->hid_get_float_value(
+                        diagnostic_event, (15u << 16) /* temperature field */);
+                    diagnostic_has_temp = isfinite(diagnostic_temp);
+                    CFRelease(diagnostic_event);
+                }
+            }
+            os_log_info(mm_log(),
+                "Thermal inventory IOHID Product='%{public}s' temp=%{public}s%{public}.2f C",
+                product[0] ? product : "(empty)",
+                diagnostic_has_temp ? "" : "unavailable ",
+                diagnostic_has_temp ? diagnostic_temp : 0.0);
+
             if (strcasestr(product, "tcal") || strcasestr(product, "tdev")) continue;
 
             MMSensorCandidate cand;
@@ -811,6 +832,10 @@ static void mm_setup_smc_fan(MMSystemMonitor *m) {
         return;
     }
     m->smc_conn = conn;
+    os_log_info(mm_log(),
+        "Thermal inventory AppleSMC connection available; fan_count=%{public}d. "
+        "Temperature-key enumeration is not performed by this diagnostic.",
+        (int)fnum);
     int count = (int)fnum;
     if (count > 10) count = 10;
     m->smc_fan_count = count;
