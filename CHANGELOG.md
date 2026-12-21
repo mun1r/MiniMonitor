@@ -47,6 +47,12 @@
   tests for the network state machine, IOReport completeness, SMART
   validation, and formatter rounding.
 
+- Build no longer dirties the working tree: the `Info.plist` template
+  moved to `AppSkeleton/Info.plist` and the final bundle's plist
+  (which carries the `MMBuildCommit` marker) is gitignored build
+  output, so checkout after a build is no longer blocked and the
+  marker cannot perpetuate its own `-dirty` suffix.
+
 - Power color now follows Apple's official `ProcessInfo.ThermalState`
   instead of wattage: nominal is neutral, fair is amber, and
   serious/critical are red for the overview/detail Power icon and the

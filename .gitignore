@@ -1,4 +1,5 @@
 .DS_Store
+MiniMonitor.app/Contents/Info.plist
 MiniMonitor.app/Contents/MacOS/
 MiniMonitor.app/Contents/_CodeSignature/
 *.o

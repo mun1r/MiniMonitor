@@ -56,9 +56,12 @@ stripped, ad-hoc signed, and verified with
 bundle untouched and says so. Move `MiniMonitor.app` to `/Applications`
 before enabling Launch at Login from the right-click menu.
 
-`MiniMonitor.app/Contents/Info.plist` and the app icon are tracked in git
+The `Info.plist` template (`AppSkeleton/Info.plist`) and the app icon
+(`MiniMonitor.app/Contents/Resources/AppIcon.icns`) are tracked in git
 on purpose: they are the app skeleton `build.sh` copies into the staged
-bundle. The binary and code signature are gitignored build output.
+bundle. The final bundle's `Info.plist` carries the `MMBuildCommit`
+marker, so it — like the binary and code signature — is gitignored
+build output and a build never dirties the working tree.
 
 ## Notes
 
