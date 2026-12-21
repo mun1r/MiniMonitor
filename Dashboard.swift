@@ -456,9 +456,9 @@ final class DashboardViewController: NSViewController {
         }
 
         // CPU
-        let cpuText = m.hasCpuTemp
+        let cpuText = !m.cpuAvailable ? "N/A" : (m.hasCpuTemp
             ? format("%.0f%% · %.0f°C", m.cpuUsage, m.cpuTempC)
-            : format("%.0f%%", m.cpuUsage)
+            : format("%.0f%%", m.cpuUsage))
         cpuValueLabel.setText(cpuText)
         cpuChart.update(values: m.cpuPoints)
 
@@ -476,13 +476,17 @@ final class DashboardViewController: NSViewController {
 
         // Memory
         let pressure = m.memoryPressureText
-        memValueLabel.setText(format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB))
-        memValueLabel.setColor(pressure == "Critical" ? Theme.hot
-                               : pressure == "Warning" ? Theme.warn : .labelColor)
+        memValueLabel.setText(m.memoryAvailable
+            ? format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB) : "N/A")
+        memValueLabel.setColor(!m.memoryAvailable ? Theme.secondaryText
+            : pressure == "Critical" ? Theme.hot
+            : pressure == "Warning" ? Theme.warn : .labelColor)
         memChart.update(values: m.memPoints)
 
         // Network
-        netValueLabel.setText("↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))")
+        netValueLabel.setText(m.networkAvailable
+            ? "↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))"
+            : "Network N/A")
         var netParts: [String] = []
         if m.ethConnected {
             let spd = m.ethLinkSpeedBps > 0 ? " \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
@@ -491,12 +495,14 @@ final class DashboardViewController: NSViewController {
         if m.wifiConnected {
             netParts.append("Wi-Fi \(m.wifiRSSI) dBm")
         }
-        netSubLabel.setText(netParts.isEmpty ? "Offline" : netParts.joined(separator: " · "))
+        netSubLabel.setText(!m.networkIPAvailable
+            ? "Network status unavailable"
+            : netParts.isEmpty ? "Offline" : netParts.joined(separator: " · "))
 
         // Storage
-        diskValueLabel.setText(format("%.0f GB free", m.diskFreeGB))
-        diskBar.progress = m.diskPercent / 100.0
-        diskBar.fillColor = Theme.diskUsageColor(percent: m.diskPercent)
+        diskValueLabel.setText(m.diskAvailable ? format("%.0f GB free", m.diskFreeGB) : "Disk N/A")
+        diskBar.progress = m.diskAvailable ? m.diskPercent / 100.0 : 0
+        diskBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
 
         // Power & Thermal
         // Label and thresholds must follow the source: SMC PSTR is whole
@@ -523,11 +529,11 @@ final class DashboardViewController: NSViewController {
 
         // Top processes drawer
         if processesVisible {
-            updateRows(cpuRows, with: m.topCPUProcesses) { item in
+            updateRows(cpuRows, with: m.processesAvailable ? m.topCPUProcesses : []) { item in
                 (format("%.1f%%", item.cpuPercent),
                  item.cpuPercent >= 50 ? Theme.hot : Theme.cpu)
             }
-            updateRows(ramRows, with: m.topRAMProcesses) { item in
+            updateRows(ramRows, with: m.processesAvailable ? m.topRAMProcesses : []) { item in
                 (formatProcessMemory(item.memoryMB),
                  item.memoryMB >= 2048 ? Theme.hot : Theme.memory)
             }
