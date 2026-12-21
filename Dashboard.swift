@@ -402,6 +402,7 @@ final class DashboardViewController: NSViewController {
                 detailView = v
             case .network:
                 let v = networkDetailView ?? NetworkDetailView(width: innerWidth)
+                v.onLayoutChanged = { [weak self] in self?.onLayoutChanged?() }
                 networkDetailView = v
                 detailView = v
             case .disk:

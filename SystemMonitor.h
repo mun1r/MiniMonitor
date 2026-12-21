@@ -339,6 +339,18 @@ MMPowerHistoryDecision mm_power_history_state_update(
     bool has_smc_system_power, double smc_system_power_w,
     bool has_soc_power, double soc_power_w);
 void mm_format_rate(double bps, char *buf, size_t len);
+// networkQuality throughput validation/formatting (pure logic, unit-tested).
+// The man page defines dl_throughput/ul_throughput in bits per second.
+// Both directions must be present (the Swift JSON layer enforces presence
+// and numeric type), finite, nonnegative, at most 1 Tbit/s as a sanity
+// bound, and not both zero. One exact zero is a valid measurement when
+// the other direction moved.
+bool mm_speed_test_throughputs_valid(double download_bps, double upload_bps);
+// Adaptive Mbps value without the unit: "<0.01" for a positive value too
+// small for two decimals, two decimals below 1, one decimal below 10,
+// integer at/above 10 (rounding-aware at the boundaries, so a positive
+// value never displays as 0). Invalid input formats as "--".
+void mm_format_mbps_value(double bits_per_second, char *buf, size_t len);
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
 double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi);
