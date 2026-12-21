@@ -212,6 +212,7 @@ struct MMSystemMonitor {
     double   last_smart_uptime;
     double   last_power_uptime;
     double   last_temp_uptime;
+    double   last_gpu_retry_uptime;
 
     // Disk live I/O baseline (session baseline captured once at launch)
     bool     has_disk_session_base;
@@ -279,27 +280,46 @@ static bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out) {
     return CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, out);
 }
 
+static bool mm_read_gpu_usage(io_service_t service, double *out_usage) {
+    if (service == 0 || !out_usage) return false;
+
+    CFTypeRef prop = IORegistryEntryCreateCFProperty(
+        service, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+    if (!prop) return false;
+
+    bool found = false;
+    if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
+        CFDictionaryRef dict = (CFDictionaryRef)prop;
+        double value = 0.0;
+        if (mm_cfnumber_to_double(
+                CFDictionaryGetValue(dict, CFSTR("Device Utilization %")), &value) &&
+            isfinite(value) && value >= 0.0 && value <= 100.0) {
+            *out_usage = value;
+            found = true;
+        }
+    }
+    CFRelease(prop);
+    return found;
+}
+
 static io_service_t mm_find_best_gpu_service(void) {
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOAccelerator"), &iter) != KERN_SUCCESS) {
         return 0;
     }
 
-    io_service_t fallback = 0;
+    io_service_t selected = 0;
     io_service_t candidate = 0;
     while ((candidate = IOIteratorNext(iter)) != 0) {
-        CFTypeRef stats = IORegistryEntryCreateCFProperty(candidate, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
-        if (stats) {
-            CFRelease(stats);
-            if (fallback != 0) IOObjectRelease(fallback);
-            IOObjectRelease(iter);
-            return candidate;
+        double usage = 0.0;
+        if (mm_read_gpu_usage(candidate, &usage)) {
+            selected = candidate;
+            break;
         }
-        if (fallback == 0) fallback = candidate;
-        else IOObjectRelease(candidate);
+        IOObjectRelease(candidate);
     }
     IOObjectRelease(iter);
-    return fallback;
+    return selected;
 }
 
 static void mm_setup_ioreport(MMSystemMonitor *m);
@@ -551,6 +571,7 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->last_ip_uptime = -1000.0;
     m->last_power_uptime = -1000.0;
     m->last_temp_uptime = -1000.0;
+    m->last_gpu_retry_uptime = mm_uptime_seconds();
 
     // gpuAvailable is set by mm_update_gpu once utilization is read.
     m->gpu_service = mm_find_best_gpu_service();
@@ -1000,21 +1021,32 @@ static void mm_update_power(MMSystemMonitor *m) {
 
 static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
     bool found = false;
+    double usage = 0.0;
+
     if (m->gpu_service != 0) {
-        CFTypeRef prop = IORegistryEntryCreateCFProperty(m->gpu_service, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
-        if (prop) {
-            if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
-                CFDictionaryRef dict = (CFDictionaryRef)prop;
-                double v = 0.0;
-                if (mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("Device Utilization %")), &v) &&
-                    isfinite(v) && v >= 0.0 && v <= 100.0) {
-                    m->snap.gpuUsage = v;
-                    found = true;
-                }
-            }
-            CFRelease(prop);
+        found = mm_read_gpu_usage(m->gpu_service, &usage);
+        if (!found) {
+            // The cached accelerator may have disappeared or stopped publishing stats.
+            IOObjectRelease(m->gpu_service);
+            m->gpu_service = 0;
         }
     }
+
+    double now = mm_uptime_seconds();
+    if (!found && (m->gpu_service == 0) &&
+        (m->last_gpu_retry_uptime <= 0.0 || now - m->last_gpu_retry_uptime >= 30.0)) {
+        m->last_gpu_retry_uptime = now;
+        m->gpu_service = mm_find_best_gpu_service();
+        if (m->gpu_service != 0) {
+            found = mm_read_gpu_usage(m->gpu_service, &usage);
+            if (!found) {
+                IOObjectRelease(m->gpu_service);
+                m->gpu_service = 0;
+            }
+        }
+    }
+
+    if (found) m->snap.gpuUsage = usage;
     m->snap.gpuAvailable = found;
     mm_log_availability(&m->logged_gpu_ok, found, "GPU utilization");
     if (!found) m->snap.gpuUsage = 0.0;
