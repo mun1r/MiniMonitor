@@ -325,3 +325,126 @@ final class HairlineView: NSView {
         }
     }
 }
+
+// MARK: - Dual-series sparkline (Network ↓/↑ & Disk Read/Write)
+
+final class DualSparklineView: NSView {
+    static let historyLength = 60
+
+    var primaryColor: NSColor = Theme.cpu {
+        didSet { if primaryColor !== oldValue { needsDisplay = true } }
+    }
+    var secondaryColor: NSColor = Theme.good {
+        didSet { if secondaryColor !== oldValue { needsDisplay = true } }
+    }
+    var autoScaleFloor: Double = 20_480.0 {
+        didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
+    }
+
+    private var primaryPoints: [Double] = []
+    private var secondaryPoints: [Double] = []
+
+    override var isOpaque: Bool { false }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
+
+    func update(primary: [Double], secondary: [Double]) {
+        let p = Array(primary.prefix(Self.historyLength))
+        let s = Array(secondary.prefix(Self.historyLength))
+        guard p != primaryPoints || s != secondaryPoints else { return }
+        primaryPoints = p
+        secondaryPoints = s
+        if let lp = p.last, let ls = s.last {
+            setAccessibilityValue("Down \(formatRate(lp)), Up \(formatRate(ls))")
+        }
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bounds = self.bounds
+        guard bounds.width > 4, bounds.height > 4,
+              let context = NSGraphicsContext.current?.cgContext else { return }
+
+        let bgPath = CGPath(roundedRect: bounds, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.04).cgColor)
+        context.addPath(bgPath)
+        context.fillPath()
+
+        let padTop: CGFloat = 14.0
+        let padBottom: CGFloat = 4.0
+        let usableHeight = max(bounds.height - padTop - padBottom, 1)
+        let width = bounds.width
+
+        let maxP = primaryPoints.max() ?? 0
+        let maxS = secondaryPoints.max() ?? 0
+        let maxValue = max(autoScaleFloor, max(maxP, maxS)) * 1.12
+
+        // Dashed ceiling scale line + scale label (e.g. "20 KB/s").
+        let topY = padBottom + usableHeight
+        context.saveGState()
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)
+        context.setLineWidth(1)
+        context.setLineDash(phase: 0, lengths: [2, 3])
+        context.move(to: CGPoint(x: 4, y: topY))
+        context.addLine(to: CGPoint(x: width - 4, y: topY))
+        context.strokePath()
+        context.restoreGState()
+
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.10).cgColor)
+        context.setLineWidth(1)
+        context.move(to: CGPoint(x: 4, y: padBottom))
+        context.addLine(to: CGPoint(x: width - 4, y: padBottom))
+        context.strokePath()
+
+        let scaleText = formatRate(maxValue) as NSString
+        let scaleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
+            .foregroundColor: Theme.secondaryText,
+        ]
+        scaleText.draw(at: CGPoint(x: 5, y: bounds.height - 13), withAttributes: scaleAttrs)
+
+        let step = width / CGFloat(Self.historyLength - 1)
+        drawSeries(primaryPoints, color: primaryColor, maxValue: maxValue,
+                   width: width, step: step, padBottom: padBottom,
+                   usableHeight: usableHeight, in: context)
+        drawSeries(secondaryPoints, color: secondaryColor, maxValue: maxValue,
+                   width: width, step: step, padBottom: padBottom,
+                   usableHeight: usableHeight, in: context)
+    }
+
+    private func drawSeries(_ values: [Double],
+                            color: NSColor,
+                            maxValue: Double,
+                            width: CGFloat,
+                            step: CGFloat,
+                            padBottom: CGFloat,
+                            usableHeight: CGFloat,
+                            in context: CGContext) {
+        guard !values.isEmpty else { return }
+        let pts: [CGPoint]
+        if values.count == 1 {
+            let y = padBottom + CGFloat(min(max(values[0] / maxValue, 0), 1)) * usableHeight
+            pts = [CGPoint(x: max(width - step, 0), y: y), CGPoint(x: width, y: y)]
+        } else {
+            pts = values.enumerated().map { index, value in
+                let norm = min(max(value / maxValue, 0), 1)
+                return CGPoint(x: width - CGFloat(values.count - 1 - index) * step,
+                               y: padBottom + CGFloat(norm) * usableHeight)
+            }
+        }
+        let path = CGMutablePath()
+        path.move(to: pts[0])
+        for pt in pts.dropFirst() { path.addLine(to: pt) }
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(1.6)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.addPath(path)
+        context.strokePath()
+    }
+}

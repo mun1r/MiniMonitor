@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
+- Clickable summary sections with 4 dedicated detail pages (`‹ Back` navigation):
+  - **System:** Separate CPU & GPU temperature cards, full-width CPU/GPU/Memory
+    charts, pressure badge, detailed memory breakdown, and system uptime.
+  - **Network:** Combined Download/Upload dual-line chart, session totals,
+    Ethernet + Wi-Fi IPv4 list, and built-in macOS `networkQuality` speed test.
+  - **Disk:** Volume usage + purgeable space, on-demand live Read/Write I/O
+    dual-line chart + session totals (`IOBlockStorageDriver`), and NVMe SMART
+    health/TBW/temperature/cycles/hours (`IONVMeSMARTInterface`).
+  - **Power:** Full-width System power history chart (`AppleSMC` `PSTR`),
+    SoC breakdown (`CPU/GPU/ANE/DRAM`), Adapter power (`PDTR`), fan & thermal.
+- Fixed dynamic tooltips using `NSViewToolTipOwner` so 2s refreshes never reset
+  macOS hover timers.
 - Interface table revalidates reused `ifm_index` entries and evicts stale
   transient interfaces instead of locking out physical ones.
 - Network/process baselines advance only after a successful sample, so a

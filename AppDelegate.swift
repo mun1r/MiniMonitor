@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var isPopoverOpen = false
     private var isSleeping = false
     private let includeProcesses = AtomicFlag()
+    private let includeDiskDetail = AtomicFlag()
     private static let detailedMenuBarKey = "detailedMenuBar"
 
     private var detailedMenuBar = false
@@ -181,6 +182,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if fullMode {
                 self.sampleWiFi()
                 mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, &snap)
+                if self.includeDiskDetail.value {
+                    mm_monitor_sample_disk_detail(monitor, false, &snap)
+                }
             } else {
                 mm_monitor_sample_light(monitor, false, &snap)
             }
@@ -448,6 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         includeProcesses.value = false
+        includeDiskDetail.value = false
         popoverSession += 1
         let session = popoverSession
 
@@ -457,6 +462,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         viewController.onLayoutChanged = { [weak self] in
             self?.resizePopoverToFit()
+        }
+        viewController.onPageChanged = { [weak self] page in
+            guard let self else { return }
+            self.includeDiskDetail.value = (page == .disk)
+            guard self.isPopoverOpen, page == .disk else { return }
+            let currentSession = self.popoverSession
+            self.samplerQueue.async { [weak self] in
+                guard let self, let monitor = self.monitor, self.includeDiskDetail.value else { return }
+                var snap = MMMonitorSnapshot()
+                mm_monitor_sample_disk_detail(monitor, true, &snap)
+                let snapshot = snap
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isPopoverOpen,
+                          self.popoverSession == currentSession,
+                          let dashboard = self.dashboard else { return }
+                    self.latestSnapshot = snapshot
+                    dashboard.update(with: snapshot)
+                    self.resizePopoverToFit()
+                }
+            }
         }
         viewController.onProcessesToggled = { [weak self] visible in
             guard let self else { return }
@@ -532,6 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         isPopoverOpen = false
         popoverSession += 1
         includeProcesses.value = false
+        includeDiskDetail.value = false
         cancelWarmups()
         stopEventMonitor()
         popover.contentViewController = nil

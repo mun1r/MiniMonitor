@@ -16,12 +16,21 @@ extension MMMonitorSnapshot {
     var ethInterfaceName: String { cString(ethInterface) }
     var ethIPAddressText: String { cString(ethIPAddress) }
     var wifiIPAddressText: String { cString(wifiIPAddress) }
+    var diskVolumeName: String {
+        let name = cString(diskName)
+        return name.isEmpty ? "Macintosh HD" : name
+    }
 
     var cpuPoints: [Double] { doubles(cpuHistory, count: cpuHistoryCount) }
     var cpuCorePoints: [Double] { doubles(cpuCorePercent, count: cpuCoreCount) }
     var gpuPoints: [Double] { doubles(gpuHistory, count: gpuHistoryCount) }
     var memPoints: [Double] { doubles(memHistory, count: memHistoryCount) }
     var netPoints: [Double] { doubles(netHistory, count: netHistoryCount) }
+    var netInPoints: [Double] { doubles(netInHistory, count: netHistoryCount) }
+    var netOutPoints: [Double] { doubles(netOutHistory, count: netHistoryCount) }
+    var diskReadPoints: [Double] { doubles(diskReadHistory, count: diskIOHistoryCount) }
+    var diskWritePoints: [Double] { doubles(diskWriteHistory, count: diskIOHistoryCount) }
+    var powerPoints: [Double] { doubles(powerHistory, count: powerHistoryCount) }
 
     var topCPUProcesses: [MMProcessItem] { processes(topCPU, count: topCPUCount) }
     var topRAMProcesses: [MMProcessItem] { processes(topRAM, count: topRAMCount) }
@@ -87,6 +96,23 @@ func formatRate(_ bytesPerSecond: Double) -> String {
     mm_format_rate(safe, &buffer, buffer.count)
     buffer[buffer.count - 1] = 0
     return String(cString: buffer)
+}
+
+func formatBytes(_ bytes: UInt64) -> String {
+    var buffer = [CChar](repeating: 0, count: 64)
+    mm_format_bytes(bytes, &buffer, buffer.count)
+    buffer[buffer.count - 1] = 0
+    return String(cString: buffer)
+}
+
+func formatUptime(_ seconds: TimeInterval) -> String {
+    let totalMinutes = max(0, Int(seconds) / 60)
+    let days = totalMinutes / (24 * 60)
+    let hours = (totalMinutes % (24 * 60)) / 60
+    let minutes = totalMinutes % 60
+    if days > 0 { return "\(days)d \(hours)h \(minutes)m" }
+    if hours > 0 { return "\(hours)h \(minutes)m" }
+    return "\(minutes)m"
 }
 
 /// Negotiated link speed (ifi_baudrate, bits/s) as "1 Gbps" / "2.5 Gbps" /

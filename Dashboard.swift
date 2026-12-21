@@ -5,15 +5,28 @@ import AppKit
 final class DashboardViewController: NSViewController {
     var onOpenActivityMonitor: (() -> Void)?
     var onProcessesToggled: ((Bool) -> Void)?
+    var onPageChanged: ((DetailPage) -> Void)?
     var onLayoutChanged: (() -> Void)?
 
     private(set) var processesVisible = false
+    private(set) var currentPage: DetailPage = .overview
 
     private let innerWidth: CGFloat = 286
 
     private var scrollView: NSScrollView!
     private var docView: FlippedView!
+    private var overviewHeaderLeft: NSStackView!
+    private var detailHeaderLeft: NSStackView!
+    private var detailTitleLabel: NSTextField!
     private var listButton: HoverButton!
+    private var overviewBody: NSStackView!
+    private var detailContainer: NSStackView!
+    private var lastSnapshot: MMMonitorSnapshot?
+
+    private var systemDetailView: SystemDetailView?
+    private var networkDetailView: NetworkDetailView?
+    private var diskDetailView: DiskDetailView?
+    private var powerDetailView: PowerDetailView?
 
     private var cpuValueLabel: NSTextField!
     private var cpuSubLabel: NSTextField!
@@ -115,11 +128,29 @@ final class DashboardViewController: NSViewController {
         let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 5)
         outer.translatesAutoresizingMaskIntoConstraints = false
 
-        // Header
-        let headerLeft = makeStack(
+        // Header (Overview vs Detail with Back button)
+        overviewHeaderLeft = makeStack(
             [Symbol.iconView(name: "waveform.path.ecg", color: .labelColor, size: 15),
              makeLabel("MiniMonitor", font: .systemFont(ofSize: 15, weight: .semibold))],
             orientation: .horizontal, alignment: .centerY, spacing: 7)
+
+        let backButton = HoverButton(
+            title: " Back",
+            image: Symbol.image(name: "chevron.left", size: 11, weight: .semibold) ?? NSImage(),
+            target: self,
+            action: #selector(backClicked))
+        backButton.isBordered = false
+        backButton.imagePosition = .imageLeading
+        backButton.font = .systemFont(ofSize: 11.5, weight: .medium)
+        backButton.horizontalPadding = 7
+        backButton.verticalPadding = 3
+        backButton.contentTintColor = .labelColor
+        backButton.toolTip = "Back to overview"
+
+        detailTitleLabel = makeLabel("System", font: .systemFont(ofSize: 14, weight: .semibold))
+        detailHeaderLeft = makeStack([backButton, detailTitleLabel],
+                                     orientation: .horizontal, alignment: .centerY, spacing: 8)
+        detailHeaderLeft.isHidden = true
 
         listButton = HoverButton(
             title: " Processes",
@@ -135,7 +166,7 @@ final class DashboardViewController: NSViewController {
         listButton.toolTip = "Show/hide top CPU and memory processes"
         listButton.setAccessibilityLabel("Toggle top processes")
 
-        let headerRow = makeRow([headerLeft, NSView(), listButton], width: innerWidth)
+        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), listButton], width: innerWidth)
 
         // CPU / GPU / Memory / Network
         let cpuRow = sparklineSection(icon: "cpu", color: Theme.cpu, title: "CPU",
@@ -327,11 +358,26 @@ final class DashboardViewController: NSViewController {
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
         let footerDivider = makeDivider()
 
-        let sections: [NSView] = [headerRow, makeDivider(), cpuSection, makeDivider(), gpuRow,
-                                  makeDivider(), memSection, makeDivider(), netRow, makeDivider(),
-                                  connectionSection, makeDivider(), storageSection, makeDivider(),
-                                  powerRow, processDrawer, footerDivider, footerRow]
-        for section in sections {
+        let clickCpu = ClickableSectionView(content: cpuSection) { [weak self] in self?.showPage(.system) }
+        let clickGpu = ClickableSectionView(content: gpuRow) { [weak self] in self?.showPage(.system) }
+        let clickMem = ClickableSectionView(content: memSection) { [weak self] in self?.showPage(.system) }
+        let clickNet = ClickableSectionView(content: netRow) { [weak self] in self?.showPage(.network) }
+        let clickConn = ClickableSectionView(content: connectionSection) { [weak self] in self?.showPage(.network) }
+        let clickDisk = ClickableSectionView(content: storageSection) { [weak self] in self?.showPage(.disk) }
+        let clickPower = ClickableSectionView(content: powerRow) { [weak self] in self?.showPage(.power) }
+
+        overviewBody = makeStack(
+            [clickCpu, makeDivider(), clickGpu, makeDivider(), clickMem, makeDivider(),
+             clickNet, makeDivider(), clickConn, makeDivider(), clickDisk, makeDivider(),
+             clickPower, processDrawer],
+            orientation: .vertical, alignment: .leading, spacing: 5)
+        overviewBody.translatesAutoresizingMaskIntoConstraints = false
+
+        detailContainer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 0)
+        detailContainer.translatesAutoresizingMaskIntoConstraints = false
+        detailContainer.isHidden = true
+
+        for section in [headerRow, makeDivider(), overviewBody, detailContainer, footerDivider, footerRow] {
             outer.addArrangedSubview(section)
         }
         outer.setCustomSpacing(8, after: footerDivider)
@@ -488,7 +534,7 @@ final class DashboardViewController: NSViewController {
         return column
     }
 
-    // MARK: Actions
+    // MARK: Actions & Navigation
 
     @objc private func toggleProcessesClicked() {
         processesVisible.toggle()
@@ -499,15 +545,88 @@ final class DashboardViewController: NSViewController {
         onLayoutChanged?()
     }
 
+    @objc private func backClicked() {
+        showPage(.overview)
+    }
+
     @objc private func activityMonitorClicked() {
         onOpenActivityMonitor?()
+    }
+
+    func showPage(_ page: DetailPage) {
+        guard page != currentPage else { return }
+        currentPage = page
+
+        let isOverview = (page == .overview)
+        overviewHeaderLeft.isHidden = !isOverview
+        listButton.isHidden = !isOverview
+        detailHeaderLeft.isHidden = isOverview
+        detailTitleLabel.setText(page.title)
+
+        overviewBody.isHidden = !isOverview
+        detailContainer.isHidden = isOverview
+
+        if !isOverview {
+            for sub in detailContainer.arrangedSubviews {
+                detailContainer.removeArrangedSubview(sub)
+                sub.removeFromSuperview()
+            }
+            let detailView: NSView
+            switch page {
+            case .system:
+                let v = systemDetailView ?? SystemDetailView(width: innerWidth)
+                systemDetailView = v
+                detailView = v
+            case .network:
+                let v = networkDetailView ?? NetworkDetailView(width: innerWidth)
+                networkDetailView = v
+                detailView = v
+            case .disk:
+                let v = diskDetailView ?? DiskDetailView(width: innerWidth)
+                diskDetailView = v
+                detailView = v
+            case .power:
+                let v = powerDetailView ?? PowerDetailView(width: innerWidth)
+                powerDetailView = v
+                detailView = v
+            case .overview:
+                return
+            }
+            detailContainer.addArrangedSubview(detailView)
+        }
+
+        if let snap = lastSnapshot {
+            update(with: snap)
+        }
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        onPageChanged?(page)
+        onLayoutChanged?()
     }
 
     // MARK: Update
 
     func update(with snapshot: MMMonitorSnapshot) {
         if !isViewLoaded { _ = view }
+        lastSnapshot = snapshot
         let m = snapshot
+
+        switch currentPage {
+        case .system:
+            systemDetailView?.update(with: m)
+            return
+        case .network:
+            networkDetailView?.update(with: m)
+            return
+        case .disk:
+            diskDetailView?.update(with: m)
+            return
+        case .power:
+            powerDetailView?.update(with: m)
+            return
+        case .overview:
+            break
+        }
 
         // CPU
         cpuValueLabel.setText(format("%.0f%%", m.cpuUsage))
@@ -746,9 +865,80 @@ final class DashboardViewController: NSViewController {
 
 // MARK: - One top-process row
 
+/// Clickable wrapper for summary sections: subtle hover highlight and
+/// pointing-hand cursor so each section reads as navigable to its detail page.
+private final class ClickableSectionView: NSView {
+    var onClick: (() -> Void)?
+    private var hoverArea: NSTrackingArea?
+    private var isHovering = false
+
+    init(content: NSView, onClick: @escaping () -> Void) {
+        self.onClick = onClick
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick))
+        addGestureRecognizer(click)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handleClick() {
+        onClick?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(visibleRect, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        updateHoverBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        updateHoverBackground()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if isHovering { updateHoverBackground() }
+    }
+
+    private func updateHoverBackground() {
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovering
+                ? NSColor.labelColor.withAlphaComponent(0.05).cgColor
+                : NSColor.clear.cgColor
+        }
+    }
+}
+
 /// Borderless button with a subtle resting pill, hover highlight, and
 /// pointing-hand cursor so header/footer actions read as clickable on first open.
-private final class HoverButton: NSButton {
+final class HoverButton: NSButton {
     var horizontalPadding: CGFloat = 8
     var verticalPadding: CGFloat = 3
     var isActive = false {

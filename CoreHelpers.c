@@ -90,6 +90,22 @@ void mm_format_rate(double bps, char *buf, size_t len) {
     }
 }
 
+void mm_format_bytes(uint64_t bytes, char *buf, size_t len) {
+    if (!buf || len == 0) return;
+    double b = (double)bytes;
+    if (b >= 1e12) {
+        snprintf(buf, len, "%.2f TB", b / 1e12);
+    } else if (b >= 1073741824.0) {
+        snprintf(buf, len, "%.2f GB", b / 1073741824.0);
+    } else if (b >= 1048576.0) {
+        snprintf(buf, len, "%.1f MB", b / 1048576.0);
+    } else if (b >= 1024.0) {
+        snprintf(buf, len, "%.0f KB", b / 1024.0);
+    } else {
+        snprintf(buf, len, "%llu B", (unsigned long long)bytes);
+    }
+}
+
 void mm_format_proc_mem(double mb, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(mb) || mb < 0.0) mb = 0.0;
@@ -98,6 +114,12 @@ void mm_format_proc_mem(double mb, char *buf, size_t len) {
     } else {
         snprintf(buf, len, "%.0fM", mb);
     }
+}
+
+// NVMe spec: 1 data unit = 1000 * 512 bytes = 512,000 bytes.
+double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi) {
+    double units = (double)lo + (double)hi * 18446744073709551616.0;
+    return (units * 512000.0) / 1e12;
 }
 
 const char *mm_memory_pressure_label(MMMemoryPressure p) {

@@ -1,7 +1,10 @@
 #include "SystemMonitor.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <CoreFoundation/CFPlugInCOM.h>
+#include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
+#include <IOKit/storage/IOBlockStorageDriver.h>
 #include <SystemConfiguration/SystemConfiguration.h>
 #include <ctype.h>
 #include <dlfcn.h>
@@ -22,6 +25,45 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
+
+// Apple NVMe SMART user-client UUIDs & 512-byte NVMe SMART log page ABI
+#define MM_NVME_SMART_USER_CLIENT_TYPE_ID CFUUIDGetConstantUUIDWithBytes(NULL, \
+    0xAA, 0x0F, 0xA6, 0xF9, 0xC2, 0xD6, 0x45, 0x7F, \
+    0xB1, 0x0B, 0x59, 0xA1, 0x32, 0x53, 0x29, 0x2F)
+#define MM_NVME_SMART_INTERFACE_ID CFUUIDGetConstantUUIDWithBytes(NULL, \
+    0xCC, 0xD1, 0xDB, 0x19, 0xFD, 0x9A, 0x4D, 0xAF, \
+    0xBF, 0x95, 0x12, 0x45, 0x4B, 0x23, 0x0A, 0xB6)
+
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  CRITICAL_WARNING;
+    uint16_t TEMPERATURE;
+    uint8_t  AVAILABLE_SPARE;
+    uint8_t  AVAILABLE_SPARE_THRESHOLD;
+    uint8_t  PERCENTAGE_USED;
+    uint8_t  RESERVED1[26];
+    uint64_t DATA_UNITS_READ[2];
+    uint64_t DATA_UNITS_WRITTEN[2];
+    uint64_t HOST_READ_COMMANDS[2];
+    uint64_t HOST_WRITE_COMMANDS[2];
+    uint64_t CONTROLLER_BUSY_TIME[2];
+    uint64_t POWER_CYCLES[2];
+    uint64_t POWER_ON_HOURS[2];
+    uint64_t UNSAFE_SHUTDOWNS[2];
+    uint64_t MEDIA_ERRORS[2];
+    uint64_t NUM_ERROR_INFO_LOG_ENTRIES[2];
+    uint8_t  RESERVED2[320];
+} MMNVMeSMARTData;
+#pragma pack(pop)
+
+_Static_assert(sizeof(MMNVMeSMARTData) == 512, "NVMe SMART data struct must be 512 bytes");
+
+typedef struct {
+    IUNKNOWN_C_GUTS;
+    UInt16 version;
+    UInt16 revision;
+    IOReturn (*SMARTReadData)(void *interface, MMNVMeSMARTData *data);
+} MMIONVMeSMARTInterface;
 
 #ifdef kIOMainPortDefault
 #define MM_IO_MAIN_PORT kIOMainPortDefault
@@ -167,8 +209,15 @@ struct MMSystemMonitor {
     uint64_t light_tick_count;
     double   last_cpu_uptime;
     double   last_disk_uptime;
+    double   last_smart_uptime;
     double   last_power_uptime;
     double   last_temp_uptime;
+
+    // Disk live I/O baseline (sampled on-demand on Disk detail view)
+    bool     has_prev_disk_io;
+    uint64_t disk_prev_read;
+    uint64_t disk_prev_write;
+    double   last_disk_io_uptime;
 
     // Cached IOKit services
     io_service_t gpu_service;
@@ -184,6 +233,8 @@ struct MMSystemMonitor {
     CFTypeRef                hid_client;
     CFTypeRef                temp_services[MM_MAX_TEMP_SVCS];
     int                      temp_service_count;
+    CFTypeRef                gpu_temp_services[MM_MAX_TEMP_SVCS];
+    int                      gpu_temp_service_count;
     MMIOHIDCopyEventFunc     hid_copy_event;
     MMIOHIDGetFloatValueFunc hid_get_float_value;
 
@@ -315,9 +366,10 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
     MMSensorCandidate *die_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
     MMSensorCandidate *mtr_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
     MMSensorCandidate *filt_list = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
-    int die_n = 0, mtr_n = 0, filt_n = 0;
+    MMSensorCandidate *gpu_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
+    int die_n = 0, mtr_n = 0, filt_n = 0, gpu_n = 0;
 
-    if (die_list && mtr_list && filt_list) {
+    if (die_list && mtr_list && filt_list && gpu_list) {
         for (CFIndex i = 0; i < total; i++) {
             CFTypeRef svc = CFArrayGetValueAtIndex(services, i);
             if (!svc) continue;
@@ -336,6 +388,9 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
             cand.name[sizeof(cand.name) - 1] = '\0';
             cand.service = svc;
 
+            if (strcasestr(product, "gdie") || strcasestr(product, "gpu")) {
+                gpu_list[gpu_n++] = cand;
+            }
             if (strcasestr(product, "tdie")) {
                 die_list[die_n++] = cand;
             } else if (strcasestr(product, "pacc mtr") || strcasestr(product, "eacc mtr") || strcasestr(product, "soc mtr")) {
@@ -362,11 +417,21 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
             }
             m->temp_service_count = cap;
         }
+        if (gpu_n > 0) {
+            qsort(gpu_list, (size_t)gpu_n, sizeof(MMSensorCandidate), mm_sensor_cmp);
+            int cap = (gpu_n > MM_MAX_TEMP_SVCS) ? MM_MAX_TEMP_SVCS : gpu_n;
+            for (int i = 0; i < cap; i++) {
+                int idx = (cap < gpu_n) ? (i * gpu_n) / cap : i;
+                m->gpu_temp_services[i] = CFRetain(gpu_list[idx].service);
+            }
+            m->gpu_temp_service_count = cap;
+        }
     }
 
     free(die_list);
     free(mtr_list);
     free(filt_list);
+    free(gpu_list);
     CFRelease(services);
 }
 
@@ -481,6 +546,7 @@ MMSystemMonitor *mm_monitor_create(void) {
     strncpy(m->snap.netIPAddress, "-", sizeof(m->snap.netIPAddress) - 1);
     strncpy(m->snap.wifiInterface, "en0", sizeof(m->snap.wifiInterface) - 1);
     strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
+    strncpy(m->snap.diskName, "Macintosh HD", sizeof(m->snap.diskName) - 1);
 
     vm_size_t ps = 0;
     m->vm_page_size = (host_page_size(m->host_port, &ps) == KERN_SUCCESS && ps > 0) ? (double)ps : 16384.0;
@@ -493,6 +559,7 @@ MMSystemMonitor *mm_monitor_create(void) {
 
     m->last_cpu_uptime = -1000.0;
     m->last_disk_uptime = -1000.0;
+    m->last_smart_uptime = -1000.0;
     m->last_ip_uptime = -1000.0;
     m->last_power_uptime = -1000.0;
     m->last_temp_uptime = -1000.0;
@@ -526,6 +593,9 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
     for (int i = 0; i < m->temp_service_count; i++) {
         if (m->temp_services[i]) CFRelease(m->temp_services[i]);
     }
+    for (int i = 0; i < m->gpu_temp_service_count; i++) {
+        if (m->gpu_temp_services[i]) CFRelease(m->gpu_temp_services[i]);
+    }
     if (m->hid_client) CFRelease(m->hid_client);
     if (m->ioreport_prev_sample) CFRelease(m->ioreport_prev_sample);
     if (m->ioreport_subbed_channels) CFRelease(m->ioreport_subbed_channels);
@@ -542,6 +612,8 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
     m->snap.gpuHistoryCount = 0;
     m->snap.memHistoryCount = 0;
     m->snap.netHistoryCount = 0;
+    m->snap.powerHistoryCount = 0;
+    m->snap.diskIOHistoryCount = 0;
 }
 
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m) {
@@ -554,6 +626,8 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     if (!m) return;
     m->last_cpu_uptime = -1000.0;
     m->last_net_uptime = 0.0;
+    m->last_disk_io_uptime = 0.0;
+    m->has_prev_disk_io = false;
     m->last_proc_mach_time = 0;
     m->last_proc_uptime = 0.0;
     m->last_temp_uptime = -1000.0;
@@ -621,6 +695,25 @@ static void mm_update_temperature(MMSystemMonitor *m) {
         m->snap.cpuTempC = sum / (double)valid;
     } else {
         m->snap.hasCpuTemp = false;
+    }
+
+    double gsum = 0.0;
+    int gvalid = 0;
+    for (int i = 0; i < m->gpu_temp_service_count; i++) {
+        CFTypeRef event = m->hid_copy_event(m->gpu_temp_services[i], kHIDEventTypeTemperature, 0, 0);
+        if (!event) continue;
+        double temp = m->hid_get_float_value(event, kHIDTemperatureField);
+        CFRelease(event);
+        if (temp > 10.0 && temp < 130.0) {
+            gsum += temp;
+            gvalid++;
+        }
+    }
+    if (gvalid > 0) {
+        m->snap.hasGpuTemp = true;
+        m->snap.gpuTempC = gsum / (double)gvalid;
+    } else {
+        m->snap.hasGpuTemp = false;
     }
     mm_log_availability(&m->logged_temp_ok, m->snap.hasCpuTemp, "SoC temperature");
 }
@@ -896,7 +989,25 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
 
 static void mm_update_power(MMSystemMonitor *m) {
     mm_update_ioreport_power(m);
-    mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower, "System power");
+    if (m->smc_conn != 0) {
+        double pstr = 0.0;
+        if (mm_smc_read_float(m->smc_conn, "PSTR", &pstr) && pstr > 0.0 && pstr < 500.0) {
+            m->snap.hasSmcSystemPower = true;
+            m->snap.smcSystemPowerW = pstr;
+        } else {
+            m->snap.hasSmcSystemPower = false;
+            m->snap.smcSystemPowerW = 0.0;
+        }
+        double pdtr = 0.0;
+        if (mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) && pdtr > 0.0 && pdtr < 500.0) {
+            m->snap.hasAdapterPower = true;
+            m->snap.adapterPowerW = pdtr;
+        } else {
+            m->snap.hasAdapterPower = false;
+            m->snap.adapterPowerW = 0.0;
+        }
+    }
+    mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower || m->snap.hasSmcSystemPower, "System power");
 }
 
 static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
@@ -1039,24 +1150,37 @@ static void mm_update_disk(MMSystemMonitor *m) {
     CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, CFSTR("/"), kCFURLPOSIXPathStyle, true);
     if (!url) return;
 
-    CFTypeRef total_ref = NULL, avail_ref = NULL;
-    int64_t total_val = 0, avail_val = 0;
-    bool ok_total = false, ok_avail = false;
+    CFTypeRef name_ref = NULL;
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeNameKey, &name_ref, NULL) && name_ref) {
+        if (CFGetTypeID(name_ref) == CFStringGetTypeID()) {
+            CFStringGetCString((CFStringRef)name_ref, m->snap.diskName,
+                               (CFIndex)sizeof(m->snap.diskName), kCFStringEncodingUTF8);
+        }
+        CFRelease(name_ref);
+    }
+
+    CFTypeRef total_ref = NULL, imp_ref = NULL, reg_ref = NULL;
+    int64_t total_val = 0, imp_val = 0, reg_val = 0;
+    bool ok_total = false, ok_imp = false, ok_reg = false;
 
     if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeTotalCapacityKey, &total_ref, NULL) && total_ref) {
         ok_total = mm_cfnumber_to_int64(total_ref, &total_val);
         CFRelease(total_ref);
     }
-    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &avail_ref, NULL) && avail_ref) {
-        ok_avail = mm_cfnumber_to_int64(avail_ref, &avail_val);
-        CFRelease(avail_ref);
-    } else if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityKey, &avail_ref, NULL) && avail_ref) {
-        ok_avail = mm_cfnumber_to_int64(avail_ref, &avail_val);
-        CFRelease(avail_ref);
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &imp_ref, NULL) && imp_ref) {
+        ok_imp = mm_cfnumber_to_int64(imp_ref, &imp_val);
+        CFRelease(imp_ref);
+    }
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityKey, &reg_ref, NULL) && reg_ref) {
+        ok_reg = mm_cfnumber_to_int64(reg_ref, &reg_val);
+        CFRelease(reg_ref);
     }
     CFRelease(url);
 
+    bool ok_avail = ok_imp || ok_reg;
+    int64_t avail_val = ok_imp ? imp_val : reg_val;
     if (!ok_total || !ok_avail || total_val <= 0) return;
+
     int64_t used_val = total_val - avail_val;
     if (used_val < 0) used_val = 0;
 
@@ -1064,7 +1188,105 @@ static void mm_update_disk(MMSystemMonitor *m) {
     m->snap.diskUsedGB  = (double)used_val / 1e9;
     m->snap.diskFreeGB  = m->snap.diskTotalGB - m->snap.diskUsedGB;
     if (m->snap.diskFreeGB < 0.0) m->snap.diskFreeGB = 0.0;
+    m->snap.diskPurgeableGB = (ok_imp && ok_reg && imp_val > reg_val)
+        ? (double)(imp_val - reg_val) / 1e9 : 0.0;
     m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
+}
+
+static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOBlockStorageDriver"), &iter) != KERN_SUCCESS) {
+        return;
+    }
+    uint64_t total_read = 0, total_write = 0;
+    io_registry_entry_t entry = 0;
+    while ((entry = IOIteratorNext(iter)) != 0) {
+        CFTypeRef stats_ref = IORegistryEntryCreateCFProperty(entry, CFSTR(kIOBlockStorageDriverStatisticsKey),
+                                                              kCFAllocatorDefault, 0);
+        if (stats_ref) {
+            if (CFGetTypeID(stats_ref) == CFDictionaryGetTypeID()) {
+                CFDictionaryRef dict = (CFDictionaryRef)stats_ref;
+                int64_t r = 0, w = 0;
+                if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesReadKey)), &r) && r > 0) {
+                    total_read += (uint64_t)r;
+                }
+                if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey)), &w) && w > 0) {
+                    total_write += (uint64_t)w;
+                }
+            }
+            CFRelease(stats_ref);
+        }
+        IOObjectRelease(entry);
+    }
+    IOObjectRelease(iter);
+
+    double elapsed = (m->last_disk_io_uptime > 0.0) ? (now_uptime - m->last_disk_io_uptime) : 0.0;
+    if (m->has_prev_disk_io && elapsed >= 0.1 && elapsed <= 15.0) {
+        uint64_t dr = (total_read >= m->disk_prev_read) ? (total_read - m->disk_prev_read) : 0;
+        uint64_t dw = (total_write >= m->disk_prev_write) ? (total_write - m->disk_prev_write) : 0;
+        m->snap.diskReadBps = (double)dr / elapsed;
+        m->snap.diskWriteBps = (double)dw / elapsed;
+        m->snap.diskSessionReadBytes += dr;
+        m->snap.diskSessionWriteBytes += dw;
+    } else {
+        m->snap.diskReadBps = 0.0;
+        m->snap.diskWriteBps = 0.0;
+    }
+    m->disk_prev_read = total_read;
+    m->disk_prev_write = total_write;
+    m->has_prev_disk_io = true;
+    m->last_disk_io_uptime = now_uptime;
+
+    int c_r = m->snap.diskIOHistoryCount;
+    int c_w = m->snap.diskIOHistoryCount;
+    mm_history_push(m->snap.diskReadHistory, &c_r, m->snap.diskReadBps);
+    mm_history_push(m->snap.diskWriteHistory, &c_w, m->snap.diskWriteBps);
+    m->snap.diskIOHistoryCount = c_r;
+}
+
+static void mm_update_disk_smart(MMSystemMonitor *m) {
+    CFMutableDictionaryRef matching = IOServiceMatching("IONVMeController");
+    if (!matching) return;
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iter) != KERN_SUCCESS) return;
+
+    bool got_smart = false;
+    io_service_t svc = 0;
+    while (!got_smart && (svc = IOIteratorNext(iter)) != 0) {
+        IOCFPlugInInterface **plug = NULL;
+        SInt32 score = 0;
+        kern_return_t kr = IOCreatePlugInInterfaceForService(
+            svc, MM_NVME_SMART_USER_CLIENT_TYPE_ID, kIOCFPlugInInterfaceID, &plug, &score);
+        if (kr == KERN_SUCCESS && plug) {
+            MMIONVMeSMARTInterface **smart_iface = NULL;
+            HRESULT hr = (*plug)->QueryInterface(
+                plug, CFUUIDGetUUIDBytes(MM_NVME_SMART_INTERFACE_ID), (LPVOID *)&smart_iface);
+            if (hr == S_OK && smart_iface) {
+                MMNVMeSMARTData raw;
+                memset(&raw, 0, sizeof(raw));
+                if ((*smart_iface)->SMARTReadData(smart_iface, &raw) == kIOReturnSuccess) {
+                    m->snap.hasSmart = true;
+                    m->snap.smartVerified = (raw.CRITICAL_WARNING == 0);
+                    m->snap.smartTotalReadTB = mm_nvme_data_units_to_tb(raw.DATA_UNITS_READ[0], raw.DATA_UNITS_READ[1]);
+                    m->snap.smartTotalWrittenTB = mm_nvme_data_units_to_tb(raw.DATA_UNITS_WRITTEN[0], raw.DATA_UNITS_WRITTEN[1]);
+                    int temp_k = (int)raw.TEMPERATURE;
+                    m->snap.smartTempC = (temp_k > 200 && temp_k < 450) ? (temp_k - 273) : 0;
+                    int used = (int)raw.PERCENTAGE_USED;
+                    m->snap.smartHealthPercent = (int)mm_clamp((double)(100 - used), 0.0, 100.0);
+                    m->snap.smartPowerCycles = raw.POWER_CYCLES[0];
+                    m->snap.smartPowerOnHours = raw.POWER_ON_HOURS[0];
+                    got_smart = true;
+                }
+                (*smart_iface)->Release(smart_iface);
+            }
+            IODestroyPlugInInterface(plug);
+        }
+        IOObjectRelease(svc);
+    }
+    IOObjectRelease(iter);
+    if (!got_smart && !m->snap.hasSmart) {
+        os_log_info(mm_log(), "NVMe SMART data unavailable");
+    }
 }
 
 static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
@@ -1421,6 +1643,10 @@ static void mm_update_network(MMSystemMonitor *m,
         m->snap.ethOutBps = (double)eth_delta_out / elapsed;
         m->snap.wifiInBps  = (double)wifi_delta_in / elapsed;
         m->snap.wifiOutBps = (double)wifi_delta_out / elapsed;
+        if (commit_baseline) {
+            m->snap.netSessionInBytes  += delta_in;
+            m->snap.netSessionOutBytes += delta_out;
+        }
     } else {
         m->snap.netInBps = 0.0;
         m->snap.netOutBps = 0.0;
@@ -1432,9 +1658,16 @@ static void mm_update_network(MMSystemMonitor *m,
 
 finish_history:
     if (push_history) {
+        int c_in = m->snap.netHistoryCount;
+        int c_out = m->snap.netHistoryCount;
+        mm_history_push(m->snap.netInHistory, &c_in, m->snap.netInBps);
+        mm_history_push(m->snap.netOutHistory, &c_out, m->snap.netOutBps);
         mm_history_push(m->snap.netHistory, &m->snap.netHistoryCount, m->snap.netInBps + m->snap.netOutBps);
     } else if (replace_last && m->snap.netHistoryCount > 0) {
-        m->snap.netHistory[m->snap.netHistoryCount - 1] = m->snap.netInBps + m->snap.netOutBps;
+        int idx = m->snap.netHistoryCount - 1;
+        m->snap.netInHistory[idx] = m->snap.netInBps;
+        m->snap.netOutHistory[idx] = m->snap.netOutBps;
+        m->snap.netHistory[idx] = m->snap.netInBps + m->snap.netOutBps;
     }
 }
 
@@ -1593,6 +1826,9 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSn
         mm_update_power(m);
         m->last_power_uptime = now;
     }
+    double pwr_pt = m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW
+                  : (m->snap.hasSystemPower ? m->snap.systemPowerW : 0.0);
+    mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, pwr_pt);
     m->light_tick_count++;
     if (out_snap) *out_snap = m->snap;
 }
@@ -1627,6 +1863,11 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
         mm_update_power(m);
         m->last_power_uptime = now;
     }
+    if (push_history) {
+        double pwr_pt = m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW
+                      : (m->snap.hasSystemPower ? m->snap.systemPowerW : 0.0);
+        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, pwr_pt);
+    }
     if (refresh_disk) {
         mm_update_disk(m);
         m->last_disk_uptime = now;
@@ -1650,5 +1891,16 @@ void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap
     if (!m) return;
     double now = mm_uptime_seconds();
     mm_update_processes(m, now, 0.1);
+    if (out_snap) *out_snap = m->snap;
+}
+
+void mm_monitor_sample_disk_detail(MMSystemMonitor *m, bool force_smart, MMMonitorSnapshot *out_snap) {
+    if (!m) return;
+    double now = mm_uptime_seconds();
+    mm_update_disk_io(m, now);
+    if (force_smart || !m->snap.hasSmart || (now - m->last_smart_uptime) >= 60.0) {
+        mm_update_disk_smart(m);
+        m->last_smart_uptime = now;
+    }
     if (out_snap) *out_snap = m->snap;
 }

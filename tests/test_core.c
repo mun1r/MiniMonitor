@@ -104,6 +104,17 @@ static void test_edge_cases(void) {
     assert(strcmp(mm_wifi_quality_label(true, true, -65), "Good") == 0);
     assert(strcmp(mm_wifi_quality_label(true, true, -75), "Fair") == 0);
     assert(strcmp(mm_wifi_quality_label(true, true, -76), "Weak") == 0);
+
+    // Session byte formatter & NVMe data units -> TB conversion.
+    mm_format_bytes(512, buf, sizeof(buf));
+    assert(strcmp(buf, "512 B") == 0);
+    mm_format_bytes(74 * 1024, buf, sizeof(buf));
+    assert(strcmp(buf, "74 KB") == 0);
+    mm_format_bytes(3 * 1048576 + 209715, buf, sizeof(buf));
+    assert(strcmp(buf, "3.2 MB") == 0);
+    mm_format_bytes(2ULL * 1073741824ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "2.00 GB") == 0);
+    assert_near(mm_nvme_data_units_to_tb(10000000ULL, 0), 5.12, 1e-6);
 }
 
 int main(void) {

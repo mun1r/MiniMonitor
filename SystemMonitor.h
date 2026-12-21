@@ -94,7 +94,11 @@ typedef struct {
     double netInBps;
     double netOutBps;
     int    netHistoryCount;
-    double netHistory[MM_HISTORY_LEN]; // total B/s (in + out)
+    double netHistory[MM_HISTORY_LEN];    // total B/s (in + out)
+    double netInHistory[MM_HISTORY_LEN];  // download B/s
+    double netOutHistory[MM_HISTORY_LEN]; // upload B/s
+    uint64_t netSessionInBytes;
+    uint64_t netSessionOutBytes;
 
     // Wi-Fi (populated via CoreWLAN on sampler queue)
     bool   wifiPowerOn;
@@ -107,25 +111,48 @@ typedef struct {
     double wifiInBps;
     double wifiOutBps;
 
-    // Storage
-    double diskUsedGB;
-    double diskTotalGB;
-    double diskFreeGB;
-    double diskPercent;
+    // Storage, live I/O, and NVMe SMART (I/O & SMART sampled on-demand on Disk detail)
+    char     diskName[64];
+    double   diskUsedGB;
+    double   diskTotalGB;
+    double   diskFreeGB;
+    double   diskPurgeableGB;
+    double   diskPercent;
+    double   diskReadBps;
+    double   diskWriteBps;
+    int      diskIOHistoryCount;
+    double   diskReadHistory[MM_HISTORY_LEN];
+    double   diskWriteHistory[MM_HISTORY_LEN];
+    uint64_t diskSessionReadBytes;
+    uint64_t diskSessionWriteBytes;
+    bool     hasSmart;
+    bool     smartVerified;
+    double   smartTotalWrittenTB;
+    double   smartTotalReadTB;
+    int      smartTempC;
+    int      smartHealthPercent;
+    uint64_t smartPowerCycles;
+    uint64_t smartPowerOnHours;
 
-    // SoC Power (IOReport "Energy Model")
+    // Power (IOReport "Energy Model" SoC breakdown + AppleSMC System/Adapter)
     bool   hasSystemPower;
     double systemPowerW;
-    // IOReport "Energy Model" breakdown (desktop / Apple Silicon).
-    // systemPowerW is the sum of these four when they are the source.
     double cpuPowerW;
     double gpuPowerW;
     double anePowerW;
     double dramPowerW;
+    bool   hasSmcSystemPower;
+    double smcSystemPowerW;
+    bool   hasAdapterPower;
+    double adapterPowerW;
+    int    powerHistoryCount;
+    double powerHistory[MM_HISTORY_LEN];
 
-    // Thermal (SoC temperature from IOHID + fan speed from AppleSMC)
+    // Thermal (CPU & GPU temperatures from IOHID + fan speed from AppleSMC)
     bool   hasCpuTemp;
     double cpuTempC;
+    bool   hasGpuTemp;
+    double gpuTempC;
     bool   hasFan;
     double fanRPM;
     double fanMaxRPM;
@@ -167,6 +194,7 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
                             MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
+void mm_monitor_sample_disk_detail(MMSystemMonitor *m, bool force_smart, MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
 double mm_clamp(double v, double lo, double hi);
@@ -175,7 +203,9 @@ int mm_natural_cmp(const char *a, const char *b);
 double mm_energy_unit_scale(const char *unit);
 int mm_ioreport_channel_kind(const char *name);
 void mm_format_rate(double bps, char *buf, size_t len);
+void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
+double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi);
 const char *mm_memory_pressure_label(MMMemoryPressure p);
 const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi);
 
