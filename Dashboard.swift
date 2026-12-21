@@ -137,21 +137,26 @@ final class DashboardViewController: NSViewController {
 
         let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), listButton], width: innerWidth)
 
-        // 1-3: Compact System rows (CPU, GPU, Memory) -> System detail
-        let cpuRow = compactSparklineRow(icon: "cpu", color: Theme.cpu, title: "CPU",
-                                         value: "0%", valueLabel: &cpuValueLabel, chart: &cpuChart) { [weak self] in
-            self?.showPage(.system)
-        }
-        let gpuRow = compactSparklineRow(icon: "cube", color: Theme.gpu, title: "GPU",
-                                         value: "0%", valueLabel: &gpuValueLabel, chart: &gpuChart) { [weak self] in
-            self?.showPage(.system)
-        }
-        let memRow = compactSparklineRow(icon: "memorychip", color: Theme.memory, title: "Memory",
-                                         value: "0.0 / 16 GB", valueLabel: &memValueLabel, chart: &memChart) { [weak self] in
+        // 1: Single clickable System section (CPU + GPU + Memory) -> System detail
+        let systemContentWidth = innerWidth - 14
+        let cpuLine = compactSparklineLine(icon: "cpu", color: Theme.cpu, title: "CPU",
+                                           value: "0%", width: systemContentWidth,
+                                           valueLabel: &cpuValueLabel, chart: &cpuChart)
+        let gpuLine = compactSparklineLine(icon: "cube", color: Theme.gpu, title: "GPU",
+                                           value: "0%", width: systemContentWidth,
+                                           valueLabel: &gpuValueLabel, chart: &gpuChart)
+        let memLine = compactSparklineLine(icon: "memorychip", color: Theme.memory, title: "Memory",
+                                           value: "0.0 / 16 GB", width: systemContentWidth,
+                                           valueLabel: &memValueLabel, chart: &memChart)
+        let systemLines = makeStack([cpuLine, gpuLine, memLine],
+                                    orientation: .vertical, alignment: .leading, spacing: 5)
+        let systemSection = ClickableSectionView(
+            content: makeRow([systemLines, NSView(), makeChevron()], width: innerWidth)
+        ) { [weak self] in
             self?.showPage(.system)
         }
 
-        // 4: Compact Network row (live rates + Eth/Wi-Fi summary) -> Network detail
+        // 2: Compact Network row (live rates + Eth/Wi-Fi summary) -> Network detail
         let netIcon = Symbol.iconView(name: "globe", color: Theme.network, size: 13)
         let netTitle = makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))
         netTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -167,7 +172,7 @@ final class DashboardViewController: NSViewController {
             self?.showPage(.network)
         }
 
-        // 5: Compact Storage row (free GB + inline pill bar) -> Disk detail
+        // 3: Compact Storage row (free GB + inline pill bar) -> Disk detail
         let diskIcon = Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13)
         let diskTitle = makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))
         diskTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -189,7 +194,7 @@ final class DashboardViewController: NSViewController {
             self?.showPage(.disk)
         }
 
-        // 6: Compact Power & Thermal row -> Power detail
+        // 4: Compact Power & Thermal row -> Power detail
         powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.good, size: 12.5)
         powerValueLabel = makeLabel("SoC --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
         powerSubLabel = makeLabel("--°C · Normal", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
@@ -235,12 +240,12 @@ final class DashboardViewController: NSViewController {
         let footerDivider = makeDivider()
 
         overviewBody = makeStack(
-            [cpuRow, gpuRow, memRow,
+            [systemSection,
              makeDivider(), netRow,
              makeDivider(), diskRow,
              makeDivider(), powerRow,
              processDrawer],
-            orientation: .vertical, alignment: .leading, spacing: 3)
+            orientation: .vertical, alignment: .leading, spacing: 4)
         overviewBody.translatesAutoresizingMaskIntoConstraints = false
 
         detailContainer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 0)
@@ -305,13 +310,13 @@ final class DashboardViewController: NSViewController {
         return chevron
     }
 
-    private func compactSparklineRow(icon: String,
-                                     color: NSColor,
-                                     title: String,
-                                     value: String,
-                                     valueLabel: inout NSTextField!,
-                                     chart: inout SparklineView!,
-                                     onClick: @escaping () -> Void) -> NSView {
+    private func compactSparklineLine(icon: String,
+                                      color: NSColor,
+                                      title: String,
+                                      value: String,
+                                      width: CGFloat,
+                                      valueLabel: inout NSTextField!,
+                                      chart: inout SparklineView!) -> NSView {
         let iconView = Symbol.iconView(name: icon, color: color, size: 13)
         let titleLabel = makeLabel(title, font: .systemFont(ofSize: 12.5, weight: .medium))
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -331,11 +336,10 @@ final class DashboardViewController: NSViewController {
             sparkline.heightAnchor.constraint(equalToConstant: 18),
         ])
 
-        let right = makeStack([sparkline, makeChevron()], orientation: .horizontal, alignment: .centerY, spacing: 6)
         valueLabel = valField
         chart = sparkline
 
-        return ClickableSectionView(content: makeRow([left, NSView(), right], width: innerWidth), onClick: onClick)
+        return makeRow([left, NSView(), sparkline], width: width)
     }
 
     private func processColumn(title: String, rows: inout [ProcessRow]) -> NSStackView {

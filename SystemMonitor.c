@@ -1244,11 +1244,12 @@ static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
     m->snap.diskIOHistoryCount = c_r;
 }
 
-static void mm_update_disk_smart(MMSystemMonitor *m) {
-    CFMutableDictionaryRef matching = IOServiceMatching("IONVMeController");
-    if (!matching) return;
+static bool mm_try_read_nvme_smart_matching(MMSystemMonitor *m, CFMutableDictionaryRef matching) {
+    if (!matching) return false;
     io_iterator_t iter = 0;
-    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iter) != KERN_SUCCESS) return;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iter) != KERN_SUCCESS) {
+        return false;
+    }
 
     bool got_smart = false;
     io_service_t svc = 0;
@@ -1264,7 +1265,8 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
             if (hr == S_OK && smart_iface) {
                 MMNVMeSMARTData raw;
                 memset(&raw, 0, sizeof(raw));
-                if ((*smart_iface)->SMARTReadData(smart_iface, &raw) == kIOReturnSuccess) {
+                IOReturn sr = (*smart_iface)->SMARTReadData(smart_iface, &raw);
+                if (sr == kIOReturnSuccess) {
                     m->snap.hasSmart = true;
                     m->snap.smartVerified = (raw.CRITICAL_WARNING == 0);
                     m->snap.smartTotalReadTB = mm_nvme_data_units_to_tb(raw.DATA_UNITS_READ[0], raw.DATA_UNITS_READ[1]);
@@ -1276,6 +1278,8 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
                     m->snap.smartPowerCycles = raw.POWER_CYCLES[0];
                     m->snap.smartPowerOnHours = raw.POWER_ON_HOURS[0];
                     got_smart = true;
+                } else {
+                    os_log_info(mm_log(), "NVMe SMARTReadData failed: 0x%x", sr);
                 }
                 (*smart_iface)->Release(smart_iface);
             }
@@ -1284,7 +1288,29 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
         IOObjectRelease(svc);
     }
     IOObjectRelease(iter);
-    if (!got_smart && !m->snap.hasSmart) {
+    return got_smart;
+}
+
+static void mm_update_disk_smart(MMSystemMonitor *m) {
+    // Apple Silicon (M1-M4) exposes "NVMe SMART Capable" on IONVMeBlockStorageDevice
+    // under AppleANS3NVMeController rather than generic IONVMeController.
+    CFMutableDictionaryRef prop_match = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    bool ok = false;
+    if (prop_match && matching) {
+        CFDictionarySetValue(prop_match, CFSTR("NVMe SMART Capable"), kCFBooleanTrue);
+        CFDictionarySetValue(matching, CFSTR(kIOPropertyMatchKey), prop_match);
+        CFRelease(prop_match);
+        ok = mm_try_read_nvme_smart_matching(m, matching);
+    } else {
+        if (prop_match) CFRelease(prop_match);
+        if (matching) CFRelease(matching);
+    }
+    if (!ok) ok = mm_try_read_nvme_smart_matching(m, IOServiceMatching("IONVMeBlockStorageDevice"));
+    if (!ok) ok = mm_try_read_nvme_smart_matching(m, IOServiceMatching("AppleANS3NVMeController"));
+    if (!ok && !m->snap.hasSmart) {
         os_log_info(mm_log(), "NVMe SMART data unavailable");
     }
 }
