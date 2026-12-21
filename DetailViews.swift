@@ -414,21 +414,24 @@ final class NetworkDetailView: NSView {
             ipWifiLabel.setText("IP unavailable")
             ipEthLabel.isHidden = false
             ipWifiLabel.isHidden = false
-        } else if m.ethConnected {
-            let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
-            ipEthLabel.setText("\(m.ethIPAddressText) (Ethernet\(speed))")
-            if ipEthLabel.isHidden { ipEthLabel.isHidden = false }
-        } else if m.networkIPAvailable {
-            if !ipEthLabel.isHidden { ipEthLabel.isHidden = true }
-        }
-        if m.networkIPAvailable && m.wifiConnected {
-            ipWifiLabel.setText("\(m.wifiIPAddressText) (Wi-Fi · \(m.wifiRSSI) dBm)")
-            if ipWifiLabel.isHidden { ipWifiLabel.isHidden = false }
-        } else if m.networkIPAvailable && !m.ethConnected {
-            ipWifiLabel.setText("Offline")
-            if ipWifiLabel.isHidden { ipWifiLabel.isHidden = false }
         } else {
-            if !ipWifiLabel.isHidden { ipWifiLabel.isHidden = true }
+            if m.ethConnected {
+                let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
+                ipEthLabel.setText("\(m.ethIPAddressText) (Ethernet\(speed))")
+                ipEthLabel.isHidden = false
+            } else {
+                ipEthLabel.isHidden = true
+            }
+
+            if m.wifiConnected {
+                ipWifiLabel.setText("\(m.wifiIPAddressText) (Wi-Fi · \(m.wifiRSSI) dBm)")
+                ipWifiLabel.isHidden = false
+            } else if !m.ethConnected {
+                ipWifiLabel.setText("Offline")
+                ipWifiLabel.isHidden = false
+            } else {
+                ipWifiLabel.isHidden = true
+            }
         }
     }
 
