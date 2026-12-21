@@ -152,6 +152,157 @@ bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
     return true;
 }
 
+static bool mm_power_value_is_valid(bool has_value, double watts) {
+    return has_value && isfinite(watts) && watts > 0.0;
+}
+
+static int mm_power_severity_for_watts(double watts) {
+    if (watts >= MM_POWER_HOT_W) return MM_POWER_SEVERITY_HOT;
+    if (watts >= MM_POWER_WARN_W) return MM_POWER_SEVERITY_WARN;
+    return MM_POWER_SEVERITY_NORMAL;
+}
+
+MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
+                                          double smc_system_power_w,
+                                          bool has_soc_power,
+                                          double soc_power_w) {
+    MMPowerPresentation presentation = {
+        .available = false,
+        .source = MM_POWER_SOURCE_NONE,
+        .watts = 0.0,
+        .severity = MM_POWER_SEVERITY_UNAVAILABLE,
+    };
+    if (mm_power_value_is_valid(has_smc_system_power, smc_system_power_w)) {
+        presentation.available = true;
+        presentation.source = MM_POWER_SOURCE_SYSTEM_SMC;
+        presentation.watts = smc_system_power_w;
+    } else if (mm_power_value_is_valid(has_soc_power, soc_power_w)) {
+        presentation.available = true;
+        presentation.source = MM_POWER_SOURCE_SOC_IOREPORT;
+        presentation.watts = soc_power_w;
+    } else {
+        return presentation;
+    }
+    presentation.severity = mm_power_severity_for_watts(presentation.watts);
+    return presentation;
+}
+
+const char *mm_power_source_label(int source) {
+    switch (source) {
+        case MM_POWER_SOURCE_SYSTEM_SMC:   return "System";
+        case MM_POWER_SOURCE_SOC_IOREPORT: return "SoC";
+        default:                           return "Power";
+    }
+}
+
+const char *mm_power_source_compact_label(int source) {
+    switch (source) {
+        case MM_POWER_SOURCE_SYSTEM_SMC:   return "Sys";
+        case MM_POWER_SOURCE_SOC_IOREPORT: return "SoC";
+        default:                           return "Pwr";
+    }
+}
+
+const char *mm_power_history_label(int source) {
+    switch (source) {
+        case MM_POWER_SOURCE_SYSTEM_SMC:
+            return "History \xC2\xB7 System \xC2\xB7 ~5\xE2\x80\x93" "6 min";
+        case MM_POWER_SOURCE_SOC_IOREPORT:
+            return "History \xC2\xB7 SoC package \xC2\xB7 ~5\xE2\x80\x93" "6 min";
+        default:
+            return "History \xC2\xB7 unavailable";
+    }
+}
+
+const char *mm_adapter_power_label(bool has_adapter_power) {
+    return has_adapter_power ? "Plugged in" : "Power unavailable";
+}
+
+void mm_power_history_state_init(MMPowerHistoryState *state) {
+    if (!state) return;
+    state->source = MM_POWER_SOURCE_NONE;
+    state->consecutive_failures = 0;
+}
+
+void mm_power_history_state_reset(MMPowerHistoryState *state) {
+    mm_power_history_state_init(state);
+}
+
+MMPowerHistoryDecision mm_power_history_state_update(
+    MMPowerHistoryState *state, bool power_updated,
+    bool has_smc_system_power, double smc_system_power_w,
+    bool has_soc_power, double soc_power_w) {
+    MMPowerHistoryDecision decision = {
+        .push_point = false,
+        .clear_history = false,
+        .relocked = false,
+        .source = state ? state->source : MM_POWER_SOURCE_NONE,
+        .value = NAN,
+    };
+    if (!state || !power_updated) return decision;
+    if (state->source != MM_POWER_SOURCE_NONE &&
+        state->source != MM_POWER_SOURCE_SYSTEM_SMC &&
+        state->source != MM_POWER_SOURCE_SOC_IOREPORT) {
+        mm_power_history_state_reset(state);
+    }
+    if (state->consecutive_failures < 0) state->consecutive_failures = 0;
+
+    bool smc_valid = mm_power_value_is_valid(has_smc_system_power,
+                                             smc_system_power_w);
+    bool soc_valid = mm_power_value_is_valid(has_soc_power, soc_power_w);
+
+    if (state->source == MM_POWER_SOURCE_NONE) {
+        // First lock prefers SMC, matching the headline presentation.
+        // With neither source available, record a gap at the power
+        // cadence so elapsed unavailable time stays visible.
+        decision.push_point = true;
+        if (smc_valid) {
+            state->source = MM_POWER_SOURCE_SYSTEM_SMC;
+            decision.value = smc_system_power_w;
+        } else if (soc_valid) {
+            state->source = MM_POWER_SOURCE_SOC_IOREPORT;
+            decision.value = soc_power_w;
+        }
+        state->consecutive_failures = 0;
+        decision.source = state->source;
+        return decision;
+    }
+
+    bool locked_valid = state->source == MM_POWER_SOURCE_SYSTEM_SMC
+        ? smc_valid : soc_valid;
+    if (locked_valid) {
+        state->consecutive_failures = 0;
+        decision.push_point = true;
+        decision.source = state->source;
+        decision.value = state->source == MM_POWER_SOURCE_SYSTEM_SMC
+            ? smc_system_power_w : soc_power_w;
+        return decision;
+    }
+
+    // Locked source failed at a real update opportunity: gap, never a
+    // stale repeat or fabricated 0. Relock only after the bounded
+    // number of consecutive failures and only to a live other source.
+    state->consecutive_failures++;
+    bool other_valid = state->source == MM_POWER_SOURCE_SYSTEM_SMC
+        ? soc_valid : smc_valid;
+    decision.push_point = true;
+    if (other_valid &&
+        state->consecutive_failures >= MM_POWER_HISTORY_RELOCK_FAILURES) {
+        state->source = state->source == MM_POWER_SOURCE_SYSTEM_SMC
+            ? MM_POWER_SOURCE_SOC_IOREPORT : MM_POWER_SOURCE_SYSTEM_SMC;
+        state->consecutive_failures = 0;
+        decision.clear_history = true;
+        decision.relocked = true;
+        decision.source = state->source;
+        decision.value = state->source == MM_POWER_SOURCE_SYSTEM_SMC
+            ? smc_system_power_w : soc_power_w;
+    } else {
+        decision.source = state->source;
+        decision.value = NAN;
+    }
+    return decision;
+}
+
 void mm_format_rate(double bps, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(bps) || bps < 0.0) bps = 0.0;

@@ -19,8 +19,8 @@ drills down into a detail page:
   SMART bound to the internal SSD (model, status, written/read TB,
   temperature, wear remaining, available spare, media errors, cycles,
   power-on hours).
-- **Power:** System power history, SoC breakdown, adapter power, fan and
-  thermal state.
+- **Power:** labeled System/SoC headline power with source-labeled
+  history chart, SoC breakdown, adapter power, fan and thermal state.
 
 ## Build
 
@@ -41,10 +41,24 @@ code signature are gitignored build output.
 ## Notes
 
 - The headline power figure is **System power** from AppleSMC (`PSTR`,
-  whole-system draw). The SoC breakdown (package + CPU/GPU/ANE/DRAM) and
-  adapter power (SMC `PDTR`) are shown separately on the Power detail
-  page; when SMC is unavailable the overview falls back to SoC package
-  power and labels it as such. On macOS 27 the IOReport Energy Model mJ
+  whole-system draw), selected by one shared presentation used by the
+  menu bar (`Sys`/`SoC` compact label), overview, and Power detail, so
+  the wattage never switches source silently; when SMC is unavailable
+  all three fall back to labeled SoC package power, and when neither
+  source answers they show unavailable (`Pwr --W` / `Power --W` /
+  `-- W`), never a stale or zero value. The overview/detail icon uses
+  the same 18/28 W load bands for either labeled figure (not thermal
+  limits; whole-system power reaches them sooner). The SoC breakdown
+  (package + CPU/GPU/ANE/DRAM) and adapter power (SMC `PDTR`) are shown
+  separately on the Power detail page; the adapter reads "Plugged in"
+  only when a positive `PDTR` value proves it, otherwise "Power
+  unavailable" (a missing reading says nothing about the plug). The
+  power history chart locks to one labeled source (System preferred),
+  pushes a point only on actual power updates (about every 5 s with
+  the popover open, 6 s in background, so 60 points span roughly
+  5-6 minutes), gaps on locked-source failures, and after 3 consecutive
+  failed updates relocks to the other source with the old points
+  cleared rather than relabeled. On macOS 27 the IOReport Energy Model mJ
   rails stop updating for unentitled readers (CPU/ANE/DRAM freeze at
   0.00 W beside a live GPU rail), so on this M4 the breakdown reads the
   AppleCLPC driver's aggregate energy reports instead (report IDs from

@@ -13,10 +13,6 @@ final class DashboardViewController: NSViewController {
 
     private let innerWidth: CGFloat = 286
 
-    // Mac mini M4 SoC package power thresholds (tune to your own idle/load measurements).
-    private let socPowerWarnW: Double = 18.0
-    private let socPowerHotW: Double = 28.0
-
     private var scrollView: NSScrollView!
     private var docView: FlippedView!
     private var overviewHeaderLeft: NSStackView!
@@ -196,7 +192,7 @@ final class DashboardViewController: NSViewController {
 
         // 4: Compact Power & Thermal row -> Power detail
         powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.good, size: 12.5)
-        powerValueLabel = makeLabel("SoC --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
+        powerValueLabel = makeLabel("Power --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
         powerSubLabel = makeLabel("--°C · Normal", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
                                   color: Theme.secondaryText)
         let powerLeft = makeStack([powerIcon, powerValueLabel, powerSubLabel],
@@ -511,21 +507,14 @@ final class DashboardViewController: NSViewController {
         diskBar.progress = m.diskAvailable ? m.diskPercent / 100.0 : 0
         diskBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
 
-        // Power & Thermal
-        // Label and thresholds must follow the source: SMC PSTR is whole
-        // -system power, IOReport is SoC package; 18/28W are SoC-calibrated.
-        let displayPowerW = m.hasSmcSystemPower ? m.smcSystemPowerW : m.systemPowerW
-        let hasPower = m.hasSmcSystemPower || m.hasSystemPower
-        let powerColor: NSColor = (!hasPower || m.hasSmcSystemPower) ? Theme.good
-            : displayPowerW >= socPowerHotW ? Theme.hot
-            : displayPowerW >= socPowerWarnW ? Theme.warn : Theme.good
-        powerIcon.setTint(powerColor)
-
-        if hasPower {
-            powerValueLabel.setText(format(m.hasSmcSystemPower ? "System %.1fW" : "SoC %.1fW", displayPowerW))
-        } else {
-            powerValueLabel.setText("SoC --")
-        }
+        // Power & Thermal: shared presentation (SMC whole-system
+        // preferred, SoC package fallback) with value-based severity
+        // for either source; unavailable is neutral, never green.
+        let power = m.powerPresentation
+        powerIcon.setTint(Theme.powerColor(severity: power.severity))
+        powerValueLabel.setText(power.available
+            ? format("%@ %.1fW", power.label, power.watts)
+            : "Power --W")
 
         let thermal = Theme.thermalStatus()
         var subParts: [String] = []

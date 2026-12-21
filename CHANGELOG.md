@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- One shared power presentation and honest power history: menu bar
+  (compact `Sys`/`SoC` label), overview, and Power detail now render
+  the same source selection (SMC whole-system preferred, SoC package
+  fallback, unavailable shown as such on all three instead of a stale
+  or zero wattage), and the overview/detail icon uses the 18/28 W load
+  bands for either labeled figure instead of staying green for SMC.
+  The adapter row says "Plugged in" only when a positive `PDTR`
+  reading proves it, otherwise "Power unavailable". The power chart
+  labels its locked source and ~5-6 minute span, pushes points only
+  on actual power updates (about every 5 s popover-open / 6 s
+  background instead of duplicating each value on every 2 s tick),
+  gaps on locked-source failures, and relocks to the other source
+  after 3 consecutive failed updates with old points cleared rather
+  than relabeled; wake/reset starts a fresh single-source history.
+
 - Disk I/O identity and internal SMART binding: live I/O and session
   totals are now explicitly all physical non-virtual drives, tracked
   per `IOBlockStorageDriver` registry entry with per-driver session

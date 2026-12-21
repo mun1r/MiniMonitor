@@ -3,7 +3,9 @@ import AppKit
 // MARK: - Sparkline (area gradient + crisp line, right-aligned history)
 
 final class SparklineView: NSView {
-    /// Points in a full history; matches MM_HISTORY_LEN (60 pts = 2 min at 2s).
+    /// Points in a full history; matches MM_HISTORY_LEN (60 pts = 2 min
+    /// at the 2 s chart cadence; the power chart pushes on its 5-6 s
+    /// power cadence instead and hides the "2m" badge).
     static let historyLength = 60
 
     var lineColor: NSColor = Theme.cpu {

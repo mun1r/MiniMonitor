@@ -77,6 +77,168 @@ static void test_soc_power_plausibility(void) {
     assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 3600.0));
 }
 
+static void test_power_presentation(void) {
+    // SMC whole-system is preferred when both sources answer.
+    MMPowerPresentation p = mm_power_presentation(true, 13.3, true, 7.7);
+    assert(p.available && p.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    assert_near(p.watts, 13.3, 1e-9);
+    assert(p.severity == MM_POWER_SEVERITY_NORMAL);
+    assert(strcmp(mm_power_source_label(p.source), "System") == 0);
+    assert(strcmp(mm_power_source_compact_label(p.source), "Sys") == 0);
+
+    // SoC package is the labeled fallback when SMC is unavailable or
+    // carries an invalid value despite its availability flag.
+    p = mm_power_presentation(false, 0.0, true, 7.7);
+    assert(p.available && p.source == MM_POWER_SOURCE_SOC_IOREPORT);
+    assert_near(p.watts, 7.7, 1e-9);
+    assert(strcmp(mm_power_source_label(p.source), "SoC") == 0);
+    assert(strcmp(mm_power_source_compact_label(p.source), "SoC") == 0);
+    p = mm_power_presentation(true, NAN, true, 7.7);
+    assert(p.available && p.source == MM_POWER_SOURCE_SOC_IOREPORT);
+    p = mm_power_presentation(true, 0.0, true, 7.7);
+    assert(p.available && p.source == MM_POWER_SOURCE_SOC_IOREPORT);
+    p = mm_power_presentation(true, -2.0, true, 7.7);
+    assert(p.available && p.source == MM_POWER_SOURCE_SOC_IOREPORT);
+
+    // Neither source: unavailable on every surface, never 0 W.
+    p = mm_power_presentation(false, 0.0, false, 0.0);
+    assert(!p.available && p.source == MM_POWER_SOURCE_NONE);
+    assert(p.severity == MM_POWER_SEVERITY_UNAVAILABLE);
+    assert(strcmp(mm_power_source_label(p.source), "Power") == 0);
+    assert(strcmp(mm_power_source_compact_label(p.source), "Pwr") == 0);
+    assert(strcmp(mm_power_source_label(99), "Power") == 0);
+    assert(strcmp(mm_power_source_compact_label(-1), "Pwr") == 0);
+
+    // 18/28 W load bands apply to the labeled headline figure from
+    // either source (SMC is no longer always green), boundaries incl.
+    assert(mm_power_presentation(true, 17.999, false, 0.0).severity ==
+           MM_POWER_SEVERITY_NORMAL);
+    assert(mm_power_presentation(true, 18.0, false, 0.0).severity ==
+           MM_POWER_SEVERITY_WARN);
+    assert(mm_power_presentation(true, 27.999, false, 0.0).severity ==
+           MM_POWER_SEVERITY_WARN);
+    assert(mm_power_presentation(true, 28.0, false, 0.0).severity ==
+           MM_POWER_SEVERITY_HOT);
+    assert(mm_power_presentation(false, 0.0, true, 17.999).severity ==
+           MM_POWER_SEVERITY_NORMAL);
+    assert(mm_power_presentation(false, 0.0, true, 18.0).severity ==
+           MM_POWER_SEVERITY_WARN);
+    assert(mm_power_presentation(false, 0.0, true, 28.0).severity ==
+           MM_POWER_SEVERITY_HOT);
+
+    // History labels name the chart source and its ~5-6 min span.
+    assert(strstr(mm_power_history_label(MM_POWER_SOURCE_SYSTEM_SMC),
+                  "System") != NULL);
+    assert(strstr(mm_power_history_label(MM_POWER_SOURCE_SOC_IOREPORT),
+                  "SoC package") != NULL);
+    assert(strstr(mm_power_history_label(MM_POWER_SOURCE_NONE),
+                  "unavailable") != NULL);
+
+    // Adapter: only a positive PDTR reading proves "Plugged in".
+    assert(strcmp(mm_adapter_power_label(true), "Plugged in") == 0);
+    assert(strcmp(mm_adapter_power_label(false), "Power unavailable") == 0);
+}
+
+static void test_power_history_state(void) {
+    MMPowerHistoryState state;
+    mm_power_history_state_init(&state);
+    assert(state.source == MM_POWER_SOURCE_NONE);
+    assert(state.consecutive_failures == 0);
+
+    // Non-update ticks never push, lock, or count as failures: this is
+    // the duplicate-point suppression for 2 s UI ticks between the
+    // 5-6 s power updates.
+    MMPowerHistoryDecision d = mm_power_history_state_update(
+        &state, false, true, 3.7, true, 1.1);
+    assert(!d.push_point && !d.clear_history && !d.relocked);
+    assert(d.source == MM_POWER_SOURCE_NONE);
+    assert(state.source == MM_POWER_SOURCE_NONE);
+
+    // Initial lock prefers SMC, matching the headline presentation.
+    d = mm_power_history_state_update(&state, true, true, 3.7, true, 1.1);
+    assert(d.push_point && !d.clear_history && !d.relocked);
+    assert(d.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    assert_near(d.value, 3.7, 1e-9);
+    d = mm_power_history_state_update(&state, false, true, 3.8, true, 1.2);
+    assert(!d.push_point && state.consecutive_failures == 0);
+
+    // Locked-source failures push NAN gaps and do not relock before
+    // the bound, even though the other source is live.
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 1.2);
+    assert(d.push_point && isnan(d.value) && !d.relocked);
+    assert(d.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    assert(state.consecutive_failures == 1);
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 1.3);
+    assert(d.push_point && isnan(d.value) && !d.relocked);
+    assert(state.consecutive_failures == 2);
+
+    // Recovery before the bound resets the failure count, no clear.
+    d = mm_power_history_state_update(&state, true, true, 4.0, true, 1.4);
+    assert(d.push_point && !d.clear_history && !d.relocked);
+    assert_near(d.value, 4.0, 1e-9);
+    assert(state.consecutive_failures == 0);
+
+    // Three consecutive failures relock to SoC and clear old points.
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 2.0);
+    assert(isnan(d.value) && !d.relocked);
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 2.1);
+    assert(isnan(d.value) && !d.relocked);
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 2.2);
+    assert(d.push_point && d.clear_history && d.relocked);
+    assert(d.source == MM_POWER_SOURCE_SOC_IOREPORT);
+    assert_near(d.value, 2.2, 1e-9);
+    assert(state.consecutive_failures == 0);
+
+    // Relock works in the other direction too (SoC -> SMC).
+    d = mm_power_history_state_update(&state, true, true, 5.0, false, 0.0);
+    assert(isnan(d.value) && !d.relocked);
+    d = mm_power_history_state_update(&state, true, true, 5.1, false, 0.0);
+    assert(isnan(d.value) && !d.relocked);
+    d = mm_power_history_state_update(&state, true, true, 5.2, false, 0.0);
+    assert(d.clear_history && d.relocked);
+    assert(d.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    assert_near(d.value, 5.2, 1e-9);
+
+    // Failures past the bound with no live alternative keep gapping;
+    // when the alternative appears, relock is immediate.
+    for (int i = 0; i < MM_POWER_HISTORY_RELOCK_FAILURES + 2; i++) {
+        d = mm_power_history_state_update(&state, true,
+                                          false, 0.0, false, 0.0);
+        assert(d.push_point && isnan(d.value) && !d.relocked);
+        assert(d.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    }
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 3.0);
+    assert(d.clear_history && d.relocked);
+    assert(d.source == MM_POWER_SOURCE_SOC_IOREPORT);
+
+    // An invalid locked value counts as a failure; an invalid other
+    // value cannot be relocked to.
+    d = mm_power_history_state_update(&state, true, true, NAN, true, NAN);
+    assert(d.push_point && isnan(d.value) && !d.relocked);
+    assert(state.consecutive_failures == 1);
+
+    // Wake/reset forgets lock and failures; the next update locks
+    // fresh and pushes exactly one point (caller cleared the chart).
+    mm_power_history_state_reset(&state);
+    assert(state.source == MM_POWER_SOURCE_NONE);
+    assert(state.consecutive_failures == 0);
+    d = mm_power_history_state_update(&state, true, true, 3.1, true, 0.9);
+    assert(d.push_point && !d.clear_history && !d.relocked);
+    assert(d.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    assert_near(d.value, 3.1, 1e-9);
+
+    // Neither source at first lock: NAN gap, still unlocked, then the
+    // first live source locks (SoC here, SMC still down).
+    mm_power_history_state_reset(&state);
+    d = mm_power_history_state_update(&state, true, false, 0.0, false, 0.0);
+    assert(d.push_point && isnan(d.value));
+    assert(d.source == MM_POWER_SOURCE_NONE);
+    d = mm_power_history_state_update(&state, true, false, 0.0, true, 1.0);
+    assert(d.push_point && !d.clear_history);
+    assert(d.source == MM_POWER_SOURCE_SOC_IOREPORT);
+    assert_near(d.value, 1.0, 1e-9);
+}
+
 static void test_history_push(void) {
     double buf[MM_HISTORY_LEN];
     int count = 0;
@@ -529,6 +691,8 @@ int main(void) {
     test_ioreport_channel_kind();
     test_clpc_m4_energy_ids();
     test_soc_power_plausibility();
+    test_power_presentation();
+    test_power_history_state();
     test_history_push();
     test_natural_cmp();
     test_formatters_and_labels();

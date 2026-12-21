@@ -33,7 +33,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private var detailedMenuBar = false
     private var menuBarHasTemp = false
-    private var menuBarHasPower = false
     private var popoverSession = 0
     private var latestSnapshot: MMMonitorSnapshot?
     private var lastMenuTitle = ""
@@ -306,7 +305,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var sample = "99%"
         if detailedMenuBar {
             if menuBarHasTemp { sample += " 99°C" }
-            if menuBarHasPower { sample += " 99.9W" }
+            // Source label is always present (Sys/SoC, or Pwr when
+            // unavailable) so the wattage can never switch source
+            // silently; all three labels are the same width.
+            sample += " Sys 99.9W"
         }
         var textWidth = sample.size(withAttributes: [.font: font]).width
         if let title {
@@ -320,13 +322,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
-        let hasPower = snapshot.hasSmcSystemPower || snapshot.hasSystemPower
-        let powerW = snapshot.hasSmcSystemPower ? snapshot.smcSystemPowerW : snapshot.systemPowerW
+        // Shared presentation: same source selection as overview/detail.
+        let power = snapshot.powerPresentation
         // Menu-bar temperature is the hotter P/E cluster hotspot.
         let cpuTemp = snapshot.cpuHotspotTempC
-        if (cpuTemp != nil) != menuBarHasTemp || hasPower != menuBarHasPower {
+        if (cpuTemp != nil) != menuBarHasTemp {
             menuBarHasTemp = cpuTemp != nil
-            menuBarHasPower = hasPower
             if detailedMenuBar { updateStatusItemLength() }
         }
         var title = snapshot.cpuAvailable ? format("%.0f%%", snapshot.cpuUsage) : "N/A"
@@ -334,9 +335,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if let cpuTemp {
                 title += format(" %.0f°C", cpuTemp)
             }
-            if hasPower {
-                title += format(" %.1fW", powerW)
-            }
+            title += power.available
+                ? format(" %@ %.1fW", power.compactLabel, power.watts)
+                : " \(power.compactLabel) --W"
         }
         guard title != lastMenuTitle else { return }
         lastMenuTitle = title
@@ -362,9 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                      action: #selector(togglePopover(_:)), keyEquivalent: "")
-        let modeTitle = menuBarHasPower
-            ? "Detailed Menu Bar (Temp & Watt)"
-            : "Detailed Menu Bar (Temp)"
+        let modeTitle = "Detailed Menu Bar (Temp & Watt)"
         let modeItem = menu.addItem(withTitle: modeTitle,
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
         modeItem.state = detailedMenuBar ? .on : .off

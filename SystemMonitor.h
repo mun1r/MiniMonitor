@@ -161,7 +161,12 @@ typedef struct {
     uint64_t smartPowerCycles;
     uint64_t smartPowerOnHours;
 
-    // Power (IOReport "Energy Model" SoC breakdown + AppleSMC System/Adapter)
+    // Power (IOReport "Energy Model" SoC breakdown + AppleSMC System/Adapter).
+    // Headline presentation is derived by mm_power_presentation() so the
+    // menu bar, overview, and Power detail cannot pick different sources.
+    // powerHistorySource is MM_POWER_SOURCE_* for the chart points below;
+    // it can differ from the current headline source while the locked
+    // history source is failing but has not yet reached the relock bound.
     bool   hasSystemPower;
     double systemPowerW;
     double cpuPowerW;
@@ -172,6 +177,7 @@ typedef struct {
     double smcSystemPowerW;
     bool   hasAdapterPower;
     double adapterPowerW;
+    int    powerHistorySource;
     int    powerHistoryCount;
     double powerHistory[MM_HISTORY_LEN];
 
@@ -253,6 +259,85 @@ bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
                                       double ane_w, double dram_w,
                                       double package_w, bool has_package,
                                       double elapsed_seconds);
+
+// Shared headline-power presentation (pure logic, unit-tested). SMC PSTR
+// (whole-system) is preferred; IOReport/CLPC SoC package is the fallback.
+// A source flagged available but carrying a non-finite or non-positive
+// value is treated as unavailable. The 18/28 W bands are the UI load
+// bands MiniMonitor already used for SoC package power, now applied to
+// whichever labeled headline figure is shown; they are not thermal or
+// safety limits, and whole-system power reaches them sooner than SoC
+// package power because it includes the rest of the machine.
+#define MM_POWER_SOURCE_NONE        0
+#define MM_POWER_SOURCE_SYSTEM_SMC  1
+#define MM_POWER_SOURCE_SOC_IOREPORT 2
+
+#define MM_POWER_SEVERITY_UNAVAILABLE 0
+#define MM_POWER_SEVERITY_NORMAL      1
+#define MM_POWER_SEVERITY_WARN        2
+#define MM_POWER_SEVERITY_HOT         3
+
+#define MM_POWER_WARN_W 18.0
+#define MM_POWER_HOT_W  28.0
+
+typedef struct {
+    bool   available;
+    int    source;    // MM_POWER_SOURCE_*
+    double watts;     // 0 when unavailable; UI must show "--", never 0 W
+    int    severity;  // MM_POWER_SEVERITY_*
+} MMPowerPresentation;
+
+MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
+                                          double smc_system_power_w,
+                                          bool has_soc_power,
+                                          double soc_power_w);
+// "System" / "SoC" / "Power" (unavailable) and compact menu-bar forms
+// "Sys" / "SoC" / "Pwr". Unknown sources map to the unavailable labels.
+const char *mm_power_source_label(int source);
+const char *mm_power_source_compact_label(int source);
+// Visible Power-detail chart label, including its approximate span.
+// Power points are pushed only on actual power updates (about every
+// 5 s with the popover open, 6 s in background light sampling), so 60
+// points span roughly 5-6 minutes, not the 2 minutes of the 2 s charts.
+const char *mm_power_history_label(int source);
+// Adapter sublabel: a positive PDTR reading proves the adapter is
+// delivering power; a missing reading proves nothing about the plug on
+// this battery-less Mac mini, so it must not claim "Plugged in" (or
+// "unplugged").
+const char *mm_adapter_power_label(bool has_adapter_power);
+
+// Power-history source lock/relock state (pure logic, unit-tested).
+// The chart locks to the first available source (SMC preferred) so it
+// never mixes whole-system and SoC-package points. A locked source that
+// fails at actual power-update opportunities pushes NAN gaps; after
+// MM_POWER_HISTORY_RELOCK_FAILURES consecutive failures with the other
+// source available, history relocks to that source and is cleared
+// before its first point, so old-source points are never relabeled.
+// At the 5-6 s power cadence the bound is about 10-12 s from the first
+// failed update to relock. Non-update ticks never push or count.
+#define MM_POWER_HISTORY_RELOCK_FAILURES 3
+
+typedef struct {
+    int source;               // MM_POWER_SOURCE_*, NONE before first lock
+    int consecutive_failures; // failed update opportunities for `source`
+} MMPowerHistoryState;
+
+typedef struct {
+    bool   push_point;    // append `value` (may be NAN) to the chart
+    bool   clear_history; // drop existing points before appending
+    bool   relocked;      // source switched on this update
+    int    source;        // history source after this update
+    double value;         // watts, or NAN for a gap
+} MMPowerHistoryDecision;
+
+void mm_power_history_state_init(MMPowerHistoryState *state);
+// Wake/reset: forget the lock and failure count. The caller clears the
+// chart points at the same time, so no pre-sleep point survives.
+void mm_power_history_state_reset(MMPowerHistoryState *state);
+MMPowerHistoryDecision mm_power_history_state_update(
+    MMPowerHistoryState *state, bool power_updated,
+    bool has_smc_system_power, double smc_system_power_w,
+    bool has_soc_power, double soc_power_w);
 void mm_format_rate(double bps, char *buf, size_t len);
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
