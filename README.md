@@ -5,8 +5,9 @@ M4 (arm64, macOS 15+). Swift + AppKit UI with a plain C sampler core.
 
 The popover opens on a compact overview (CPU, GPU, memory, network,
 storage, power/thermal, top processes). CPU/GPU/memory values use a
-fixed right-aligned primary column (percent / used GB) so their
-units, separators, temperatures, and totals share one x column
+fixed left-aligned primary column (percent / used GB, anchored at
+the same x as the values below) so their separators, temperatures,
+and totals share one x column
 regardless of digit count. Network, storage, and power
 are aligned one-line rows; normal secondary detail (Eth/Wi-Fi summary,
 fan RPM, thermal Normal) lives on the detail pages, while abnormal

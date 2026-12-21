@@ -37,10 +37,12 @@ final class DashboardViewController: NSViewController {
     private var powerDetailView: PowerDetailView?
 
     // Compact overview rows. CPU/GPU/Memory values are split into a
-    // fixed-width right-aligned primary label (percent / used GB)
-    // and a left-aligned secondary label (separator + temperature /
-    // slash + total), so units and separators share one x column
-    // regardless of digit count.
+    // fixed-width left-aligned primary label (percent / used GB),
+    // anchored at the same x as the Network/Storage/Power values
+    // below, and a secondary label (separator + temperature /
+    // slash + total) starting at a fixed x, so separators share
+    // one column regardless of digit count without the values
+    // floating away from their titles.
     private var cpuPrimaryLabel: NSTextField!
     private var cpuSecondaryLabel: NSTextField!
     private var cpuChart: SparklineView!
@@ -426,25 +428,29 @@ final class DashboardViewController: NSViewController {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.widthAnchor.constraint(equalToConstant: 56).isActive = true
 
-        // Fixed primary column, right-aligned: 38 pt at 12.5 pt
-        // semibold monospaced digits fits the longest primaries
-        // ("100%", "16.0", "N/A") with slack, so the % sign and the
-        // memory decimal point never move with digit count. The
-        // secondary label ("· 51°C", "/ 16 GB") then always starts
-        // at the same x; its own tail may grow (e.g. 125°C) into
-        // the spacer before the sparkline without shifting anything
-        // else. No padding spaces: alignment is frame geometry, and
-        // accessibility text is built separately in PureLogic.
+        // Fixed primary column, left-aligned at the same x as the
+        // Network/Storage/Power values (same icon + 56 pt title +
+        // 6 pt spacing), so the value stays anchored to its title
+        // instead of floating right. 36 pt at 12.5 pt semibold
+        // monospaced digits is sized for the longest primaries
+        // ("100%", "16.0", "N/A" — roughly 34 pt of glyphs) with
+        // only ~2 pt slack; a wider column left a visible void
+        // after the title. The secondary label ("· 51°C",
+        // "/ 16 GB") then always starts at the same x; its own
+        // tail may grow (e.g. 125°C) into the spacer before the
+        // sparkline without shifting anything else. No padding
+        // spaces: alignment is frame geometry, and accessibility
+        // text is built separately in PureLogic.
         let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         let primaryField = makeLabel("N/A", font: valueFont)
-        primaryField.alignment = .right
+        primaryField.alignment = .left
         primaryField.translatesAutoresizingMaskIntoConstraints = false
-        primaryField.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        primaryField.widthAnchor.constraint(equalToConstant: 36).isActive = true
         primaryField.setContentHuggingPriority(.required, for: .horizontal)
         primaryField.setContentCompressionResistancePriority(.required, for: .horizontal)
         let secondaryField = makeLabel("", font: valueFont)
         let valueStack = makeStack([primaryField, secondaryField],
-                                   orientation: .horizontal, alignment: .centerY, spacing: 4)
+                                   orientation: .horizontal, alignment: .centerY, spacing: 3)
         let left = makeStack([iconView, titleLabel, valueStack],
                              orientation: .horizontal, alignment: .centerY, spacing: 6)
 

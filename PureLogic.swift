@@ -275,10 +275,11 @@ func overviewPowerText(available: Bool,
 
 // MARK: - Overview System value columns
 //
-// The CPU/GPU/Memory rows share a fixed-width, right-aligned primary
-// label (percent or used GB) followed by a left-aligned secondary
-// label (separator + temperature, or slash + total), so the % sign,
-// separator, temperature, and slash start at the same x regardless
+// The CPU/GPU/Memory rows share a fixed-width, left-aligned primary
+// label (percent or used GB, anchored at the same x as the values
+// in the rows below) followed by a secondary label (separator +
+// temperature, or slash + total) starting at a fixed x, so the
+// separator, temperature, and slash share one column regardless
 // of digit count. Alignment is done by the label frames, never by
 // padding spaces, and the accessibility text stays natural.
 
@@ -310,8 +311,8 @@ func overviewPercentValue(available: Bool,
                               accessibility: "\(primary) \(secondary)")
 }
 
-/// Memory overview value: used GB primary (one decimal, so the
-/// decimal point is stable under right alignment), "/ total GB"
+/// Memory overview value: used GB primary (one decimal, in the
+/// fixed left-aligned primary column), "/ total GB"
 /// secondary starting at the same x as the CPU/GPU separator.
 func overviewMemoryValue(available: Bool,
                          usedGB: Double,
