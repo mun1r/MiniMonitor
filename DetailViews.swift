@@ -90,11 +90,7 @@ private final class BadgePillView: NSView {
 
 private func makeDetailDivider(width: CGFloat) -> HairlineView {
     let line = HairlineView()
-    line.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-        line.widthAnchor.constraint(equalToConstant: width),
-        line.heightAnchor.constraint(equalToConstant: 1),
-    ])
+    line.constrain(width: width, height: 1)
     return line
 }
 
@@ -207,43 +203,21 @@ final class SystemDetailView: NSView {
                                    color: Theme.secondaryText)
 
         let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12, weight: .medium))
-        cpuLabel.translatesAutoresizingMaskIntoConstraints = false
-        cpuLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        cpuBar.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            cpuBar.widthAnchor.constraint(equalToConstant: width - 86),
-            cpuBar.heightAnchor.constraint(equalToConstant: 6),
-        ])
+        cpuLabel.constrain(width: 36)
+        cpuBar.constrain(width: width - 86, height: 6)
         let cpuBarRow = makeRow([cpuLabel, cpuBar, NSView(), cpuPctLabel], width: width, spacing: 6)
 
-        cpuChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            cpuChart.widthAnchor.constraint(equalToConstant: width),
-            cpuChart.heightAnchor.constraint(equalToConstant: 36),
-        ])
+        cpuChart.constrain(width: width, height: 36)
 
-        coreBars.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            coreBars.widthAnchor.constraint(equalToConstant: 196),
-            coreBars.heightAnchor.constraint(equalToConstant: 26),
-        ])
+        coreBars.constrain(width: 196, height: 26)
         let coreRow = makeRow([coreBars, NSView(), cpuClusterLabel], width: width)
 
         let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12, weight: .medium))
-        gpuLabel.translatesAutoresizingMaskIntoConstraints = false
-        gpuLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        gpuBar.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            gpuBar.widthAnchor.constraint(equalToConstant: width - 86),
-            gpuBar.heightAnchor.constraint(equalToConstant: 6),
-        ])
+        gpuLabel.constrain(width: 36)
+        gpuBar.constrain(width: width - 86, height: 6)
         let gpuBarRow = makeRow([gpuLabel, gpuBar, NSView(), gpuPctLabel], width: width, spacing: 6)
 
-        gpuChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            gpuChart.widthAnchor.constraint(equalToConstant: width),
-            gpuChart.heightAnchor.constraint(equalToConstant: 36),
-        ])
+        gpuChart.constrain(width: width, height: 36)
 
         let memTitle = makeLabel("Memory", font: .systemFont(ofSize: 11, weight: .semibold),
                                  color: Theme.secondaryText)
@@ -253,11 +227,7 @@ final class SystemDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let memTopRow = makeRow([memPressureLeft, NSView(), memTotalLabel], width: width)
 
-        memChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            memChart.widthAnchor.constraint(equalToConstant: width),
-            memChart.heightAnchor.constraint(equalToConstant: 34),
-        ])
+        memChart.constrain(width: width, height: 34)
 
         let uptimeRow = makeStack(
             [Symbol.iconView(name: "clock", color: Theme.secondaryText, size: 12), uptimeLabel],
@@ -269,14 +239,8 @@ final class SystemDetailView: NSView {
              memTitle, memTopRow, appRow, wiredRow, compRow, cacheRow, swapRow, memChart,
              makeDetailDivider(width: width), uptimeRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
-        stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        stack.pinToEdges(of: self)
     }
 
     required init?(coder: NSCoder) {
@@ -399,14 +363,9 @@ final class NetworkDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let ratesRow = makeStack([downCol, upCol], orientation: .horizontal, alignment: .centerY, spacing: 12)
         ratesRow.distribution = .fillEqually
-        ratesRow.translatesAutoresizingMaskIntoConstraints = false
-        ratesRow.widthAnchor.constraint(equalToConstant: width).isActive = true
+        ratesRow.constrain(width: width)
 
-        dualChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            dualChart.widthAnchor.constraint(equalToConstant: width),
-            dualChart.heightAnchor.constraint(equalToConstant: 64),
-        ])
+        dualChart.constrain(width: width, height: 64)
 
         let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
         let ipRight = makeStack([ipEthLabel, ipWifiLabel], orientation: .vertical, alignment: .trailing, spacing: 2)
@@ -421,14 +380,8 @@ final class NetworkDetailView: NSView {
              ipRow, makeDetailDivider(width: width),
              speedRow],
             orientation: .vertical, alignment: .leading, spacing: 7)
-        stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        stack.pinToEdges(of: self)
     }
 
     required init?(coder: NSCoder) {
@@ -551,7 +504,7 @@ final class DiskDetailView: NSView {
     init(width: CGFloat) {
         volumeNameLabel = makeLabel("Macintosh HD", font: .systemFont(ofSize: 13, weight: .semibold))
         usageBar = PillBarView()
-        usageBar.fillColor = Theme.cpu
+        usageBar.fillColor = Theme.storage
         usedPctLabel = makeLabel("0% used", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold))
         availLabel = makeLabel("0 GB available", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         availLabel.alignment = .right
@@ -595,11 +548,7 @@ final class DiskDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 4)
         let volHeader = makeRow([volLeft, NSView(), badges], width: width)
 
-        usageBar.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            usageBar.widthAnchor.constraint(equalToConstant: width),
-            usageBar.heightAnchor.constraint(equalToConstant: 7),
-        ])
+        usageBar.constrain(width: width, height: 7)
         let pctRow = makeRow([usedPctLabel, NSView(), availLabel], width: width)
         let subRow = makeRow([usedTotalLabel, NSView(), purgeableLabel], width: width)
 
@@ -619,14 +568,9 @@ final class DiskDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let ioRates = makeStack([readCol, writeCol], orientation: .horizontal, alignment: .centerY, spacing: 12)
         ioRates.distribution = .fillEqually
-        ioRates.translatesAutoresizingMaskIntoConstraints = false
-        ioRates.widthAnchor.constraint(equalToConstant: width).isActive = true
+        ioRates.constrain(width: width)
 
-        ioChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            ioChart.widthAnchor.constraint(equalToConstant: width),
-            ioChart.heightAnchor.constraint(equalToConstant: 50),
-        ])
+        ioChart.constrain(width: width, height: 50)
 
         let smartTitle = makeLabel("SMART", font: .systemFont(ofSize: 11, weight: .semibold),
                                    color: Theme.secondaryText)
@@ -636,14 +580,8 @@ final class DiskDetailView: NSView {
              ioTitle, ioRates, ioChart, sessRow, makeDetailDivider(width: width),
              smartTitle, statusRow, writtenRow, readRow, tempRow, healthRow, cyclesRow, hoursRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
-        stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        stack.pinToEdges(of: self)
     }
 
     required init?(coder: NSCoder) {
@@ -653,8 +591,7 @@ final class DiskDetailView: NSView {
     func update(with m: MMMonitorSnapshot) {
         volumeNameLabel.setText(m.diskVolumeName)
         usageBar.progress = m.diskPercent / 100.0
-        usageBar.fillColor = m.diskPercent >= 90 ? Theme.hot
-            : m.diskPercent >= 75 ? Theme.warn : Theme.cpu
+        usageBar.fillColor = Theme.diskUsageColor(percent: m.diskPercent)
         usedPctLabel.setText(format("%.0f%% used", m.diskPercent))
         availLabel.setText(format("%.0f GB available", m.diskFreeGB))
         usedTotalLabel.setText(format("%.0f GB / %.0f GB", m.diskUsedGB, m.diskTotalGB))
@@ -738,11 +675,7 @@ final class PowerDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let sysHeader = makeRow([sysLeft, NSView(), systemValueLabel], width: width)
 
-        powerChart.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            powerChart.widthAnchor.constraint(equalToConstant: width),
-            powerChart.heightAnchor.constraint(equalToConstant: 56),
-        ])
+        powerChart.constrain(width: width, height: 56)
 
         let breakdownTitle = makeLabel("SoC breakdown", font: .systemFont(ofSize: 11, weight: .semibold),
                                        color: Theme.secondaryText)
@@ -761,14 +694,8 @@ final class PowerDetailView: NSView {
              makeDetailDivider(width: width), adapterRow,
              makeDetailDivider(width: width), fanRow, thermRow],
             orientation: .vertical, alignment: .leading, spacing: 5.5)
-        stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        stack.pinToEdges(of: self)
     }
 
     required init?(coder: NSCoder) {

@@ -229,7 +229,7 @@ struct MMSystemMonitor {
     bool         logged_power_ok;
     double       smc_fan_max_rpm[10];
 
-    // Cached IOHID temperature client (maks 4 sensor tersebar merata -> hemat IPC hidd)
+    // Cached IOHID temperature client (max 4 evenly spread sensors -> less hidd IPC)
     CFTypeRef                hid_client;
     CFTypeRef                temp_services[MM_MAX_TEMP_SVCS];
     int                      temp_service_count;
@@ -256,22 +256,6 @@ static inline double mm_uptime_seconds(void) {
 
 static bool mm_is_physical_iface(const char *name) {
     return (strncmp(name, "en", 2) == 0) || (strncmp(name, "pdp_ip", 6) == 0);
-}
-
-static bool mm_read_sysctl_string(const char *key, char *out, size_t out_len) {
-    if (!out || out_len == 0) return false;
-    size_t sz = out_len - 1;
-    if (sysctlbyname(key, out, &sz, NULL, 0) != 0 || sz == 0) {
-        out[0] = '\0';
-        return false;
-    }
-    out[sz < out_len ? sz : out_len - 1] = '\0';
-    size_t n = strlen(out);
-    while (n > 0 && isspace((unsigned char)out[n - 1])) out[--n] = '\0';
-    size_t start = 0;
-    while (out[start] && isspace((unsigned char)out[start])) start++;
-    if (start > 0) memmove(out, out + start, strlen(out + start) + 1);
-    return out[0] != '\0';
 }
 
 static int mm_sensor_cmp(const void *pa, const void *pb) {
@@ -530,10 +514,6 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->is_root = (geteuid() == 0);
     m->current_uid = (uint32_t)getuid();
 
-    if (!mm_read_sysctl_string("machdep.cpu.brand_string", m->snap.chipName, sizeof(m->snap.chipName))) {
-        strncpy(m->snap.chipName, "Mac", sizeof(m->snap.chipName) - 1);
-    }
-
     int ncpu = 1;
     size_t ncpu_sz = sizeof(ncpu);
     if (sysctlbyname("hw.logicalcpu", &ncpu, &ncpu_sz, NULL, 0) != 0 || ncpu < 1) {
@@ -564,16 +544,8 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->last_power_uptime = -1000.0;
     m->last_temp_uptime = -1000.0;
 
+    // gpuAvailable is set by mm_update_gpu once utilization is read.
     m->gpu_service = mm_find_best_gpu_service();
-    if (m->gpu_service != 0) {
-        // gpuAvailable is set by mm_update_gpu once utilization is read.
-        CFTypeRef cores_ref = IORegistryEntryCreateCFProperty(m->gpu_service, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
-        if (cores_ref) {
-            int64_t c = 0;
-            if (mm_cfnumber_to_int64(cores_ref, &c) && c > 0) m->snap.gpuCoreCount = (int)c;
-            CFRelease(cores_ref);
-        }
-    }
 
     mm_setup_hid_temp_client(m);
     mm_setup_smc_fan(m);
@@ -669,6 +641,8 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
 }
 
 // MARK: - Samplers
+
+// MARK: - Temperature
 
 static void mm_update_temperature(MMSystemMonitor *m) {
     if (m->temp_service_count <= 0 || !m->hid_copy_event || !m->hid_get_float_value) {
@@ -1010,6 +984,8 @@ static void mm_update_power(MMSystemMonitor *m) {
     mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower || m->snap.hasSmcSystemPower, "System power");
 }
 
+// MARK: - GPU
+
 static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
     bool found = false;
     if (m->gpu_service != 0) {
@@ -1035,6 +1011,8 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
         mm_history_push(m->snap.gpuHistory, &m->snap.gpuHistoryCount, m->snap.gpuUsage);
     }
 }
+
+// MARK: - CPU
 
 static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime) {
     // Avoid noisy readings on very short sampling windows (< 0.4s)
@@ -1091,14 +1069,14 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     m->prev_cpu_info_count = num_info;
 
     if (total_all > 0.0) {
-        m->snap.cpuUserPercent = mm_clamp((total_user / total_all) * 100.0, 0.0, 100.0);
-        m->snap.cpuSysPercent  = mm_clamp((total_sys  / total_all) * 100.0, 0.0, 100.0);
-        m->snap.cpuUsage       = mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0);
+        m->snap.cpuUsage = mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0);
     }
     if (push_history) {
         mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
     }
 }
+
+// MARK: - Memory
 
 static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     vm_statistics64_data_t stats;
@@ -1124,7 +1102,6 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     m->snap.memWiredGB      = (double)stats.wire_count * m->vm_page_size / gb;
     m->snap.memCompressedGB = (double)stats.compressor_page_count * m->vm_page_size / gb;
     m->snap.memCachedGB     = (double)(stats.external_page_count + stats.purgeable_count) * m->vm_page_size / gb;
-    m->snap.memFreeGB       = (double)stats.free_count * m->vm_page_size / gb;
 
     struct xsw_usage swap;
     size_t swap_sz = sizeof(swap);
@@ -1145,6 +1122,8 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
         mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, m->snap.memoryPercent);
     }
 }
+
+// MARK: - Disk, live I/O & NVMe SMART
 
 static void mm_update_disk(MMSystemMonitor *m) {
     CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, CFSTR("/"), kCFURLPOSIXPathStyle, true);
@@ -1314,6 +1293,18 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
         os_log_info(mm_log(), "NVMe SMART data unavailable");
     }
 }
+
+// MARK: - Network
+
+// Interface classification from SCNetworkInterfaceGetInterfaceType, used
+// internally to find the Ethernet interface; not part of the snapshot.
+typedef enum {
+    MMNetInterfaceUnknown  = 0,
+    MMNetInterfaceWiFi     = 1,
+    MMNetInterfaceEthernet = 2,
+    MMNetInterfaceCellular = 3,
+    MMNetInterfaceOther    = 4,
+} MMNetInterfaceType;
 
 static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
                                              double now_uptime) {
@@ -1525,8 +1516,6 @@ static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double 
     strncpy(m->snap.wifiIPAddress, wifi_ip, sizeof(m->snap.wifiIPAddress) - 1);
     m->snap.wifiIPAddress[sizeof(m->snap.wifiIPAddress) - 1] = '\0';
 
-    m->snap.netInterfaceType = mm_interface_type_for_bsd(best_iface, m->snap.wifiInterface);
-    m->snap.netLinkSpeedBps = 0.0;
     m->snap.ethConnected = (strcmp(best_eth_iface, "-") != 0);
     strncpy(m->snap.ethInterface, best_eth_iface, sizeof(m->snap.ethInterface) - 1);
     m->snap.ethInterface[sizeof(m->snap.ethInterface) - 1] = '\0';
@@ -1536,9 +1525,6 @@ static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double 
     for (int i = 0; i < m->net_iface_count; i++) {
         MMNetIfaceEntry *e = &m->net_ifaces[i];
         if (!e->seen_this_tick) continue;
-        if (strcmp(e->name, best_iface) == 0) {
-            m->snap.netLinkSpeedBps = (double)e->baudrate;
-        }
         if (strcmp(e->name, best_eth_iface) == 0) {
             m->snap.ethLinkSpeedBps = (double)e->baudrate;
         }
@@ -1696,6 +1682,8 @@ finish_history:
         m->snap.netHistory[idx] = m->snap.netInBps + m->snap.netOutBps;
     }
 }
+
+// MARK: - Top processes
 
 static void mm_insert_top(MMProcessItem *list, int *count, int limit, const MMProcessItem *item, bool by_cpu) {
     double key = by_cpu ? item->cpuPercent : item->memoryMB;

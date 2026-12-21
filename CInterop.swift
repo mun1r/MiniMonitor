@@ -10,10 +10,6 @@ import Foundation
 // converted to ordinary Swift values here and nowhere else.
 
 extension MMMonitorSnapshot {
-    var netInterfaceName: String { cString(netInterface) }
-    var netIPAddressText: String { cString(netIPAddress) }
-    var wifiInterfaceName: String { cString(wifiInterface) }
-    var ethInterfaceName: String { cString(ethInterface) }
     var ethIPAddressText: String { cString(ethIPAddress) }
     var wifiIPAddressText: String { cString(wifiIPAddress) }
     var diskVolumeName: String {
@@ -25,7 +21,6 @@ extension MMMonitorSnapshot {
     var cpuCorePoints: [Double] { doubles(cpuCorePercent, count: cpuCoreCount) }
     var gpuPoints: [Double] { doubles(gpuHistory, count: gpuHistoryCount) }
     var memPoints: [Double] { doubles(memHistory, count: memHistoryCount) }
-    var netPoints: [Double] { doubles(netHistory, count: netHistoryCount) }
     var netInPoints: [Double] { doubles(netInHistory, count: netHistoryCount) }
     var netOutPoints: [Double] { doubles(netOutHistory, count: netHistoryCount) }
     var diskReadPoints: [Double] { doubles(diskReadHistory, count: diskIOHistoryCount) }
@@ -37,13 +32,6 @@ extension MMMonitorSnapshot {
 
     var memoryPressureText: String {
         guard let label = mm_memory_pressure_label(memoryPressure) else { return "Normal" }
-        return String(cString: label)
-    }
-
-    var wifiQualityText: String {
-        guard let label = mm_wifi_quality_label(wifiPowerOn, wifiConnected, wifiRSSI) else {
-            return "Disconnected"
-        }
         return String(cString: label)
     }
 }

@@ -447,6 +447,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: Popover
 
+    /// Sample on the sampler queue, then apply the snapshot on the main
+    /// queue if this popover session is still the current one. `sample`
+    /// returns nil to skip the refresh (e.g. its page/drawer was closed
+    /// again before the sample ran); `Extra` carries any side result the
+    /// refresh needs (the net-warmup flag on open).
+    private func sampleAndRefresh<Extra>(
+        session: Int,
+        checkSleeping: Bool = false,
+        sample: @escaping (OpaquePointer) -> (MMMonitorSnapshot, Extra)?,
+        onRefresh: @escaping (MMMonitorSnapshot, Extra) -> Void = { _, _ in }
+    ) {
+        samplerQueue.async { [weak self] in
+            guard let self, let monitor = self.monitor,
+                  let (snapshot, extra) = sample(monitor) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPopoverOpen,
+                      !checkSleeping || !self.isSleeping,
+                      self.popoverSession == session,
+                      let dashboard = self.dashboard else { return }
+                self.latestSnapshot = snapshot
+                dashboard.update(with: snapshot)
+                self.resizePopoverToFit()
+                onRefresh(snapshot, extra)
+            }
+        }
+    }
+
     @objc private func togglePopover(_ sender: Any?) {
         guard let button = statusItem.button else { return }
         if popover.isShown {
@@ -470,20 +497,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
             guard self.isPopoverOpen, page == .disk else { return }
-            let currentSession = self.popoverSession
-            self.samplerQueue.async { [weak self] in
-                guard let self, let monitor = self.monitor, self.includeDiskDetail.value else { return }
+            let flag = self.includeDiskDetail
+            self.sampleAndRefresh(session: self.popoverSession) { monitor in
+                guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 mm_monitor_sample_disk_detail(monitor, true, &snap)
-                let snapshot = snap
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.isPopoverOpen,
-                          self.popoverSession == currentSession,
-                          let dashboard = self.dashboard else { return }
-                    self.latestSnapshot = snapshot
-                    dashboard.update(with: snapshot)
-                    self.resizePopoverToFit()
-                }
+                return (snap, ())
             }
         }
         viewController.onProcessesToggled = { [weak self] visible in
@@ -493,20 +512,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.procWarmup = nil
             guard self.isPopoverOpen, visible else { return }
             let currentSession = self.popoverSession
+            let flag = self.includeProcesses
             // Processes only: no chart point, no timer re-phasing.
-            self.samplerQueue.async { [weak self] in
-                guard let self, let monitor = self.monitor, self.includeProcesses.value else { return }
+            self.sampleAndRefresh(session: currentSession) { monitor in
+                guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 mm_monitor_sample_processes(monitor, &snap)
-                let snapshot = snap
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.isPopoverOpen,
-                          self.popoverSession == currentSession,
-                          let dashboard = self.dashboard else { return }
-                    self.latestSnapshot = snapshot
-                    dashboard.update(with: snapshot)
-                    self.resizePopoverToFit()
-                }
+                return (snap, ())
             }
             self.scheduleProcWarmup(session: currentSession)
         }
@@ -527,26 +539,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         // Refresh UI-only sensors (CoreWLAN, IP, Disk) asynchronously without
         // resetting histories or pushing an off-cadence chart point.
-        samplerQueue.async { [weak self] in
-            guard let self, let monitor = self.monitor else { return }
+        let procFlag = includeProcesses
+        sampleAndRefresh(session: session, checkSleeping: true, sample: { [weak self] monitor in
             let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
-            self.sampleWiFi()
+            self?.sampleWiFi()
             var snap = MMMonitorSnapshot()
-            mm_monitor_sample_full(monitor, true, self.includeProcesses.value, false, &snap)
-            let snapshot = snap
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isPopoverOpen, !self.isSleeping,
-                      self.popoverSession == session,
-                      let dashboard = self.dashboard else { return }
-                self.latestSnapshot = snapshot
-                dashboard.update(with: snapshot)
-                self.updateMenuBarTitle(with: snapshot)
-                self.resizePopoverToFit()
-                if needsNetWarmup {
-                    self.scheduleNetWarmup(session: session)
-                }
+            mm_monitor_sample_full(monitor, true, procFlag.value, false, &snap)
+            return (snap, needsNetWarmup)
+        }, onRefresh: { [weak self] snapshot, needsNetWarmup in
+            guard let self else { return }
+            self.updateMenuBarTitle(with: snapshot)
+            if needsNetWarmup {
+                self.scheduleNetWarmup(session: session)
             }
-        }
+        })
     }
 
     func popoverWillShow(_ notification: Notification) {

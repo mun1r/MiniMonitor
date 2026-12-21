@@ -15,9 +15,10 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 |---|---|
 | `main.swift` | Entry point + `flock()` single-instance guard |
 | `AppDelegate.swift` | Status item fixed-width, popover, `UserDefaults`, timer, sleep/wake, CoreWLAN |
-| `Dashboard.swift` | Layout popover scrollable (`FlippedView`), CPU/GPU/Mem/Net, Ethernet + Wi-Fi sejajar, Storage, Power/Temp/Fan, drawer proses |
+| `Dashboard.swift` | Overview popover ringkas 6 baris yang bisa diklik (navigasi ke halaman detail), drawer proses, kontrol hover/klik |
+| `DetailViews.swift` | 4 halaman detail: System, Network (+ speed test `networkQuality`), Disk + NVMe SMART, Power |
 | `Views.swift` | Sparkline (60 titik = 2 menit, rata kanan), per-core CPU bars, pill bar, hairline, VoiceOver accessibility |
-| `Theme.swift` | Palet adaptif Dark/Light, helper SF Symbol, diff-guarded setter |
+| `Theme.swift` | Palet adaptif Dark/Light, helper SF Symbol, diff-guarded setter, helper layout (`pinToEdges`/`constrain`), warna threshold disk bersama |
 | `LoginItem.swift` | Toggle Launch at Login via `SMAppService` |
 | `CInterop.swift` | Konversi tuple C → nilai Swift (bounded NUL-safe), formatter C, `AtomicFlag` |
 | `SystemMonitor.c/.h` | Sampler C (CPU/core, GPU, VM memory, 64-bit `NET_RT_IFLIST2` per-interface, `configd`, IOHID temp, AppleSMC fan, IOReport Energy Model, `libproc`) |
@@ -29,13 +30,17 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 
 - **CPU & per-core:** Delta tick `host_processor_info` dengan pemisahan cluster E/P (`hw.perflevel0/1.logicalcpu`).
 - **Memory:** Rumus Activity Monitor (`App + Wired + Compressed`), `Cache` = `external_page_count + purgeable_count`, `Free`, dan `Swap` (`vm.swapusage`). Satuan memori memakai **GiB (1024³)** dengan label `GB` mengikuti konvensi Activity Monitor macOS, sedangkan Storage memakai **GB desimal (1000³)**.
-- **Network + Ethernet & Wi-Fi:** 64-bit `NET_RT_IFLIST2` dengan tracking traffic per interface (`ethInBps`/`ethOutBps` & `wifiInBps`/`wifiOutBps`). Baris Ethernet dan Wi-Fi tampil sejajar tanpa grafik duplikat; tooltip menampilkan throughput per jalur & Noise Wi-Fi.
-- **SoC Power, Suhu, & Kipas:**
-  - Suhu SoC dari IOHID (`tdie`/`mtr` sensor).
-  - Daya paket SoC (CPU + GPU + ANE + DRAM) dari `libIOReport.dylib` (*Energy Model*, tanpa `sudo`).
+- **Network + Ethernet & Wi-Fi:** 64-bit `NET_RT_IFLIST2`; baris Ethernet dan Wi-Fi tampil sejajar (keduanya ditampilkan saat dua-duanya terhubung) tanpa grafik duplikat. Rate per-interface (`ethInBps`/`ethOutBps`, `wifiInBps`/`wifiOutBps`) dan kualitas link Wi-Fi (`wifiNoise`, `wifiTxRateMbps`) sudah disampling tapi belum ditampilkan — ditandai *reserved* di `SystemMonitor.h` untuk halaman Network berikutnya.
+- **Power, Suhu, & Kipas:**
+  - Angka power utama adalah **System power** dari AppleSMC (`PSTR`, daya seluruh sistem); bila SMC tidak tersedia, fallback ke daya paket SoC dan labelnya mengikuti sumbernya.
+  - Rincian SoC (CPU + GPU + ANE + DRAM) dari `libIOReport.dylib` (*Energy Model*, tanpa `sudo`) dan daya adapter (`PDTR`) tampil di halaman detail Power.
+  - Suhu CPU/GPU dari IOHID (`tdie`/`mtr` sensor); suhu GPU hanya ditampilkan bila sensor GPU yang berbeda benar-benar ditemukan.
   - Kecepatan kipas (RPM tertinggi dari semua kipas `F0Ac..FnAc`) via `AppleSMC`.
   - Kegagalan inisialisasi API privat dicatat sekali ke `os_log`.
+- **Disk & SMART:** Pemakaian volume + ruang purgeable, I/O baca/tulis live (`IOBlockStorageDriver`) dan kesehatan NVMe SMART (`IONVMeSMARTInterface`: TBW/TBR, suhu, siklus, jam nyala) disampling on-demand saat halaman detail Disk dibuka.
 - **Preferensi & Launch at Login:** Mode `Detailed Menu Bar` tersimpan di `UserDefaults`. Klik kanan ikon menu bar → **Launch at Login** (setelah app disalin ke `/Applications`).
+
+`MiniMonitor.app/Contents/Info.plist` dan `AppIcon.icns` sengaja ter-track di git sebagai skeleton app yang diisi `build.sh`; binary dan `_CodeSignature` adalah output build yang di-gitignore.
 
 ## Build, Test & Instalasi ke `/Applications`
 

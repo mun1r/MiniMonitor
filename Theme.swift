@@ -7,11 +7,16 @@ enum Theme {
     static let gpu = adaptive(dark: (0.94, 0.34, 0.44), light: (0.84, 0.17, 0.28))     // Coral Red
     static let memory = adaptive(dark: (0.76, 0.30, 0.94), light: (0.58, 0.16, 0.80))  // Vivid Purple
     static let network = adaptive(dark: (0.32, 0.82, 0.93), light: (0.04, 0.56, 0.69)) // Cyan
-    static let wifi = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Emerald Green
     static let storage = adaptive(dark: (0.96, 0.66, 0.26), light: (0.82, 0.47, 0.04)) // Warm Amber
     static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
     static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
+    /// Disk usage bar color, shared by the overview and the Disk detail
+    /// page so both use the same thresholds and normal-state color.
+    static func diskUsageColor(percent: Double) -> NSColor {
+        percent >= 90 ? hot : percent >= 75 ? warn : storage
+    }
+
     /// Secondary text with clear hierarchy below primary labels while keeping >= 4.5:1 WCAG AA contrast.
     static let secondaryText = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -44,12 +49,6 @@ extension NSTextField {
 extension NSImageView {
     func setTint(_ color: NSColor) {
         if contentTintColor !== color { contentTintColor = color }
-    }
-}
-
-extension NSView {
-    func setToolTipText(_ text: String?) {
-        if toolTip != text { toolTip = text }
     }
 }
 
@@ -104,4 +103,30 @@ func makeRow(_ views: [NSView], width: CGFloat, spacing: CGFloat = 0) -> NSStack
     row.translatesAutoresizingMaskIntoConstraints = false
     row.widthAnchor.constraint(equalToConstant: width).isActive = true
     return row
+}
+
+// MARK: - Layout helpers
+
+extension NSView {
+    /// Pin all four edges to `other` (the detail pages' full-bleed stack).
+    func pinToEdges(of other: NSView) {
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            topAnchor.constraint(equalTo: other.topAnchor),
+            leadingAnchor.constraint(equalTo: other.leadingAnchor),
+            trailingAnchor.constraint(equalTo: other.trailingAnchor),
+            bottomAnchor.constraint(equalTo: other.bottomAnchor),
+        ])
+    }
+
+    /// Fixed width and/or height for charts and bars inside a stack.
+    func constrain(width: CGFloat? = nil, height: CGFloat? = nil) {
+        translatesAutoresizingMaskIntoConstraints = false
+        if let width {
+            widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        if let height {
+            heightAnchor.constraint(equalToConstant: height).isActive = true
+        }
+    }
 }
