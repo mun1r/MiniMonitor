@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Speed test hardening: `networkQuality -c` stdout/stderr are now
+  drained concurrently with bounded capture (1 MB / 64 KB retained,
+  excess discarded) instead of an unread stderr pipe that could block
+  the child. The running button reads **Cancel**, then **Cancelling…**
+  (disabled) until the process has exited and been reaped, so a new
+  test can never overlap a cancelling one; closing the popover,
+  sleeping, or quitting cancels the test, and reopening during exit
+  adopts the cancelling run instead of showing stale Running. A 120 s
+  external timeout (default parallel runs normally take roughly
+  15-20 s) terminates a hung child and escalates to SIGKILL after 5 s.
+  Termination status/reason are checked, JSON `error_code`/
+  `error_domain` failures are reported even on exit 0, and partial
+  output from a failed run is never shown as a result. Cancelled,
+  timed-out, launch-failed, process-failed, and invalid-output states
+  are distinct and keep any previous result only as "last …". The
+  result is labeled with the tested `interface_name` (Ethernet/Wi-Fi
+  only on an exact connected-interface match, otherwise the raw name
+  or "interface unknown"), and Mbps formatting is adaptive
+  (`<0.01` / two decimals below 1 / one decimal below 10 / integer
+  above) so a positive value never displays as 0.
+
 - One shared power presentation and honest power history: menu bar
   (compact `Sys`/`SoC` label), overview, and Power detail now render
   the same source selection (SMC whole-system preferred, SoC package

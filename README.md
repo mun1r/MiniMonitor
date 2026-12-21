@@ -12,7 +12,8 @@ drills down into a detail page:
   per-core bars, memory breakdown, uptime.
 - **Network:** download/upload chart, session totals, Ethernet + Wi-Fi
   addresses (both shown at once when both are connected), and a built-in
-  speed test using macOS `networkQuality`.
+  speed test using macOS `networkQuality` (result labeled with the
+  interface it actually tested).
 - **Disk:** root-volume usage and purgeable space (format/location badges
   read from the volume, omitted when unknown), live read/write I/O chart
   with session totals across all physical non-virtual drives, and NVMe
@@ -64,6 +65,23 @@ code signature are gitignored build output.
   AppleCLPC driver's aggregate energy reports instead (report IDs from
   macmon's CLPC discovery, MIT); frozen or implausible samples show `--`,
   never a confident 0.00 W.
+- The speed test runs `/usr/bin/networkQuality -c` on the default
+  interface (no `-I` binding) and labels the result with the JSON
+  `interface_name` it actually used, adding an Ethernet/Wi-Fi name only
+  on an exact match with a currently connected interface; a missing
+  interface shows "interface unknown" rather than a guess. Throughput
+  is bits/second converted to Mbps with adaptive precision, so a
+  positive value below 0.5 Mbps never displays as 0. The button reads
+  **Cancel** while running and **Cancelling…** (disabled) until the
+  child has exited, so two tests never overlap; closing the popover or
+  sleeping cancels the test, and reopening during exit adopts the
+  cancelling run. Stdout/stderr are drained concurrently with bounded
+  capture. A 120 s external timeout (a default parallel run normally
+  takes roughly 15-20 s; Cancel is available throughout) terminates a
+  hung child, escalating to SIGKILL after 5 s. Cancelled, timed-out,
+  launch-failed, nonzero/signal-exit, `error_code`/`error_domain`, and
+  invalid-output runs each show their own state and keep any previous
+  result visible only as "last …", never as the new result.
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
   decimal GB, matching Finder.
 - Disk I/O identity is per `IOBlockStorageDriver` registry entry: live

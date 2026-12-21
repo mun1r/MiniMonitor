@@ -284,6 +284,51 @@ static void test_formatters_and_labels(void) {
     assert(strcmp(mm_wifi_quality_label(true, true, -85), "Weak") == 0);
 }
 
+static void test_speed_test_throughput(void) {
+    // networkQuality reports bits/second; both directions must be finite,
+    // nonnegative, sane, and not both zero. One exact zero is valid.
+    assert(mm_speed_test_throughputs_valid(100.0e6, 20.0e6));
+    assert(mm_speed_test_throughputs_valid(0.0, 1.0));
+    assert(mm_speed_test_throughputs_valid(1.0, 0.0));
+    assert(mm_speed_test_throughputs_valid(1.0e12, 1.0e12));
+    assert(!mm_speed_test_throughputs_valid(0.0, 0.0));
+    assert(!mm_speed_test_throughputs_valid(-1.0, 1.0));
+    assert(!mm_speed_test_throughputs_valid(1.0, -1.0));
+    assert(!mm_speed_test_throughputs_valid(NAN, 1.0));
+    assert(!mm_speed_test_throughputs_valid(1.0, INFINITY));
+    assert(!mm_speed_test_throughputs_valid(1.0e12 + 1.0, 1.0));
+
+    char buf[64];
+    // A positive sub-0.5 Mbps value must never collapse to "0".
+    mm_format_mbps_value(0.0, buf, sizeof(buf));
+    assert(strcmp(buf, "0.00") == 0);
+    mm_format_mbps_value(1.0, buf, sizeof(buf));
+    assert(strcmp(buf, "<0.01") == 0);
+    mm_format_mbps_value(4999.0, buf, sizeof(buf));
+    assert(strcmp(buf, "<0.01") == 0);
+    mm_format_mbps_value(420000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "0.42") == 0);
+    mm_format_mbps_value(994999.0, buf, sizeof(buf));
+    assert(strcmp(buf, "0.99") == 0);
+    mm_format_mbps_value(995000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "1.0") == 0);
+    mm_format_mbps_value(9949999.0, buf, sizeof(buf));
+    assert(strcmp(buf, "9.9") == 0);
+    mm_format_mbps_value(9950000.0, buf, sizeof(buf));
+    assert(strcmp(buf, "10") == 0);
+    mm_format_mbps_value(123456789.0, buf, sizeof(buf));
+    assert(strcmp(buf, "123") == 0);
+    mm_format_mbps_value(1.0e12, buf, sizeof(buf));
+    assert(strcmp(buf, "1000000") == 0);
+    // Invalid input is unavailable, never a fabricated zero.
+    mm_format_mbps_value(-1.0, buf, sizeof(buf));
+    assert(strcmp(buf, "--") == 0);
+    mm_format_mbps_value(NAN, buf, sizeof(buf));
+    assert(strcmp(buf, "--") == 0);
+    mm_format_mbps_value(INFINITY, buf, sizeof(buf));
+    assert(strcmp(buf, "--") == 0);
+}
+
 static void test_clamp(void) {
     assert_near(mm_clamp(-5.0, 0.0, 100.0), 0.0, 1e-9);
     assert_near(mm_clamp(42.5, 0.0, 100.0), 42.5, 1e-9);
@@ -696,6 +741,7 @@ int main(void) {
     test_history_push();
     test_natural_cmp();
     test_formatters_and_labels();
+    test_speed_test_throughput();
     test_clamp();
     test_edge_cases();
     test_disk_io_state();

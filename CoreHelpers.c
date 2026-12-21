@@ -315,6 +315,36 @@ void mm_format_rate(double bps, char *buf, size_t len) {
     }
 }
 
+bool mm_speed_test_throughputs_valid(double download_bps, double upload_bps) {
+    // 1 Tbit/s is orders of magnitude beyond this Mac mini's Ethernet or
+    // Wi-Fi; larger JSON numbers are corrupt output, not a measurement,
+    // and rejecting them also keeps the formatter's output bounded.
+    const double max_bps = 1.0e12;
+    return isfinite(download_bps) && isfinite(upload_bps) &&
+           download_bps >= 0.0 && upload_bps >= 0.0 &&
+           download_bps <= max_bps && upload_bps <= max_bps &&
+           (download_bps > 0.0 || upload_bps > 0.0);
+}
+
+void mm_format_mbps_value(double bits_per_second, char *buf, size_t len) {
+    if (!buf || len == 0) return;
+    if (!isfinite(bits_per_second) || bits_per_second < 0.0 ||
+        bits_per_second > 1.0e12) {
+        snprintf(buf, len, "--");
+        return;
+    }
+    double mbps = bits_per_second / 1.0e6;
+    if (mbps > 0.0 && mbps < 0.005) {
+        snprintf(buf, len, "<0.01");
+    } else if (mbps < 0.995) {
+        snprintf(buf, len, "%.2f", mbps);
+    } else if (mbps < 9.95) {
+        snprintf(buf, len, "%.1f", mbps);
+    } else {
+        snprintf(buf, len, "%.0f", mbps);
+    }
+}
+
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len) {
     if (!buf || len == 0) return;
     double b = (double)bytes;

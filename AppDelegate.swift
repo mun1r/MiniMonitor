@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NetworkDetailView.terminateActiveSpeedTestForQuit()
         cleanup()
         samplerQueue.sync {
             if let monitor = self.monitor {
@@ -122,6 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func handleSleep(_ notification: Notification) {
         isSleeping = true
         popoverSession += 1
+        // A speed test must not saturate the link across sleep or
+        // present a pre-sleep run as fresh after wake.
+        NetworkDetailView.cancelActiveSpeedTest()
         cancelWarmups()
         stopTimer()
     }
@@ -586,6 +590,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
         popoverSession += 1
+        // Closing the popover cancels the speed test; reopening before
+        // the child exits adopts the cancelling run (no overlap, no
+        // stale Running state).
+        NetworkDetailView.cancelActiveSpeedTest()
         includeProcesses.value = false
         includeDiskDetail.value = false
         cancelWarmups()

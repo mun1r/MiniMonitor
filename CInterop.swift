@@ -12,6 +12,18 @@ import Foundation
 extension MMMonitorSnapshot {
     var ethIPAddressText: String { cString(ethIPAddress) }
     var wifiIPAddressText: String { cString(wifiIPAddress) }
+    /// BSD name of the best Ethernet interface, empty when none is up
+    /// (the sampler writes "-" as its no-interface sentinel).
+    var ethInterfaceText: String {
+        let name = cString(ethInterface)
+        return ethConnected && name != "-" ? name : ""
+    }
+    /// BSD name of the Wi-Fi interface, empty when not connected, so a
+    /// speed-test interface is only given a friendly label on a match
+    /// with a currently connected interface.
+    var wifiInterfaceText: String {
+        wifiConnected ? cString(wifiInterface) : ""
+    }
     var diskVolumeName: String {
         let name = cString(diskName)
         return name.isEmpty ? "Macintosh HD" : name
@@ -157,6 +169,16 @@ func formatRate(_ bytesPerSecond: Double) -> String {
     let safe = (bytesPerSecond.isFinite && bytesPerSecond > 0) ? bytesPerSecond : 0
     var buffer = [CChar](repeating: 0, count: 64)
     mm_format_rate(safe, &buffer, buffer.count)
+    buffer[buffer.count - 1] = 0
+    return String(cString: buffer)
+}
+
+/// Adaptive Mbps value (no unit) for networkQuality throughput in
+/// bits/second: a positive value never formats as 0. See
+/// mm_format_mbps_value in CoreHelpers.c for the exact bands.
+func formatMbpsValue(_ bitsPerSecond: Double) -> String {
+    var buffer = [CChar](repeating: 0, count: 64)
+    mm_format_mbps_value(bitsPerSecond, &buffer, buffer.count)
     buffer[buffer.count - 1] = 0
     return String(cString: buffer)
 }

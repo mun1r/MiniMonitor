@@ -1,5 +1,5 @@
 import AppKit
-import os
+import Darwin
 
 // MARK: - Detail page navigation
 
@@ -352,7 +352,233 @@ final class SystemDetailView: NSView {
 
 // MARK: - 2. Network detail view (Dual ↓/↑ chart, session totals, IPs, Speed test)
 
+/// One `networkQuality -c` child process and its pipe lifecycle.
+///
+/// Stdout and stderr are drained concurrently from launch (never after
+/// waiting for exit), each retaining only a bounded prefix while excess
+/// output is discarded, so a noisy child can neither deadlock on a full
+/// pipe nor grow memory without bound. Completion is delivered once, on
+/// the main queue, after the process has exited and both pipes reached
+/// EOF (or a short post-exit drain deadline passes, in case a descendant
+/// keeps a pipe open). Stop requests terminate the child and escalate to
+/// SIGKILL after a grace period; the first stop reason wins.
+private final class NetworkQualityRun {
+    enum StopReason {
+        case user
+        case timeout
+        case closed
+    }
+
+    struct Outcome {
+        let stopReason: StopReason?
+        let terminationStatus: Int32
+        let terminatedBySignal: Bool
+        let stdout: Data
+        let stdoutTruncated: Bool
+        let stderr: Data
+        let stderrTruncated: Bool
+    }
+
+    private struct State {
+        var stopReason: StopReason?
+        var processExited = false
+        var terminationStatus: Int32 = 0
+        var terminatedBySignal = false
+        var stdout = Data()
+        var stdoutTruncated = false
+        var stdoutEOF = false
+        var stderr = Data()
+        var stderrTruncated = false
+        var stderrEOF = false
+        var outcome: Outcome?
+        var finishHandlers: [(Outcome) -> Void] = []
+        var stopHandlers: [(StopReason) -> Void] = []
+    }
+
+    // The JSON summary is normally a few tens of KB (latency arrays
+    // included); 1 MB is generous headroom, not an expected size.
+    private static let stdoutCap = 1_048_576
+    private static let stderrCap = 65_536
+    private static let killGraceSeconds: TimeInterval = 5
+    private static let drainDeadlineSeconds: TimeInterval = 2
+
+    private let process: Process
+    private let stdoutPipe: Pipe
+    private let stderrPipe: Pipe
+    // NSLock rather than OSAllocatedUnfairLock: the state holds handler
+    // closures, which are not Sendable.
+    private let stateLock = NSLock()
+    private var state = State()
+
+    private func withState<T>(_ body: (inout State) -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body(&state)
+    }
+
+    init(process: Process, stdoutPipe: Pipe, stderrPipe: Pipe) {
+        self.process = process
+        self.stdoutPipe = stdoutPipe
+        self.stderrPipe = stderrPipe
+    }
+
+    var currentStopReason: StopReason? {
+        withState { $0.stopReason }
+    }
+
+    func addFinishHandler(_ handler: @escaping (Outcome) -> Void) {
+        let outcome = withState { state -> Outcome? in
+            if let outcome = state.outcome { return outcome }
+            state.finishHandlers.append(handler)
+            return nil
+        }
+        if let outcome {
+            DispatchQueue.main.async { handler(outcome) }
+        }
+    }
+
+    func addStopHandler(_ handler: @escaping (StopReason) -> Void) {
+        let reason = withState { state -> StopReason? in
+            if let reason = state.stopReason { return reason }
+            state.stopHandlers.append(handler)
+            return nil
+        }
+        if let reason {
+            DispatchQueue.main.async { handler(reason) }
+        }
+    }
+
+    func launch() throws {
+        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            self?.readAvailable(from: handle, isStdout: true)
+        }
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            self?.readAvailable(from: handle, isStdout: false)
+        }
+        process.terminationHandler = { [weak self] proc in
+            self?.processDidExit(status: proc.terminationStatus,
+                                 bySignal: proc.terminationReason == .uncaughtSignal)
+        }
+        do {
+            try process.run()
+        } catch {
+            clearHandlers()
+            throw error
+        }
+    }
+
+    /// First stop request wins. A process that already exited naturally
+    /// keeps its own outcome even if its pipes are still draining.
+    func requestStop(_ reason: StopReason) {
+        let handlers = withState { state -> [(StopReason) -> Void]? in
+            guard state.stopReason == nil, !state.processExited,
+                  state.outcome == nil else { return nil }
+            state.stopReason = reason
+            return state.stopHandlers
+        }
+        guard let handlers else { return }
+        if process.isRunning {
+            process.terminate()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + Self.killGraceSeconds) { [weak self] in
+            self?.forceKill()
+        }
+        if !handlers.isEmpty {
+            DispatchQueue.main.async {
+                handlers.forEach { $0(reason) }
+            }
+        }
+    }
+
+    func forceKill() {
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+        }
+    }
+
+    private func readAvailable(from handle: FileHandle, isStdout: Bool) {
+        let data = handle.availableData
+        if data.isEmpty {
+            handle.readabilityHandler = nil
+            withState { state in
+                if isStdout { state.stdoutEOF = true } else { state.stderrEOF = true }
+            }
+            maybeFinish()
+            return
+        }
+        withState { state in
+            if isStdout {
+                if state.stdout.count >= Self.stdoutCap {
+                    state.stdoutTruncated = true
+                } else {
+                    let kept = data.prefix(Self.stdoutCap - state.stdout.count)
+                    state.stdout.append(kept)
+                    if kept.count < data.count { state.stdoutTruncated = true }
+                }
+            } else {
+                if state.stderr.count >= Self.stderrCap {
+                    state.stderrTruncated = true
+                } else {
+                    let kept = data.prefix(Self.stderrCap - state.stderr.count)
+                    state.stderr.append(kept)
+                    if kept.count < data.count { state.stderrTruncated = true }
+                }
+            }
+        }
+    }
+
+    private func processDidExit(status: Int32, bySignal: Bool) {
+        withState { state in
+            state.processExited = true
+            state.terminationStatus = status
+            state.terminatedBySignal = bySignal
+        }
+        // EOF normally follows immediately; the deadline only guards a
+        // descendant inheriting (and holding open) a pipe.
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + Self.drainDeadlineSeconds) { [weak self] in
+            self?.maybeFinish(force: true)
+        }
+        maybeFinish()
+    }
+
+    private func maybeFinish(force: Bool = false) {
+        let delivery = withState { state -> (Outcome, [(Outcome) -> Void])? in
+            guard state.outcome == nil, state.processExited,
+                  force || (state.stdoutEOF && state.stderrEOF) else { return nil }
+            let outcome = Outcome(stopReason: state.stopReason,
+                                  terminationStatus: state.terminationStatus,
+                                  terminatedBySignal: state.terminatedBySignal,
+                                  stdout: state.stdout,
+                                  stdoutTruncated: state.stdoutTruncated,
+                                  stderr: state.stderr,
+                                  stderrTruncated: state.stderrTruncated)
+            state.outcome = outcome
+            let handlers = state.finishHandlers
+            state.finishHandlers = []
+            state.stopHandlers = []
+            return (outcome, handlers)
+        }
+        guard let (outcome, handlers) = delivery else { return }
+        clearHandlers()
+        DispatchQueue.main.async {
+            handlers.forEach { $0(outcome) }
+        }
+    }
+
+    private func clearHandlers() {
+        stdoutPipe.fileHandleForReading.readabilityHandler = nil
+        stderrPipe.fileHandleForReading.readabilityHandler = nil
+        process.terminationHandler = nil
+    }
+}
+
 final class NetworkDetailView: NSView {
+    /// Fired when the speed-test row's height may have changed (the
+    /// result label grows to two lines) so the popover can refit.
+    var onLayoutChanged: (() -> Void)?
+
     private let downValueLabel: NSTextField
     private let upValueLabel: NSTextField
     private let dualChart: DualSparklineView
@@ -362,8 +588,64 @@ final class NetworkDetailView: NSView {
     private let speedButton: HoverButton
     private let speedResultLabel: NSTextField
 
-    private var speedProcess: Process?
-    private var speedCancelled: OSAllocatedUnfairLock<Bool>?
+    private enum SpeedPhase {
+        case idle
+        case running
+        case cancelling
+    }
+
+    // External timeout for the whole child (config fetch included). A
+    // default parallel networkQuality run normally takes roughly
+    // 15-20 s; 120 s leaves generous room for slow links and config
+    // delays while still bounding a hung process, and Cancel is
+    // available throughout. The tool's own -M cap is deliberately not
+    // used: it would change the test's duration semantics.
+    private static let speedTimeoutSeconds: TimeInterval = 120
+
+    // The single in-flight run, shared across popover sessions: closing
+    // the popover cancels the test, and reopening before the child has
+    // exited adopts the cancelling run instead of starting a second
+    // concurrent test.
+    private static let activeRunLock = NSLock()
+    private static var storedActiveRun: NetworkQualityRun?
+    private static var activeRun: NetworkQualityRun? {
+        get {
+            activeRunLock.lock()
+            defer { activeRunLock.unlock() }
+            return storedActiveRun
+        }
+        set {
+            activeRunLock.lock()
+            storedActiveRun = newValue
+            activeRunLock.unlock()
+        }
+    }
+
+    /// Cancel any in-flight test (popover close, sleep). The child is
+    /// terminated and reaped by the run's own lifecycle; a reopened
+    /// popover adopts it in the cancelling state until it exits.
+    static func cancelActiveSpeedTest() {
+        activeRun?.requestStop(.closed)
+    }
+
+    /// App termination cannot wait for the kill-escalation timer, so
+    /// stop the child and force-kill it if it is still running rather
+    /// than leaving an orphan saturating the link.
+    static func terminateActiveSpeedTestForQuit() {
+        guard let run = activeRun else { return }
+        run.requestStop(.closed)
+        run.forceKill()
+    }
+
+    private var speedPhase: SpeedPhase = .idle
+    private var speedRun: NetworkQualityRun?
+    private var speedGeneration = 0
+    private var speedTimeoutWorkItem: DispatchWorkItem?
+    /// Compact one-line summary of the last successful result, shown
+    /// only as "last …" after a later cancelled/failed run.
+    private var lastSpeedSummary: String?
+    private var lastEthInterface = ""
+    private var lastWifiInterface = ""
 
     init(width: CGFloat) {
         downValueLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
@@ -398,6 +680,11 @@ final class NetworkDetailView: NSView {
         speedResultLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
                                      color: Theme.secondaryText)
         speedResultLabel.alignment = .right
+        // Two lines: throughput, then the tested interface (or the
+        // previous result after a cancelled/failed run).
+        speedResultLabel.maximumNumberOfLines = 2
+        speedResultLabel.lineBreakMode = .byTruncatingTail
+        speedResultLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -445,13 +732,13 @@ final class NetworkDetailView: NSView {
     }
 
     deinit {
-        speedCancelled?.withLock { $0 = true }
-        if let proc = speedProcess, proc.isRunning {
-            proc.terminate()
-        }
+        speedTimeoutWorkItem?.cancel()
+        speedRun?.requestStop(.closed)
     }
 
     func update(with m: MMMonitorSnapshot) {
+        lastEthInterface = m.ethInterfaceText
+        lastWifiInterface = m.wifiInterfaceText
         downValueLabel.setText(m.networkAvailable ? formatRate(m.netInBps) : "N/A")
         upValueLabel.setText(m.networkAvailable ? formatRate(m.netOutBps) : "N/A")
         dualChart.update(primary: m.netInPoints, secondary: m.netOutPoints)
@@ -486,75 +773,307 @@ final class NetworkDetailView: NSView {
     }
 
     @objc private func toggleSpeedTest() {
-        if let proc = speedProcess {
-            speedCancelled?.withLock { $0 = true }
-            speedCancelled = nil
-            speedProcess = nil
-            if proc.isRunning { proc.terminate() }
-            speedButton.title = " Speed test"
-            speedButton.isActive = false
-            speedResultLabel.setText("Cancelled")
+        switch speedPhase {
+        case .running:
+            cancelSpeedTest(reason: .user)
+        case .cancelling:
+            // The child has not exited yet; starting another test now
+            // would run two tests concurrently.
+            return
+        case .idle:
+            startOrAdoptSpeedTest()
+        }
+    }
+
+    private func startOrAdoptSpeedTest() {
+        if let active = Self.activeRun {
+            adoptSpeedTest(active)
             return
         }
-
-        speedButton.title = " Running…"
-        speedButton.isActive = true
-        speedResultLabel.setText("Testing…")
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/networkQuality")
         proc.arguments = ["-c"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
-        speedProcess = proc
-        speedCancelled = cancelled
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+        let run = NetworkQualityRun(process: proc,
+                                    stdoutPipe: stdoutPipe,
+                                    stderrPipe: stderrPipe)
+        speedGeneration += 1
+        let generation = speedGeneration
+        speedRun = run
+        speedPhase = .running
+        registerSpeedHandlers(run: run, generation: generation)
+        Self.activeRun = run
+        renderSpeedButton()
+        setSpeedMessage(messageWithLast("Testing…"))
 
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            if cancelled.withLock({ $0 }) { return }
-            do {
-                try proc.run()
-                if cancelled.withLock({ $0 }) {
-                    proc.terminate()
-                    return
-                }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                let resultText = Self.parseNetworkQuality(data)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.speedProcess === proc else { return }
-                    self.speedProcess = nil
-                    self.speedCancelled = nil
-                    self.speedButton.title = " Speed test"
-                    self.speedButton.isActive = false
-                    self.speedResultLabel.setText(resultText)
-                }
-            } catch {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.speedProcess === proc else { return }
-                    self.speedProcess = nil
-                    self.speedCancelled = nil
-                    self.speedButton.title = " Speed test"
-                    self.speedButton.isActive = false
-                    self.speedResultLabel.setText("Unavailable")
-                }
-            }
+        do {
+            try run.launch()
+        } catch {
+            if Self.activeRun === run { Self.activeRun = nil }
+            speedRun = nil
+            speedPhase = .idle
+            renderSpeedButton()
+            setSpeedMessage(messageWithLast("Launch failed"),
+                            tooltip: Self.boundedDetail(error.localizedDescription))
+            return
+        }
+        scheduleSpeedTimeout(run: run, generation: generation)
+    }
+
+    /// A previous popover session's run is still exiting (or, if it was
+    /// never stopped, still running): adopt it instead of overlapping.
+    private func adoptSpeedTest(_ run: NetworkQualityRun) {
+        speedGeneration += 1
+        let generation = speedGeneration
+        speedRun = run
+        speedPhase = run.currentStopReason == nil ? .running : .cancelling
+        registerSpeedHandlers(run: run, generation: generation)
+        renderSpeedButton()
+        setSpeedMessage(messageWithLast(speedPhase == .running
+                                        ? "Testing…" : "Cancelling…"))
+        if speedPhase == .running {
+            scheduleSpeedTimeout(run: run, generation: generation)
         }
     }
 
-    private static func parseNetworkQuality(_ data: Data) -> String {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return "Failed"
+    private func registerSpeedHandlers(run: NetworkQualityRun, generation: Int) {
+        run.addFinishHandler { [weak run] _ in
+            guard let run, Self.activeRun === run else { return }
+            Self.activeRun = nil
         }
-        guard let dlBps = json["dl_throughput"] as? Double,
-              let ulBps = json["ul_throughput"] as? Double,
-              dlBps.isFinite, ulBps.isFinite,
-              dlBps >= 0, ulBps >= 0,
-              dlBps > 0 || ulBps > 0 else { return "Failed" }
-        let dlMbps = dlBps / 1_000_000.0
-        let ulMbps = ulBps / 1_000_000.0
-        return format("↓ %.0f · ↑ %.0f Mbps", dlMbps, ulMbps)
+        run.addStopHandler { [weak self, weak run] reason in
+            guard let self, let run else { return }
+            self.speedTestStopRequested(run: run, generation: generation,
+                                        reason: reason)
+        }
+        run.addFinishHandler { [weak self, weak run] outcome in
+            guard let self, let run else { return }
+            self.speedTestDidFinish(run: run, generation: generation,
+                                    outcome: outcome)
+        }
+    }
+
+    private func scheduleSpeedTimeout(run: NetworkQualityRun, generation: Int) {
+        speedTimeoutWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self, weak run] in
+            guard let self, let run, self.speedRun === run,
+                  self.speedGeneration == generation,
+                  self.speedPhase == .running else { return }
+            self.cancelSpeedTest(reason: .timeout)
+        }
+        speedTimeoutWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.speedTimeoutSeconds,
+                                      execute: workItem)
+    }
+
+    private func cancelSpeedTest(reason: NetworkQualityRun.StopReason) {
+        guard speedPhase == .running, let run = speedRun else { return }
+        speedPhase = .cancelling
+        speedTimeoutWorkItem?.cancel()
+        speedTimeoutWorkItem = nil
+        renderSpeedButton()
+        setSpeedMessage(messageWithLast(reason == .timeout
+                                        ? "Timed out · stopping…" : "Cancelling…"))
+        run.requestStop(reason)
+    }
+
+    private func speedTestStopRequested(run: NetworkQualityRun, generation: Int,
+                                        reason: NetworkQualityRun.StopReason) {
+        guard speedRun === run, speedGeneration == generation,
+              speedPhase != .idle else { return }
+        speedPhase = .cancelling
+        speedTimeoutWorkItem?.cancel()
+        speedTimeoutWorkItem = nil
+        renderSpeedButton()
+        setSpeedMessage(messageWithLast(reason == .timeout
+                                        ? "Timed out · stopping…" : "Cancelling…"))
+    }
+
+    private func speedTestDidFinish(run: NetworkQualityRun, generation: Int,
+                                    outcome: NetworkQualityRun.Outcome) {
+        guard speedRun === run, speedGeneration == generation else { return }
+        speedTimeoutWorkItem?.cancel()
+        speedTimeoutWorkItem = nil
+        speedRun = nil
+        speedPhase = .idle
+        renderSpeedButton()
+
+        let result = classifySpeedOutcome(outcome)
+        if let summary = result.summary {
+            lastSpeedSummary = summary
+            setSpeedMessage(result.text, tooltip: result.tooltip)
+        } else {
+            // Cancelled/failed/timed-out runs never replace the last
+            // result silently: it stays visible, labeled as previous.
+            setSpeedMessage(messageWithLast(result.text), tooltip: result.tooltip)
+        }
+    }
+
+    private func renderSpeedButton() {
+        switch speedPhase {
+        case .idle:
+            speedButton.title = " Speed test"
+            speedButton.isEnabled = true
+            speedButton.isActive = false
+            speedButton.toolTip = "Run macOS built-in networkQuality speed test"
+            speedButton.setAccessibilityLabel("Run speed test")
+        case .running:
+            speedButton.title = " Cancel"
+            speedButton.isEnabled = true
+            speedButton.isActive = true
+            speedButton.toolTip = "Cancel the running speed test"
+            speedButton.setAccessibilityLabel("Cancel speed test")
+        case .cancelling:
+            speedButton.title = " Cancelling…"
+            speedButton.isEnabled = false
+            speedButton.isActive = true
+            speedButton.toolTip = "Waiting for networkQuality to exit"
+            speedButton.setAccessibilityLabel("Cancelling speed test")
+        }
+    }
+
+    private func setSpeedMessage(_ message: String, tooltip: String? = nil) {
+        speedResultLabel.setText(message)
+        speedResultLabel.toolTip = tooltip
+        speedResultLabel.setAccessibilityLabel(
+            message.replacingOccurrences(of: "\n", with: ", "))
+        onLayoutChanged?()
+    }
+
+    private func messageWithLast(_ state: String) -> String {
+        guard let lastSpeedSummary else { return state }
+        return "\(state)\nlast \(lastSpeedSummary)"
+    }
+
+    private struct SpeedClassification {
+        let text: String
+        let tooltip: String?
+        /// Non-nil only for a successful measurement.
+        let summary: String?
+    }
+
+    private func classifySpeedOutcome(
+        _ outcome: NetworkQualityRun.Outcome) -> SpeedClassification {
+        let stderrDetail = Self.stderrSnippet(outcome)
+        switch outcome.stopReason {
+        case .user, .closed:
+            return SpeedClassification(text: "Cancelled",
+                                       tooltip: stderrDetail, summary: nil)
+        case .timeout:
+            return SpeedClassification(
+                text: "Timed out after \(Int(Self.speedTimeoutSeconds)) s",
+                tooltip: stderrDetail, summary: nil)
+        case nil:
+            break
+        }
+        if outcome.terminatedBySignal {
+            return SpeedClassification(
+                text: "Failed (signal \(outcome.terminationStatus))",
+                tooltip: stderrDetail, summary: nil)
+        }
+        if outcome.terminationStatus != 0 {
+            return SpeedClassification(
+                text: "Failed (exit \(outcome.terminationStatus))",
+                tooltip: stderrDetail, summary: nil)
+        }
+        if outcome.stdoutTruncated {
+            return SpeedClassification(text: "Invalid output (too large)",
+                                       tooltip: stderrDetail, summary: nil)
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: outcome.stdout)
+                as? [String: Any] else {
+            return SpeedClassification(text: "Invalid output",
+                                       tooltip: stderrDetail, summary: nil)
+        }
+        // The man page documents error_code/error_domain for a test that
+        // could not complete; such a run is a failure even when the
+        // process exits 0, and any partial fields are not a result.
+        if Self.jsonValuePresent(json["error_code"]) ||
+            Self.jsonValuePresent(json["error_domain"]) {
+            var text = "Failed"
+            if let code = Self.jsonNumber(json["error_code"]),
+               code.isFinite, abs(code) <= 1_000_000 {
+                text = "Failed (error \(Int(code)))"
+            }
+            let domain = (json["error_domain"] as? String)
+                .flatMap(Self.boundedDetail)
+            return SpeedClassification(text: text,
+                                       tooltip: domain ?? stderrDetail,
+                                       summary: nil)
+        }
+        guard let dlBps = Self.jsonNumber(json["dl_throughput"]),
+              let ulBps = Self.jsonNumber(json["ul_throughput"]),
+              mm_speed_test_throughputs_valid(dlBps, ulBps) else {
+            return SpeedClassification(text: "Invalid output",
+                                       tooltip: stderrDetail, summary: nil)
+        }
+        let interface = Self.sanitizedInterfaceName(json["interface_name"])
+        let interfaceLabel = interface.map { friendlyInterfaceLabel($0) }
+            ?? "interface unknown"
+        let summary = "↓ \(formatMbpsValue(dlBps)) · ↑ \(formatMbpsValue(ulBps)) Mbps"
+            + " · \(interface ?? "unknown")"
+        return SpeedClassification(
+            text: "↓ \(formatMbpsValue(dlBps)) · ↑ \(formatMbpsValue(ulBps)) Mbps\n\(interfaceLabel)",
+            tooltip: "networkQuality via \(interfaceLabel)",
+            summary: summary)
+    }
+
+    /// Friendly label only on an exact match with a currently connected
+    /// Ethernet/Wi-Fi interface from the sampler; otherwise the raw
+    /// name is shown without guessing what kind of interface it is.
+    private func friendlyInterfaceLabel(_ name: String) -> String {
+        if !lastEthInterface.isEmpty, name == lastEthInterface {
+            return "Ethernet (\(name))"
+        }
+        if !lastWifiInterface.isEmpty, name == lastWifiInterface {
+            return "Wi-Fi (\(name))"
+        }
+        return name
+    }
+
+    private static func jsonValuePresent(_ value: Any?) -> Bool {
+        guard let value else { return false }
+        return !(value is NSNull)
+    }
+
+    /// A JSON number as Double, rejecting booleans (which bridge to
+    /// NSNumber), strings, null, and missing values.
+    private static func jsonNumber(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID() else { return nil }
+        return number.doubleValue
+    }
+
+    private static func sanitizedInterfaceName(_ value: Any?) -> String? {
+        guard let raw = value as? String else { return nil }
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 32,
+              name.allSatisfy({ $0.isLetter || $0.isNumber ||
+                                $0 == "_" || $0 == "-" || $0 == "." })
+        else { return nil }
+        return name
+    }
+
+    private static func stderrSnippet(
+        _ outcome: NetworkQualityRun.Outcome) -> String? {
+        let text = String(decoding: outcome.stderr, as: UTF8.self)
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty {
+                return boundedDetail(trimmed)
+            }
+        }
+        return nil
+    }
+
+    private static func boundedDetail(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(200))
     }
 }
 
