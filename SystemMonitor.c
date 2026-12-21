@@ -910,7 +910,10 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
 }
 
 static void mm_update_ioreport_power(MMSystemMonitor *m) {
-    if (!m->ioreport_subscription || !m->ioreport_subbed_channels) return;
+    if (!m->ioreport_subscription || !m->ioreport_subbed_channels) {
+        m->snap.hasSystemPower = false;
+        return;
+    }
     double now = mm_uptime_seconds();
     if (m->ioreport_prev_sample) {
         double elapsed_pre = now - m->ioreport_prev_uptime;
@@ -922,7 +925,10 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     CFDictionaryRef sample =
         m->ioreport_create_samples(m->ioreport_subscription,
                                    m->ioreport_subbed_channels, NULL);
-    if (!sample) return;
+    if (!sample) {
+        m->snap.hasSystemPower = false;
+        return;
+    }
     if (!m->ioreport_prev_sample) {
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
@@ -940,7 +946,10 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     CFRelease(m->ioreport_prev_sample);
     m->ioreport_prev_sample = sample;
     m->ioreport_prev_uptime = now;
-    if (!delta) return;
+    if (!delta) {
+        m->snap.hasSystemPower = false;
+        return;
+    }
 
     double cpu_j = 0.0, gpu_j = 0.0, ane_j = 0.0, dram_j = 0.0;
     bool saw_gpu_energy = false;
@@ -1978,13 +1987,11 @@ static void mm_push_power_history(MMSystemMonitor *m) {
         }
     }
     if (m->power_history_source == 1) {
-        if (m->snap.hasSmcSystemPower) {
-            mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, m->snap.smcSystemPowerW);
-        }
+        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
+                        m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW : NAN);
     } else if (m->power_history_source == 2) {
-        if (m->snap.hasSystemPower) {
-            mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, m->snap.systemPowerW);
-        }
+        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
+                        m->snap.hasSystemPower ? m->snap.systemPowerW : NAN);
     }
 }
 
