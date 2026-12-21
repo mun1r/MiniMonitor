@@ -121,8 +121,8 @@ code signature are gitignored build output.
   still appears, with Ethernet primary and Wi-Fi shown alongside.
 - Overview sections and top-process rows are single VoiceOver buttons
   with current metric values, and are reachable with Full Keyboard
-  Access (Tab focus with a visible focus ring, Space/Return to
-  activate). The Processes toggle announces expanded/collapsed, the
+  Access (Tab focus with a keyboard-only focus ring — no ring on
+  mouse open/click — Space/Return to activate). The Processes toggle announces expanded/collapsed, the
   menu-bar item announces the expanded CPU/temperature/power meaning
   of its compact title, and charts/bars announce labeled values with
   units (percent, B/s rates, W with power source, °C where shown),

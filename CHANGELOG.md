@@ -6,7 +6,8 @@
   section rows and top-process rows are now single VoiceOver buttons
   with current metric labels/values that activate through
   `accessibilityPerformPress()`, and are reachable by Full Keyboard
-  Access with an exterior focus ring and Space/Return activation
+  Access with a keyboard-only focus ring (none on mouse open/click)
+  and Space/Return activation
   (key repeat does not retrigger). The Processes toggle announces
   expanded/collapsed, the menu-bar status item has a tooltip, label,
   help, and an expanded CPU/temperature/power accessibility value,

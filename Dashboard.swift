@@ -56,6 +56,7 @@ final class DashboardViewController: NSViewController {
     private var processDrawer: NSStackView!
     private var cpuRows: [ProcessRow] = []
     private var ramRows: [ProcessRow] = []
+    private var focusModalityMonitor: Any?
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -379,11 +380,56 @@ final class DashboardViewController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        // The popover hierarchy changes in place (overview/detail and the
-        // process drawer), so let AppKit rebuild the Tab order from the
-        // currently visible focusable views instead of a stale loop.
-        view.window?.autorecalculatesKeyViewLoop = true
-        view.window?.recalculateKeyViewLoop()
+        // Opening the popover with the mouse must not leave a blue focus
+        // box on AppKit's initial first responder. Start with no control
+        // focused and non-keyboard modality; the first Tab then enters
+        // the key-view loop at Processes and makes the ring visible.
+        KeyboardFocusVisibility.isKeyboard = false
+        installFocusModalityMonitor()
+        if let window = view.window {
+            window.autorecalculatesKeyViewLoop = true
+            window.initialFirstResponder = listButton
+            window.recalculateKeyViewLoop()
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    override func viewDidDisappear() {
+        if let focusModalityMonitor {
+            NSEvent.removeMonitor(focusModalityMonitor)
+            self.focusModalityMonitor = nil
+        }
+        super.viewDidDisappear()
+    }
+
+    /// Focus rings are focus-visible only: keyboard input shows them,
+    /// mouse input hides them. The modality is shared so programmatic
+    /// focus transfer after keyboard activation (section -> Back,
+    /// Back -> section, vanished process row -> Processes) keeps the
+    /// ring, while the same transfer after a mouse click does not
+    /// suddenly draw one. VoiceOver press sets non-keyboard modality
+    /// in `PressableView.accessibilityPerformPress()`.
+    private func installFocusModalityMonitor() {
+        guard focusModalityMonitor == nil else { return }
+        focusModalityMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .keyDown]
+        ) { [weak self] event in
+            guard let self, event.window === self.view.window else { return event }
+            KeyboardFocusVisibility.isKeyboard = event.type == .keyDown
+            self.refreshFocusRingVisibility()
+            return event
+        }
+    }
+
+    private func refreshFocusRingVisibility() {
+        guard let focused = view.window?.firstResponder as? NSView else { return }
+        if let pressable = focused as? PressableView {
+            pressable.refreshFocusRing()
+        } else if let button = focused as? HoverButton {
+            button.refreshFocusRing()
+        } else {
+            focused.needsDisplay = true
+        }
     }
 
     private func updateProcessesToggleAccessibility() {
@@ -681,6 +727,11 @@ final class DashboardViewController: NSViewController {
 
 // MARK: - Interactive controls
 
+/// Shared input-modality state for focus-visible rings in the popover.
+private enum KeyboardFocusVisibility {
+    static var isKeyboard = false
+}
+
 /// Shared activation behavior for the custom overview rows. Mouse click,
 /// VoiceOver press, and Full Keyboard Access (Tab focus + Space/Return)
 /// all funnel through `activate()` exactly once per activation. The row
@@ -697,7 +748,10 @@ private class PressableView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        focusRingType = .exterior
+        // Manual ring in draw(_:), gated by keyboard modality. AppKit's
+        // exterior ring would also appear for the popover's initial
+        // first responder and after mouse clicks.
+        focusRingType = .none
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityChildren([])
@@ -731,14 +785,26 @@ private class PressableView: NSView {
     }
 
     @objc private func handleClick() {
+        KeyboardFocusVisibility.isKeyboard = false
+        refreshFocusRing()
         _ = activate()
     }
 
+    override func mouseDown(with event: NSEvent) {
+        KeyboardFocusVisibility.isKeyboard = false
+        refreshFocusRing()
+        super.mouseDown(with: event)
+    }
+
     override func accessibilityPerformPress() -> Bool {
-        activate()
+        KeyboardFocusVisibility.isKeyboard = false
+        refreshFocusRing()
+        return activate()
     }
 
     override func keyDown(with event: NSEvent) {
+        KeyboardFocusVisibility.isKeyboard = true
+        refreshFocusRing()
         // Return (36), keypad Enter (76), Space (49). Ignore key repeat
         // so holding Space cannot activate repeatedly.
         switch event.keyCode {
@@ -752,29 +818,38 @@ private class PressableView: NSView {
     }
 
     override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted {
-            noteFocusRingMaskChanged()
-            needsDisplay = true
+        // Tab/Shift-Tab traversal reaches here during the key-down event;
+        // programmatic transfer after keyboard activation arrives with
+        // modality already set. Initial/mouse focus stays ring-free.
+        if NSApp.currentEvent?.type == .keyDown {
+            KeyboardFocusVisibility.isKeyboard = true
         }
+        let accepted = super.becomeFirstResponder()
+        if accepted { refreshFocusRing() }
         return accepted
     }
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned {
-            noteFocusRingMaskChanged()
-            needsDisplay = true
-        }
+        if resigned { refreshFocusRing() }
         return resigned
     }
 
-    override var focusRingMaskBounds: NSRect { bounds }
+    func refreshFocusRing() {
+        needsDisplay = true
+    }
 
-    override func drawFocusRingMask() {
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1),
-                     xRadius: hoverCornerRadius,
-                     yRadius: hoverCornerRadius).fill()
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard KeyboardFocusVisibility.isKeyboard,
+              window?.firstResponder === self else { return }
+        let ring = NSBezierPath(
+            roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5),
+            xRadius: hoverCornerRadius,
+            yRadius: hoverCornerRadius)
+        ring.lineWidth = 3
+        NSColor.keyboardFocusIndicatorColor.setStroke()
+        ring.stroke()
     }
 
     override func updateTrackingAreas() {
@@ -881,6 +956,17 @@ final class HoverButton: NSButton {
     private var hoverArea: NSTrackingArea?
     private var isHovering = false
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        // Manual keyboard-only ring; see PressableView.
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        focusRingType = .none
+    }
+
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + horizontalPadding * 2,
@@ -901,6 +987,45 @@ final class HoverButton: NSButton {
         addCursorRect(visibleRect, cursor: .pointingHand)
     }
 
+    override func mouseDown(with event: NSEvent) {
+        KeyboardFocusVisibility.isKeyboard = false
+        refreshFocusRing()
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        KeyboardFocusVisibility.isKeyboard = true
+        refreshFocusRing()
+        super.keyDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        if NSApp.currentEvent?.type == .keyDown {
+            KeyboardFocusVisibility.isKeyboard = true
+        }
+        let accepted = super.becomeFirstResponder()
+        if accepted { refreshFocusRing() }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { refreshFocusRing() }
+        return resigned
+    }
+
+    func refreshFocusRing() {
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        let showsRing = KeyboardFocusVisibility.isKeyboard
+            && window?.firstResponder === self
+        layer?.borderWidth = showsRing ? 3 : 0
+        layer?.borderColor = showsRing
+            ? NSColor.keyboardFocusIndicatorColor.cgColor
+            : NSColor.clear.cgColor
+        needsDisplay = true
+    }
+
     override func mouseEntered(with event: NSEvent) {
         isHovering = true
         updateHoverBackground()
@@ -915,7 +1040,10 @@ final class HoverButton: NSButton {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            // Convenience initializers may not funnel through init(frame:).
+            focusRingType = .none
             updateHoverBackground()
+            refreshFocusRing()
             DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
         } else if isHovering {
             isHovering = false
@@ -944,6 +1072,7 @@ final class HoverButton: NSButton {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateHoverBackground()
+        refreshFocusRing()
     }
 
     private func updateHoverBackground() {
