@@ -1006,8 +1006,9 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
             if (CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
                 CFDictionaryRef dict = (CFDictionaryRef)prop;
                 double v = 0.0;
-                if (mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("Device Utilization %")), &v)) {
-                    m->snap.gpuUsage = mm_clamp(v, 0.0, 100.0);
+                if (mm_cfnumber_to_double(CFDictionaryGetValue(dict, CFSTR("Device Utilization %")), &v) &&
+                    isfinite(v) && v >= 0.0 && v <= 100.0) {
+                    m->snap.gpuUsage = v;
                     found = true;
                 }
             }
@@ -1017,11 +1018,11 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
     m->snap.gpuAvailable = found;
     mm_log_availability(&m->logged_gpu_ok, found, "GPU utilization");
     if (!found) m->snap.gpuUsage = 0.0;
-    // Do not record the fallback 0.0 as a real GPU sample. The live value
-    // remains unavailable (gpuAvailable=false); retaining the last valid
-    // history points is preferable to drawing a fabricated idle reading.
-    if (push_history && found) {
-        mm_history_push(m->snap.gpuHistory, &m->snap.gpuHistoryCount, m->snap.gpuUsage);
+    // Preserve the 2s timeline: NaN marks an unavailable sample, not 0% GPU use.
+    // SparklineView renders these sentinels as gaps in the history line.
+    if (push_history) {
+        mm_history_push(m->snap.gpuHistory, &m->snap.gpuHistoryCount,
+                        found ? m->snap.gpuUsage : NAN);
     }
 }
 
