@@ -196,12 +196,6 @@ static bool mm_power_value_is_valid(bool has_value, double watts) {
     return has_value && isfinite(watts) && watts > 0.0;
 }
 
-static int mm_power_severity_for_watts(double watts) {
-    if (watts >= MM_POWER_HOT_W) return MM_POWER_SEVERITY_HOT;
-    if (watts >= MM_POWER_WARN_W) return MM_POWER_SEVERITY_WARN;
-    return MM_POWER_SEVERITY_NORMAL;
-}
-
 MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
                                           double smc_system_power_w,
                                           bool has_soc_power,
@@ -210,7 +204,6 @@ MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
         .available = false,
         .source = MM_POWER_SOURCE_NONE,
         .watts = 0.0,
-        .severity = MM_POWER_SEVERITY_UNAVAILABLE,
     };
     if (mm_power_value_is_valid(has_smc_system_power, smc_system_power_w)) {
         presentation.available = true;
@@ -220,10 +213,7 @@ MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
         presentation.available = true;
         presentation.source = MM_POWER_SOURCE_SOC_IOREPORT;
         presentation.watts = soc_power_w;
-    } else {
-        return presentation;
     }
-    presentation.severity = mm_power_severity_for_watts(presentation.watts);
     return presentation;
 }
 

@@ -219,7 +219,7 @@ final class DashboardViewController: NSViewController {
         storageSection.setAccessibilityValueIfChanged("Storage status unavailable")
 
         // 4: Compact Power & Thermal row -> Power detail
-        powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.good, size: 12.5)
+        powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 12.5)
         powerValueLabel = makeLabel("Power --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
         powerSubLabel = makeLabel("--°C · Normal", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
                                   color: Theme.secondaryText)
@@ -779,20 +779,22 @@ final class DashboardViewController: NSViewController {
                 : "Storage volume unavailable")
 
         // Power & Thermal: shared presentation (SMC whole-system
-        // preferred, SoC package fallback) with value-based severity
-        // for either source; unavailable is neutral, never green.
+        // preferred, SoC package fallback). Color follows Apple's
+        // thermal state only; wattage never implies severity.
         let power = m.powerPresentation
-        powerIcon.setTint(Theme.powerColor(severity: power.severity))
+        let thermalState = ProcessInfo.processInfo.thermalState
+        powerIcon.setTint(Theme.powerColor(available: power.available,
+                                           thermalState: thermalState))
         powerValueLabel.setText(power.available
             ? format("%@ %.1fW", power.label, power.watts)
             : "Power --W")
 
-        let thermal = Theme.thermalStatus()
+        let thermal = Theme.thermalStatus(thermalState)
         var subParts: [String] = []
         if m.hasFan { subParts.append(format("%.0f RPM", m.fanRPM)) }
         subParts.append(thermal.label)
         powerSubLabel.setText(subParts.joined(separator: " · "))
-        powerSubLabel.setColor(thermal.label == "Normal" ? Theme.secondaryText : thermal.color)
+        powerSubLabel.setColor(thermal.color)
         powerSection.setAccessibilityValueIfChanged(
             (power.available
                 ? format("%@ %.1f W", power.label, power.watts)

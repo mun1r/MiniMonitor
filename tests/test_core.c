@@ -85,7 +85,6 @@ static void test_power_presentation(void) {
     MMPowerPresentation p = mm_power_presentation(true, 13.3, true, 7.7);
     assert(p.available && p.source == MM_POWER_SOURCE_SYSTEM_SMC);
     assert_near(p.watts, 13.3, 1e-9);
-    assert(p.severity == MM_POWER_SEVERITY_NORMAL);
     assert(strcmp(mm_power_source_label(p.source), "System") == 0);
     assert(strcmp(mm_power_source_compact_label(p.source), "Sys") == 0);
 
@@ -106,28 +105,16 @@ static void test_power_presentation(void) {
     // Neither source: unavailable on every surface, never 0 W.
     p = mm_power_presentation(false, 0.0, false, 0.0);
     assert(!p.available && p.source == MM_POWER_SOURCE_NONE);
-    assert(p.severity == MM_POWER_SEVERITY_UNAVAILABLE);
     assert(strcmp(mm_power_source_label(p.source), "Power") == 0);
     assert(strcmp(mm_power_source_compact_label(p.source), "Pwr") == 0);
     assert(strcmp(mm_power_source_label(99), "Power") == 0);
     assert(strcmp(mm_power_source_compact_label(-1), "Pwr") == 0);
 
-    // 18/28 W load bands apply to the labeled headline figure from
-    // either source (SMC is no longer always green), boundaries incl.
-    assert(mm_power_presentation(true, 17.999, false, 0.0).severity ==
-           MM_POWER_SEVERITY_NORMAL);
-    assert(mm_power_presentation(true, 18.0, false, 0.0).severity ==
-           MM_POWER_SEVERITY_WARN);
-    assert(mm_power_presentation(true, 27.999, false, 0.0).severity ==
-           MM_POWER_SEVERITY_WARN);
-    assert(mm_power_presentation(true, 28.0, false, 0.0).severity ==
-           MM_POWER_SEVERITY_HOT);
-    assert(mm_power_presentation(false, 0.0, true, 17.999).severity ==
-           MM_POWER_SEVERITY_NORMAL);
-    assert(mm_power_presentation(false, 0.0, true, 18.0).severity ==
-           MM_POWER_SEVERITY_WARN);
-    assert(mm_power_presentation(false, 0.0, true, 28.0).severity ==
-           MM_POWER_SEVERITY_HOT);
+    // High wattage is still just a labeled reading: presentation has
+    // no watt-derived severity (UI color comes from thermal state).
+    p = mm_power_presentation(true, 65.0, false, 0.0);
+    assert(p.available && p.source == MM_POWER_SOURCE_SYSTEM_SMC);
+    assert_near(p.watts, 65.0, 1e-9);
 
     // History labels name the chart source and its ~5-6 min span.
     assert(strstr(mm_power_history_label(MM_POWER_SOURCE_SYSTEM_SMC),

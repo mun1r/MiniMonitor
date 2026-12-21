@@ -261,28 +261,17 @@ bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
 // Shared headline-power presentation (pure logic, unit-tested). SMC PSTR
 // (whole-system) is preferred; IOReport/CLPC SoC package is the fallback.
 // A source flagged available but carrying a non-finite or non-positive
-// value is treated as unavailable. The 18/28 W bands are the UI load
-// bands MiniMonitor already used for SoC package power, now applied to
-// whichever labeled headline figure is shown; they are not thermal or
-// safety limits, and whole-system power reaches them sooner than SoC
-// package power because it includes the rest of the machine.
+// value is treated as unavailable. Wattage deliberately carries no
+// severity: Apple publishes no warning/hot watt thresholds for this
+// machine, so the UI colors Power from ProcessInfo.ThermalState instead.
 #define MM_POWER_SOURCE_NONE        0
 #define MM_POWER_SOURCE_SYSTEM_SMC  1
 #define MM_POWER_SOURCE_SOC_IOREPORT 2
-
-#define MM_POWER_SEVERITY_UNAVAILABLE 0
-#define MM_POWER_SEVERITY_NORMAL      1
-#define MM_POWER_SEVERITY_WARN        2
-#define MM_POWER_SEVERITY_HOT         3
-
-#define MM_POWER_WARN_W 18.0
-#define MM_POWER_HOT_W  28.0
 
 typedef struct {
     bool   available;
     int    source;    // MM_POWER_SOURCE_*
     double watts;     // 0 when unavailable; UI must show "--", never 0 W
-    int    severity;  // MM_POWER_SEVERITY_*
 } MMPowerPresentation;
 
 MMPowerPresentation mm_power_presentation(bool has_smc_system_power,

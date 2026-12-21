@@ -45,8 +45,8 @@ extension MMMonitorSnapshot {
     var topCPUProcesses: [MMProcessItem] { processes(topCPU, count: topCPUCount) }
     var topRAMProcesses: [MMProcessItem] { processes(topRAM, count: topRAMCount) }
 
-    /// Shared headline-power presentation (source selection, label, and
-    /// severity from the pure C logic in CoreHelpers.c). Menu bar,
+    /// Shared headline-power presentation (source selection and label
+    /// from the pure C logic in CoreHelpers.c). Menu bar,
     /// overview, and Power detail all render this same value so they
     /// cannot disagree about which source a wattage came from.
     var powerPresentation: PowerPresentation {
@@ -92,13 +92,11 @@ struct PowerPresentation {
     let available: Bool
     let source: Int32
     let watts: Double
-    let severity: Int32
 
     init(_ presentation: MMPowerPresentation) {
         available = presentation.available
         source = presentation.source
         watts = presentation.watts
-        severity = presentation.severity
     }
 
     /// "System" / "SoC" / "Power" (unavailable).

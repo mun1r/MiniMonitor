@@ -1474,7 +1474,7 @@ final class PowerDetailView: NSView {
         systemValueLabel.alignment = .right
 
         powerChart = SparklineView()
-        powerChart.lineColor = Theme.good
+        powerChart.lineColor = Theme.secondaryText
         powerChart.autoScale = true
         powerChart.autoScaleFloor = 5.0
         powerChart.showScaleLabel = true
@@ -1548,16 +1548,20 @@ final class PowerDetailView: NSView {
         // history's own locked source, which may lag the headline
         // while that source is failing toward the relock bound.
         let power = m.powerPresentation
-        let powerAccent = Theme.powerColor(severity: power.severity)
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let powerAccent = Theme.powerColor(available: power.available,
+                                           thermalState: thermalState)
         systemTitleLabel.setText(power.label)
         systemValueLabel.setText(power.available
             ? format("%.1f W", power.watts) : "-- W")
         systemIcon.setTint(powerAccent)
-        powerChart.lineColor = power.available ? powerAccent : Theme.storage
+        powerChart.lineColor = powerAccent
         systemValueLabel.toolTip = power.available ? nil
             : "SMC System and SoC package readings unavailable"
         historyLabel.setText(m.powerHistoryLabel)
-        powerChart.setAccessibilityLabel(m.powerHistoryLabel)
+        powerChart.setAccessibilityLabel(
+            m.powerHistoryLabel + ", thermal pressure "
+                + Theme.thermalStatus(thermalState).label)
         powerChart.update(values: m.powerPoints)
 
         breakdownTitleLabel.setText(m.hasSystemPower
@@ -1598,7 +1602,7 @@ final class PowerDetailView: NSView {
             fanValueLabel.toolTip = "Fan reading unavailable"
         }
 
-        let thermal = Theme.thermalStatus()
+        let thermal = Theme.thermalStatus(thermalState)
         thermalValueLabel.setText(thermal.label)
         thermalValueLabel.setColor(thermal.color)
     }
