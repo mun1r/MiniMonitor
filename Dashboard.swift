@@ -377,7 +377,8 @@ final class DashboardViewController: NSViewController {
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.isHidden = true
 
-        for section in [headerRow, makeDivider(), overviewBody, detailContainer, footerDivider, footerRow] {
+        let sections: [NSView] = [headerRow, makeDivider(), overviewBody, detailContainer, footerDivider, footerRow]
+        for section in sections {
             outer.addArrangedSubview(section)
         }
         outer.setCustomSpacing(8, after: footerDivider)

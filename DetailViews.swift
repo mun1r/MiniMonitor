@@ -533,8 +533,8 @@ final class DiskDetailView: NSView {
         usedPctLabel = makeLabel("0% used", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold))
         availLabel = makeLabel("0 GB available", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         availLabel.alignment = .right
-        usedTotalLabel = makeLabel("0 GB / 0 GB", font: .monospacedDigitSystemFont(ofSize: 10.5), color: Theme.secondaryText)
-        purgeableLabel = makeLabel("0 GB purgeable", font: .monospacedDigitSystemFont(ofSize: 10.5), color: Theme.secondaryText)
+        usedTotalLabel = makeLabel("0 GB / 0 GB", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
+        purgeableLabel = makeLabel("0 GB purgeable", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
         purgeableLabel.alignment = .right
 
         readRateLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
