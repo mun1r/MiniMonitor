@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Setup retry and interface-cache expiry: transient setup failure at
+  login or wake no longer disables a subsystem until relaunch.
+  Sensor enumeration (all mapped IOHID families + SMC key set), the
+  IOReport subscription (including AppleCLPC channels expected on
+  macOS 27), SMC reopen, and fan discovery retry with bounded
+  backoff (10/20/40/80/160 s, capped at 300 s) and promptly after
+  wake; healthy subsystems are not churned, and partial enumeration
+  never replaces a more complete cache. Repeated IOHID enumeration
+  failure recreates the client, and 3 consecutive failed IOReport
+  samples (or a failed first post-wake delta) recreate the
+  subscription, which only primes a new baseline so SoC power stays
+  `--` until a valid delta instead of spiking or going stale. SMC
+  is reopened only when the fundamental `#KEY` probe also fails, fan
+  failure never disables SMC temperature/power, and a fan that stops
+  answering is rediscovered. Interface-type classifications now
+  expire (authoritative Ethernet/Wi-Fi 5 minutes, fallback/`Other`
+  15 s, invalidated on wake) instead of caching fallback `Other`
+  forever, so a late-registering USB/Thunderbolt Ethernet appears
+  without relaunch while Ethernet stays primary with Wi-Fi alongside.
+
 - Speed test hardening: `networkQuality -c` stdout/stderr are now
   drained concurrently with bounded capture (1 MB / 64 KB retained,
   excess discarded) instead of an unread stderr pipe that could block

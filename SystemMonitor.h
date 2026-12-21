@@ -338,6 +338,73 @@ MMPowerHistoryDecision mm_power_history_state_update(
     MMPowerHistoryState *state, bool power_updated,
     bool has_smc_system_power, double smc_system_power_w,
     bool has_soc_power, double soc_power_w);
+
+// Setup-retry backoff (pure logic, unit-tested). A failed subsystem is
+// retried after 10/20/40/80/160 s, capped at 300 s, instead of every
+// sampler tick or never again. Wake forces the next attempt due without
+// forgetting the failure count, so a still-broken subsystem backs off
+// again after that prompt post-wake attempt. Success resets the state.
+typedef struct {
+    int    consecutive_failures;
+    double next_attempt_uptime; // CLOCK_UPTIME_RAW seconds; 0 = due now
+} MMSetupRetryState;
+
+void mm_setup_retry_state_init(MMSetupRetryState *state);
+double mm_setup_retry_delay_seconds(int consecutive_failures);
+bool mm_setup_retry_due(const MMSetupRetryState *state, double now_uptime);
+// Record a failed attempt at `now_uptime`; returns the delay until the
+// next attempt is due.
+double mm_setup_retry_record_failure(MMSetupRetryState *state,
+                                     double now_uptime);
+void mm_setup_retry_record_success(MMSetupRetryState *state);
+void mm_setup_retry_force_due(MMSetupRetryState *state);
+
+// Interface-type cache (pure logic, unit-tested). Authoritative
+// SystemConfiguration classifications (Ethernet/Wi-Fi/cellular) are
+// cached for 5 minutes; fallback classifications and "Other" only for
+// 15 s, so a USB/Thunderbolt Ethernet that appears before its
+// SystemConfiguration entry is ready is reclassified promptly instead
+// of being locked to Other until relaunch, and a BSD name reused by a
+// different adapter is revalidated. Wake invalidates the whole cache.
+#define MM_INTERFACE_TYPE_CACHE_SIZE        8
+#define MM_INTERFACE_TYPE_POSITIVE_TTL_SECONDS 300.0
+#define MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS 15.0
+
+typedef enum {
+    MM_INTERFACE_TYPE_UNKNOWN  = 0,
+    MM_INTERFACE_TYPE_WIFI     = 1,
+    MM_INTERFACE_TYPE_ETHERNET = 2,
+    MM_INTERFACE_TYPE_CELLULAR = 3,
+    MM_INTERFACE_TYPE_OTHER    = 4,
+} MMNetInterfaceType;
+
+typedef struct {
+    char   name[32];
+    int    type; // MMNetInterfaceType
+    bool   authoritative;
+    double expires_uptime;
+} MMInterfaceTypeCacheEntry;
+
+typedef struct {
+    MMInterfaceTypeCacheEntry entries[MM_INTERFACE_TYPE_CACHE_SIZE];
+    int                       next;
+} MMInterfaceTypeCache;
+
+void mm_interface_type_cache_init(MMInterfaceTypeCache *cache);
+void mm_interface_type_cache_invalidate(MMInterfaceTypeCache *cache);
+// True (and *out_type set) only for an unexpired entry. Expired entries
+// are cleared so a stale classification is never returned.
+bool mm_interface_type_cache_lookup(MMInterfaceTypeCache *cache,
+                                    const char *bsd_name, double now_uptime,
+                                    MMNetInterfaceType *out_type);
+// Unknown is never stored. `authoritative` means the type came from a
+// SystemConfiguration entry for this BSD name, not from a fallback
+// guess (CoreWLAN Wi-Fi name, pdp_ip prefix, or no entry at all).
+void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
+                                   const char *bsd_name,
+                                   MMNetInterfaceType type,
+                                   bool authoritative, double now_uptime);
+
 void mm_format_rate(double bps, char *buf, size_t len);
 // networkQuality throughput validation/formatting (pure logic, unit-tested).
 // The man page defines dl_throughput/ul_throughput in bits per second.

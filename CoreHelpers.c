@@ -303,6 +303,122 @@ MMPowerHistoryDecision mm_power_history_state_update(
     return decision;
 }
 
+void mm_setup_retry_state_init(MMSetupRetryState *state) {
+    if (!state) return;
+    state->consecutive_failures = 0;
+    state->next_attempt_uptime = 0.0;
+}
+
+double mm_setup_retry_delay_seconds(int consecutive_failures) {
+    if (consecutive_failures <= 0) return 0.0;
+    // 10, 20, 40, 80, 160, then capped at 300 s: prompt recovery from
+    // a transient launch/wake failure without churning expensive setup
+    // (SMC key enumeration, IOReport subscription) every sampler tick
+    // when a subsystem is permanently unavailable.
+    double delay = 10.0;
+    for (int i = 1; i < consecutive_failures && delay < 300.0; i++) {
+        delay *= 2.0;
+    }
+    return delay > 300.0 ? 300.0 : delay;
+}
+
+bool mm_setup_retry_due(const MMSetupRetryState *state, double now_uptime) {
+    if (!state || !isfinite(now_uptime)) return false;
+    return now_uptime >= state->next_attempt_uptime;
+}
+
+double mm_setup_retry_record_failure(MMSetupRetryState *state,
+                                     double now_uptime) {
+    if (!state || !isfinite(now_uptime)) return 0.0;
+    if (state->consecutive_failures < 0) state->consecutive_failures = 0;
+    if (state->consecutive_failures < 1000000) {
+        state->consecutive_failures++;
+    }
+    double delay = mm_setup_retry_delay_seconds(state->consecutive_failures);
+    state->next_attempt_uptime = now_uptime + delay;
+    return delay;
+}
+
+void mm_setup_retry_record_success(MMSetupRetryState *state) {
+    mm_setup_retry_state_init(state);
+}
+
+void mm_setup_retry_force_due(MMSetupRetryState *state) {
+    if (!state) return;
+    if (state->consecutive_failures < 0) state->consecutive_failures = 0;
+    state->next_attempt_uptime = 0.0;
+}
+
+void mm_interface_type_cache_init(MMInterfaceTypeCache *cache) {
+    if (!cache) return;
+    memset(cache, 0, sizeof(*cache));
+}
+
+void mm_interface_type_cache_invalidate(MMInterfaceTypeCache *cache) {
+    mm_interface_type_cache_init(cache);
+}
+
+bool mm_interface_type_cache_lookup(MMInterfaceTypeCache *cache,
+                                    const char *bsd_name, double now_uptime,
+                                    MMNetInterfaceType *out_type) {
+    if (out_type) *out_type = MM_INTERFACE_TYPE_UNKNOWN;
+    if (!cache || !bsd_name || bsd_name[0] == '\0' ||
+        !isfinite(now_uptime)) {
+        return false;
+    }
+    for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE; i++) {
+        MMInterfaceTypeCacheEntry *entry = &cache->entries[i];
+        if (entry->type == MM_INTERFACE_TYPE_UNKNOWN ||
+            strcmp(entry->name, bsd_name) != 0) {
+            continue;
+        }
+        if (now_uptime >= entry->expires_uptime) {
+            memset(entry, 0, sizeof(*entry));
+            return false;
+        }
+        if (out_type) *out_type = (MMNetInterfaceType)entry->type;
+        return true;
+    }
+    return false;
+}
+
+void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
+                                   const char *bsd_name,
+                                   MMNetInterfaceType type,
+                                   bool authoritative, double now_uptime) {
+    if (!cache || !bsd_name || bsd_name[0] == '\0' ||
+        type == MM_INTERFACE_TYPE_UNKNOWN || !isfinite(now_uptime)) {
+        return;
+    }
+    // "Other" is never trusted for long, even from SystemConfiguration:
+    // it is exactly the classification a not-yet-registered adapter
+    // would get, and it must not lock out Ethernet detection.
+    bool positive = authoritative && type != MM_INTERFACE_TYPE_OTHER;
+    double ttl = positive ? MM_INTERFACE_TYPE_POSITIVE_TTL_SECONDS
+                          : MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS;
+    MMInterfaceTypeCacheEntry *slot = NULL;
+    for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE; i++) {
+        if (cache->entries[i].type != MM_INTERFACE_TYPE_UNKNOWN &&
+            strcmp(cache->entries[i].name, bsd_name) == 0) {
+            slot = &cache->entries[i];
+            break;
+        }
+    }
+    if (!slot) {
+        if (cache->next < 0 || cache->next >= MM_INTERFACE_TYPE_CACHE_SIZE) {
+            cache->next = 0;
+        }
+        slot = &cache->entries[cache->next];
+        cache->next = (cache->next + 1) % MM_INTERFACE_TYPE_CACHE_SIZE;
+    }
+    memset(slot, 0, sizeof(*slot));
+    strncpy(slot->name, bsd_name, sizeof(slot->name) - 1);
+    slot->name[sizeof(slot->name) - 1] = '\0';
+    slot->type = (int)type;
+    slot->authoritative = authoritative;
+    slot->expires_uptime = now_uptime + ttl;
+}
+
 void mm_format_rate(double bps, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(bps) || bps < 0.0) bps = 0.0;

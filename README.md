@@ -106,4 +106,17 @@ code signature are gitignored build output.
   overview/menu-bar CPU temperature is the hotter P/E hotspot, so it
   reads higher than the old SoC-die average. Fan speed is AppleSMC;
   all sensor access is private/read-only with graceful fallback.
+- Setup that can fail transiently at login or wake recovers without a
+  relaunch: sensor enumeration (IOHID families + SMC keys), the
+  IOReport subscription (including expected AppleCLPC channels), SMC
+  reopen, and fan discovery retry with bounded backoff (10/20/40/80/
+  160 s, capped at 300 s) and promptly after wake, while healthy
+  subsystems are not churned. Fan failure never disables SMC
+  temperature/power, and a recreated IOReport subscription only
+  primes a new baseline, so SoC power stays `--` until a valid delta
+  exists instead of showing a spike or stale value. Interface-type
+  classifications are cached briefly (authoritative Ethernet/Wi-Fi
+  5 minutes; fallback/`Other` 15 s, invalidated on wake), so a
+  USB/Thunderbolt Ethernet registered late by SystemConfiguration
+  still appears, with Ethernet primary and Wi-Fi shown alongside.
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.

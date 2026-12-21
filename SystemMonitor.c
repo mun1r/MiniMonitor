@@ -236,6 +236,18 @@ struct MMSystemMonitor {
     double   last_sensor_setup_uptime;
     double   last_fan_setup_uptime;
     double   last_gpu_retry_uptime;
+    // Bounded-backoff retry state for setup that can fail transiently
+    // at launch/wake (sensor enumeration, IOReport subscription, SMC
+    // reopen, fan discovery). Healthy subsystems are not churned.
+    MMSetupRetryState sensor_setup_retry;
+    MMSetupRetryState ioreport_setup_retry;
+    MMSetupRetryState smc_reopen_retry;
+    MMSetupRetryState fan_setup_retry;
+    int               hid_enumerate_failures;
+    bool              hid_wake_recovery_pending;
+    int               smc_power_failures;
+    int               fan_read_failures;
+    MMInterfaceTypeCache interface_type_cache;
 
     // Disk live I/O per-driver state (session baselines captured at launch
     // for drives present then; later drives baseline at first sight).
@@ -258,6 +270,7 @@ struct MMSystemMonitor {
     // Cached temperature sensors (exact-match mapping, see CoreHelpers.c).
     // IOHID: PMU tdie (SoC/PMU die), PMU2 tdie (separate family), NAND.
     // SMC: mapped T* keys enumerated via #KEY + key-by-index, info cached.
+    void                    *hid_lib;
     CFTypeRef                hid_client;
     MMIOHIDCopyServicesFunc  hid_copy_services;
     MMIOHIDCopyPropertyFunc  hid_copy_property;
@@ -276,6 +289,7 @@ struct MMSystemMonitor {
     MMTempSmoother           p_rep_smooth;
 
     // IOReport Energy Model subscription (SoC power on desktop)
+    void                                  *ioreport_lib;
     void                                  *ioreport_subscription;
     CFMutableDictionaryRef                 ioreport_subbed_channels;
     CFDictionaryRef                        ioreport_prev_sample;
@@ -286,6 +300,9 @@ struct MMSystemMonitor {
     MMIOReportChannelGetStringFunc         ioreport_channel_unit;
     MMIOReportChannelGetStringFunc         ioreport_channel_group;
     bool                                   ioreport_has_clpc;
+    bool                                   ioreport_clpc_expected_missing;
+    int                                    ioreport_sample_failures;
+    bool                                   ioreport_wake_recovery_pending;
     MMIOReportSimpleGetIntegerValueFunc    ioreport_simple_value;
 };
 
@@ -484,26 +501,40 @@ static CFMutableDictionaryRef mm_make_clpc_channel(uint64_t driver_id,
 }
 
 // Append this M4's CLPC aggregate channels to the desired subscription
-// dictionary. Returns how many were appended (0 = not macOS 27, unknown
-// driver, or no AppleCLPC service; the caller then relies on Energy Model
-// plus the plausibility gate, never on guessed counters).
-static int mm_append_clpc_channels(CFMutableDictionaryRef desired) {
+// dictionary. Returns how many were appended. *out_expected_missing is
+// true only when CLPC should exist on this machine (macOS 27, service
+// absent/unreadable, or channel creation incomplete) so setup retry is
+// worthwhile; an unknown CLPC driver bundle is not expected-missing,
+// because recreating the subscription would never map its counters.
+// The caller then relies on Energy Model plus the plausibility gate,
+// never on guessed counters.
+static int mm_append_clpc_channels(CFMutableDictionaryRef desired,
+                                   bool *out_expected_missing) {
+    if (out_expected_missing) *out_expected_missing = false;
     int os_major = mm_os_major_version();
     if (os_major != 27) return 0;
     CFMutableDictionaryRef matching = IOServiceMatching("AppleCLPC");
-    if (!matching) return 0;
+    if (!matching) {
+        if (out_expected_missing) *out_expected_missing = true;
+        return 0;
+    }
     io_iterator_t iterator = 0;
     if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iterator) !=
             KERN_SUCCESS ||
         iterator == 0) {
+        if (out_expected_missing) *out_expected_missing = true;
         return 0;
     }
     static const char *const kNames[6] = {
         "CPU Energy", "GPU Energy", "ANE", "DRAM", "DCS", "Package Energy",
     };
     int appended = 0;
+    bool saw_service = false;
+    bool saw_unreadable_service = false;
+    bool saw_mapped_driver = false;
     io_service_t service;
     while (appended == 0 && (service = IOIteratorNext(iterator)) != 0) {
+        saw_service = true;
         uint64_t driver_id = 0;
         CFMutableDictionaryRef props = NULL;
         bool have_props =
@@ -523,9 +554,11 @@ static int mm_append_clpc_channels(CFMutableDictionaryRef desired) {
                 mapped = mm_clpc_m4_energy_ids(bundle_text, os_major, ids);
             }
         }
+        if (!have_props) saw_unreadable_service = true;
         if (props) CFRelease(props);
         IOObjectRelease(service);
         if (!mapped) continue;
+        saw_mapped_driver = true;
 
         CFArrayRef existing = (CFArrayRef)CFDictionaryGetValue(
             desired, CFSTR("IOReportChannels"));
@@ -551,6 +584,10 @@ static int mm_append_clpc_channels(CFMutableDictionaryRef desired) {
         CFRelease(channels);
     }
     IOObjectRelease(iterator);
+    if (out_expected_missing && appended < 6 &&
+        (!saw_service || saw_unreadable_service || saw_mapped_driver)) {
+        *out_expected_missing = true;
+    }
     return appended;
 }
 
@@ -561,30 +598,41 @@ static void mm_clear_soc_power(MMSystemMonitor *m) {
     m->snap.anePowerW = m->snap.dramPowerW = 0.0;
 }
 
-static void mm_setup_ioreport(MMSystemMonitor *m);
-static void mm_setup_smc(MMSystemMonitor *m);
+static bool mm_setup_ioreport(MMSystemMonitor *m);
+static bool mm_ensure_ioreport(MMSystemMonitor *m, double now_uptime);
+static void mm_teardown_ioreport(MMSystemMonitor *m);
+static bool mm_setup_smc(MMSystemMonitor *m);
+static bool mm_sensor_setup_complete(MMSystemMonitor *m);
 static bool mm_smc_read_cached_value(MMSystemMonitor *m, const MMSMCTempKey *entry,
                                      double *out_value);
 
-// Create the private IOHID temperature client once. Enumeration of the
+// Create the private IOHID temperature client. Enumeration of the
 // exact-match services is separate (mm_enumerate_hid_temp) so it can be
-// retried/repeated without recreating the client.
-static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
-    if (m->hid_client) return;
-    void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-    if (!handle) {
-        const char *err = dlerror();
-        os_log_info(mm_log(), "IOKit dlopen failed for IOHID temperature: %{public}s",
-                    err ? err : "unknown");
-        return;
+// retried/repeated without recreating the client; the client itself is
+// recreated only after repeated enumeration failure or a failed first
+// post-wake enumeration, in case the service objects were recreated
+// across sleep. The dlopen handle is stored once so retries do not
+// leak a new handle reference each time.
+static bool mm_setup_hid_temp_client(MMSystemMonitor *m) {
+    if (m->hid_client) return true;
+    if (!m->hid_lib) {
+        m->hid_lib = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit",
+                            RTLD_LAZY);
+        if (!m->hid_lib) {
+            const char *err = dlerror();
+            os_log_info(mm_log(),
+                        "IOKit dlopen failed for IOHID temperature: %{public}s",
+                        err ? err : "unknown");
+            return false;
+        }
     }
 
-    MMIOHIDCreateFunc create_fn = (MMIOHIDCreateFunc)dlsym(handle, "IOHIDEventSystemClientCreate");
-    MMIOHIDSetMatchingFunc set_matching_fn = (MMIOHIDSetMatchingFunc)dlsym(handle, "IOHIDEventSystemClientSetMatching");
-    m->hid_copy_services = (MMIOHIDCopyServicesFunc)dlsym(handle, "IOHIDEventSystemClientCopyServices");
-    m->hid_copy_property = (MMIOHIDCopyPropertyFunc)dlsym(handle, "IOHIDServiceClientCopyProperty");
-    m->hid_copy_event = (MMIOHIDCopyEventFunc)dlsym(handle, "IOHIDServiceClientCopyEvent");
-    m->hid_get_float_value = (MMIOHIDGetFloatValueFunc)dlsym(handle, "IOHIDEventGetFloatValue");
+    MMIOHIDCreateFunc create_fn = (MMIOHIDCreateFunc)dlsym(m->hid_lib, "IOHIDEventSystemClientCreate");
+    MMIOHIDSetMatchingFunc set_matching_fn = (MMIOHIDSetMatchingFunc)dlsym(m->hid_lib, "IOHIDEventSystemClientSetMatching");
+    m->hid_copy_services = (MMIOHIDCopyServicesFunc)dlsym(m->hid_lib, "IOHIDEventSystemClientCopyServices");
+    m->hid_copy_property = (MMIOHIDCopyPropertyFunc)dlsym(m->hid_lib, "IOHIDServiceClientCopyProperty");
+    m->hid_copy_event = (MMIOHIDCopyEventFunc)dlsym(m->hid_lib, "IOHIDServiceClientCopyEvent");
+    m->hid_get_float_value = (MMIOHIDGetFloatValueFunc)dlsym(m->hid_lib, "IOHIDEventGetFloatValue");
 
     if (!create_fn || !set_matching_fn || !m->hid_copy_services || !m->hid_copy_property ||
         !m->hid_copy_event || !m->hid_get_float_value) {
@@ -593,35 +641,86 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
         m->hid_copy_property = NULL;
         m->hid_copy_event = NULL;
         m->hid_get_float_value = NULL;
-        return;
+        return false;
     }
 
     CFTypeRef client = create_fn(kCFAllocatorDefault);
-    if (!client) return;
+    if (!client) return false;
 
     int page_val = 0xff00, usage_val = 5;
     CFNumberRef page_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &page_val);
     CFNumberRef usage_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &usage_val);
-    const void *keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
-    const void *vals[2] = { page_num, usage_num };
-    CFDictionaryRef matching = CFDictionaryCreate(
-        kCFAllocatorDefault, keys, vals, 2,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-
+    CFDictionaryRef matching = NULL;
+    if (page_num && usage_num) {
+        const void *keys[2] = { CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage") };
+        const void *vals[2] = { page_num, usage_num };
+        matching = CFDictionaryCreate(
+            kCFAllocatorDefault, keys, vals, 2,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
     if (matching) set_matching_fn(client, matching);
     if (matching) CFRelease(matching);
     if (page_num) CFRelease(page_num);
     if (usage_num) CFRelease(usage_num);
+    if (!matching) {
+        // A client without the temperature matching dictionary would
+        // enumerate the wrong services; discard it and retry setup.
+        CFRelease(client);
+        return false;
+    }
     m->hid_client = client;
+    return true;
 }
 
-// Enumerate IOHID temperature services and retain the exact-match mapped
-// ones: "PMU tdie1..14", "PMU2 tdie1..10", "NAND CH0 temp". No substring
-// fallback: tcal/tdev/board sensors are never relabeled as CPU/SoC. On
-// failure the previously cached services are kept.
-static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
-    mm_setup_hid_temp_client(m);
-    if (!m->hid_client || !m->hid_copy_services || !m->hid_copy_property) return false;
+static void mm_teardown_hid_temp_client(MMSystemMonitor *m) {
+    for (int i = 0; i < m->pmu_tdie_count; i++) {
+        if (m->pmu_tdie_services[i]) CFRelease(m->pmu_tdie_services[i]);
+        m->pmu_tdie_services[i] = NULL;
+    }
+    for (int i = 0; i < m->pmu2_tdie_count; i++) {
+        if (m->pmu2_tdie_services[i]) CFRelease(m->pmu2_tdie_services[i]);
+        m->pmu2_tdie_services[i] = NULL;
+    }
+    m->pmu_tdie_count = 0;
+    m->pmu2_tdie_count = 0;
+    if (m->nand_service) CFRelease(m->nand_service);
+    m->nand_service = NULL;
+    if (m->hid_client) CFRelease(m->hid_client);
+    m->hid_client = NULL;
+    // hid_lib and the resolved function pointers are kept for the
+    // recreation attempt; destroy releases the handle last.
+}
+
+static bool mm_hid_temp_complete(MMSystemMonitor *m) {
+    return m->hid_client != NULL &&
+           m->pmu_tdie_count >= MM_MAX_PMU_TDIE &&
+           m->pmu2_tdie_count >= MM_MAX_PMU2_TDIE &&
+           m->nand_service != NULL;
+}
+
+static int mm_expected_smc_temp_key_count(void) {
+    int total = 0;
+    for (int group = 1; group < MM_TEMP_GROUP_COUNT; group++) {
+        total += mm_temp_group_expected_count(group);
+    }
+    return total;
+}
+
+static bool mm_sensor_setup_complete(MMSystemMonitor *m) {
+    return mm_hid_temp_complete(m) && m->smc_conn != 0 &&
+           m->smc_temp_key_count >= mm_expected_smc_temp_key_count();
+}
+
+// One enumeration attempt. Returns true when the service list was
+// obtained, even if the mapped families are incomplete; completeness
+// is mm_hid_temp_complete(). A partial enumeration never replaces a
+// more complete cached family, so a transient short list cannot
+// degrade a working reading.
+static bool mm_enumerate_hid_temp_once(MMSystemMonitor *m) {
+    if (!mm_setup_hid_temp_client(m) || !m->hid_copy_services ||
+        !m->hid_copy_property) {
+        return false;
+    }
 
     CFArrayRef services = m->hid_copy_services(m->hid_client);
     if (!services) return false;
@@ -672,19 +771,59 @@ static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
     }
     CFRelease(services);
 
-    for (int i = 0; i < m->pmu_tdie_count; i++) CFRelease(m->pmu_tdie_services[i]);
-    for (int i = 0; i < m->pmu2_tdie_count; i++) CFRelease(m->pmu2_tdie_services[i]);
-    if (m->nand_service) CFRelease(m->nand_service);
-    memcpy(m->pmu_tdie_services, new_pmu, sizeof(new_pmu));
-    memcpy(m->pmu2_tdie_services, new_pmu2, sizeof(new_pmu2));
-    m->pmu_tdie_count = new_pmu_count;
-    m->pmu2_tdie_count = new_pmu2_count;
-    m->nand_service = new_nand;
+    if (new_pmu_count >= m->pmu_tdie_count) {
+        for (int i = 0; i < m->pmu_tdie_count; i++) CFRelease(m->pmu_tdie_services[i]);
+        memcpy(m->pmu_tdie_services, new_pmu, sizeof(new_pmu));
+        m->pmu_tdie_count = new_pmu_count;
+    } else {
+        for (int i = 0; i < new_pmu_count; i++) CFRelease(new_pmu[i]);
+    }
+    if (new_pmu2_count >= m->pmu2_tdie_count) {
+        for (int i = 0; i < m->pmu2_tdie_count; i++) CFRelease(m->pmu2_tdie_services[i]);
+        memcpy(m->pmu2_tdie_services, new_pmu2, sizeof(new_pmu2));
+        m->pmu2_tdie_count = new_pmu2_count;
+    } else {
+        for (int i = 0; i < new_pmu2_count; i++) CFRelease(new_pmu2[i]);
+    }
+    if (new_nand) {
+        if (m->nand_service) CFRelease(m->nand_service);
+        m->nand_service = new_nand;
+    }
     os_log_info(mm_log(),
                 "IOHID temperature services: PMU tdie %d/%d, PMU2 tdie %d/%d, NAND %{public}s",
-                new_pmu_count, MM_MAX_PMU_TDIE, new_pmu2_count, MM_MAX_PMU2_TDIE,
-                new_nand ? "yes" : "no");
+                m->pmu_tdie_count, MM_MAX_PMU_TDIE, m->pmu2_tdie_count,
+                MM_MAX_PMU2_TDIE, m->nand_service ? "yes" : "no");
     return true;
+}
+
+// Enumerate IOHID temperature services and retain the exact-match mapped
+// ones: "PMU tdie1..14", "PMU2 tdie1..10", "NAND CH0 temp". No substring
+// fallback: tcal/tdev/board sensors are never relabeled as CPU/SoC.
+// Returns true only when every mapped family is present. Repeated
+// failure (or a failed first post-wake attempt) recreates the client
+// once, in case its service objects were recreated across sleep.
+static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
+    bool enumerated = mm_enumerate_hid_temp_once(m);
+    if (enumerated && mm_hid_temp_complete(m)) {
+        m->hid_enumerate_failures = 0;
+        m->hid_wake_recovery_pending = false;
+        return true;
+    }
+
+    m->hid_enumerate_failures++;
+    bool recreate = m->hid_enumerate_failures >= 3 ||
+                    (m->hid_wake_recovery_pending &&
+                     (!enumerated || m->pmu_tdie_count < 7));
+    m->hid_wake_recovery_pending = false;
+    if (!recreate) return false;
+
+    os_log_info(mm_log(), "Recreating IOHID temperature client after failed enumeration");
+    mm_teardown_hid_temp_client(m);
+    m->hid_enumerate_failures = 0;
+    enumerated = mm_enumerate_hid_temp_once(m);
+    if (enumerated && mm_hid_temp_complete(m)) return true;
+    m->hid_enumerate_failures = 1;
+    return false;
 }
 
 // MARK: - Optional On-Demand Process Hash Table
@@ -817,15 +956,27 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->last_sensor_setup_uptime = -1000.0;
     m->last_fan_setup_uptime = -1000.0;
     m->last_gpu_retry_uptime = mm_uptime_seconds();
+    mm_setup_retry_state_init(&m->sensor_setup_retry);
+    mm_setup_retry_state_init(&m->ioreport_setup_retry);
+    mm_setup_retry_state_init(&m->smc_reopen_retry);
+    mm_setup_retry_state_init(&m->fan_setup_retry);
+    mm_interface_type_cache_init(&m->interface_type_cache);
     mm_clear_temp_readings(m);
 
     // gpuAvailable is set by mm_update_gpu once utilization is read.
     m->gpu_service = mm_find_best_gpu_service();
 
+    // Initial setup attempts are recorded in the retry state: a
+    // transient failure at login recovers with bounded backoff instead
+    // of disabling the subsystem until relaunch.
+    double setup_now = mm_uptime_seconds();
     mm_enumerate_hid_temp(m);
     mm_setup_smc(m);
-    m->last_sensor_setup_uptime = mm_uptime_seconds();
-    mm_setup_ioreport(m);
+    m->last_sensor_setup_uptime = setup_now;
+    if (!mm_sensor_setup_complete(m)) {
+        mm_setup_retry_record_failure(&m->sensor_setup_retry, setup_now);
+    }
+    mm_ensure_ioreport(m, setup_now);
     // Capture per-driver session baselines at launch so session totals are
     // since launch for drives present now, even if the Disk page is first
     // opened much later. Rate continuity starts invalidated: the first
@@ -859,17 +1010,10 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
     if (m->gpu_service != 0) IOObjectRelease(m->gpu_service);
     if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
     if (m->host_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self_, m->host_port);
-    for (int i = 0; i < m->pmu_tdie_count; i++) {
-        if (m->pmu_tdie_services[i]) CFRelease(m->pmu_tdie_services[i]);
-    }
-    for (int i = 0; i < m->pmu2_tdie_count; i++) {
-        if (m->pmu2_tdie_services[i]) CFRelease(m->pmu2_tdie_services[i]);
-    }
-    if (m->nand_service) CFRelease(m->nand_service);
-    if (m->hid_client) CFRelease(m->hid_client);
-    if (m->ioreport_prev_sample) CFRelease(m->ioreport_prev_sample);
-    if (m->ioreport_subbed_channels) CFRelease(m->ioreport_subbed_channels);
-    if (m->ioreport_subscription) CFRelease((CFTypeRef)m->ioreport_subscription);
+    mm_teardown_hid_temp_client(m);
+    if (m->hid_lib) dlclose(m->hid_lib);
+    mm_teardown_ioreport(m);
+    if (m->ioreport_lib) dlclose(m->ioreport_lib);
     free(m->net_sysctl_buf);
     free(m->proc_table);
     free(m->pids_buf);
@@ -913,7 +1057,18 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->last_temp_uptime = -1000.0;
     // Sensors may be recreated across sleep/wake: drop stale readings and
     // smoothing, and re-enumerate on the first post-wake temperature update.
+    // Retry backoff does not delay that first post-wake attempt.
     m->last_sensor_setup_uptime = -1000.0;
+    mm_setup_retry_force_due(&m->sensor_setup_retry);
+    mm_setup_retry_force_due(&m->fan_setup_retry);
+    mm_setup_retry_force_due(&m->smc_reopen_retry);
+    m->hid_wake_recovery_pending = true;
+    m->snap.hasFan = false;
+    m->snap.fanRPM = 0.0;
+    m->fan_read_failures = 0;
+    m->smc_power_failures = 0;
+    mm_interface_type_cache_invalidate(&m->interface_type_cache);
+    m->last_ip_uptime = -1000.0;
     mm_clear_temp_readings(m);
     mm_clear_temp_smoothers(m);
     m->last_power_uptime = -1000.0;
@@ -930,6 +1085,12 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
         m->ioreport_prev_sample = NULL;
     }
     m->ioreport_prev_uptime = 0.0;
+    // The subscription itself is kept, but its first post-wake delta
+    // must prove it is still live; a failed/implausible first delta
+    // recreates it promptly instead of waiting out the failure count.
+    mm_setup_retry_force_due(&m->ioreport_setup_retry);
+    m->ioreport_wake_recovery_pending = true;
+    m->ioreport_sample_failures = 0;
     m->proc_gen += 2;
     mm_monitor_reset_histories(m);
 }
@@ -1063,17 +1224,23 @@ static void mm_apply_temp_smoother(MMTempSmoother *smoother, MMTempReading *read
 static void mm_update_temperature(MMSystemMonitor *m) {
     double now = mm_uptime_seconds();
 
-    // Re-enumerate when a primary source is missing (retry at most every
-    // 30 s) and periodically while healthy (15 min), so a sensor list
-    // captured once at launch never locks in a transient failure. Wake
-    // forces this by resetting last_sensor_setup_uptime.
-    bool incomplete = m->smc_conn == 0 || m->smc_temp_key_count == 0 ||
-                      m->pmu_tdie_count < 7;
-    double setup_interval = incomplete ? 30.0 : 900.0;
-    if (now - m->last_sensor_setup_uptime >= setup_interval) {
+    // Re-enumerate with bounded backoff while any mapped family is
+    // missing (IOHID PMU/PMU2/NAND or the full SMC key set) and
+    // periodically while healthy (15 min), so a sensor list captured
+    // once at launch never locks in a transient failure. Wake forces
+    // the next attempt due immediately.
+    bool incomplete = !mm_sensor_setup_complete(m);
+    bool periodic_due = now - m->last_sensor_setup_uptime >= 900.0;
+    if (periodic_due ||
+        (incomplete && mm_setup_retry_due(&m->sensor_setup_retry, now))) {
         m->last_sensor_setup_uptime = now;
         mm_enumerate_hid_temp(m);
         mm_setup_smc(m);
+        if (mm_sensor_setup_complete(m)) {
+            mm_setup_retry_record_success(&m->sensor_setup_retry);
+        } else {
+            mm_setup_retry_record_failure(&m->sensor_setup_retry, now);
+        }
     }
 
     // Start from unavailable: a failed source shows "--", never a stale
@@ -1266,21 +1433,23 @@ static bool mm_smc_key_at_index(io_connect_t conn, uint32_t index, char key_out[
 }
 
 // Enumerate every SMC key (#KEY + key-by-index; 1369 keys on the target
-// machine) and cache key-info for the mapped temperature keys only. A
-// failed/empty enumeration keeps the previous cache.
-static bool mm_enumerate_smc_temp_keys(MMSystemMonitor *m) {
-    if (m->smc_conn == 0) return false;
+// machine) and cache key-info for the mapped temperature keys only.
+// Returns the mapped-key count now cached, or -1 when the fundamental
+// #KEY probe fails (a sign the connection itself may be stale). A
+// partial enumeration never replaces a more complete cached set.
+static int mm_enumerate_smc_temp_keys(MMSystemMonitor *m) {
+    if (m->smc_conn == 0) return -1;
     MMSMCKeyData nkey;
     if (!mm_smc_read_key(m->smc_conn, "#KEY", &nkey) ||
         nkey.keyInfo.dataSize < 4) {
-        return false;
+        return -1;
     }
     // "#KEY" payload is a big-endian uint32 count.
     uint32_t total = ((uint32_t)nkey.bytes[0] << 24) |
                      ((uint32_t)nkey.bytes[1] << 16) |
                      ((uint32_t)nkey.bytes[2] << 8) |
                      (uint32_t)nkey.bytes[3];
-    if (total == 0 || total > 8192) return false;
+    if (total == 0 || total > 8192) return -1;
 
     MMSMCTempKey found[MM_MAX_SMC_TEMP_KEYS];
     int found_count = 0;
@@ -1304,64 +1473,117 @@ static bool mm_enumerate_smc_temp_keys(MMSystemMonitor *m) {
         entry->data_size = data_size;
         entry->group = group;
     }
-    if (found_count == 0) return false;
-    memcpy(m->smc_temp_keys, found, sizeof(found));
-    m->smc_temp_key_count = found_count;
+    if (found_count >= m->smc_temp_key_count && found_count > 0) {
+        memcpy(m->smc_temp_keys, found, sizeof(found));
+        m->smc_temp_key_count = found_count;
+    }
     os_log_info(mm_log(), "SMC temperature keys: %d mapped of %u enumerated",
-                found_count, total);
-    return true;
+                m->smc_temp_key_count, total);
+    return m->smc_temp_key_count;
 }
 
 // Fan discovery only. Failure leaves smc_fan_count = 0 and the SMC
-// connection open for temperature/power.
-static void mm_setup_smc_fan(MMSystemMonitor *m) {
-    m->last_fan_setup_uptime = mm_uptime_seconds();
+// connection open for temperature/power; discovery is retried with
+// bounded backoff from mm_update_fan.
+static bool mm_setup_smc_fan(MMSystemMonitor *m) {
+    double now = mm_uptime_seconds();
+    m->last_fan_setup_uptime = now;
     m->smc_fan_count = 0;
-    if (m->smc_conn == 0) return;
-    double fnum = 0.0;
-    if (!mm_smc_read_float(m->smc_conn, "FNum", &fnum) || fnum < 1.0) return;
-    int count = (int)fnum;
-    if (count > 10) count = 10;
-    m->smc_fan_count = count;
-    for (int i = 0; i < count; i++) {
-        char key[5] = { 'F', (char)('0' + i), 'M', 'x', '\0' };
-        double max_rpm = 0.0;
-        m->smc_fan_max_rpm[i] = 0.0;
-        if (mm_smc_read_float(m->smc_conn, key, &max_rpm) &&
-            max_rpm > 0.0 && max_rpm < 20000.0) {
-            m->smc_fan_max_rpm[i] = max_rpm;
+    bool found = false;
+    if (m->smc_conn != 0) {
+        double fnum = 0.0;
+        if (mm_smc_read_float(m->smc_conn, "FNum", &fnum) && fnum >= 1.0) {
+            int count = (int)fnum;
+            if (count > 10) count = 10;
+            m->smc_fan_count = count;
+            for (int i = 0; i < count; i++) {
+                char key[5] = { 'F', (char)('0' + i), 'M', 'x', '\0' };
+                double max_rpm = 0.0;
+                m->smc_fan_max_rpm[i] = 0.0;
+                if (mm_smc_read_float(m->smc_conn, key, &max_rpm) &&
+                    max_rpm > 0.0 && max_rpm < 20000.0) {
+                    m->smc_fan_max_rpm[i] = max_rpm;
+                }
+            }
+            if (count > 0) m->snap.fanMaxRPM = m->smc_fan_max_rpm[0];
+            found = count > 0;
         }
     }
-    if (count > 0) m->snap.fanMaxRPM = m->smc_fan_max_rpm[0];
+    if (found) {
+        mm_setup_retry_record_success(&m->fan_setup_retry);
+    } else {
+        mm_setup_retry_record_failure(&m->fan_setup_retry, now);
+    }
+    return found;
+}
+
+static bool mm_open_smc(MMSystemMonitor *m) {
+    if (m->smc_conn != 0) return true;
+    io_service_t svc = IOServiceGetMatchingService(
+        MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
+    if (svc == 0) {
+        os_log_info(mm_log(), "AppleSMC service unavailable; SMC sensors disabled");
+        return false;
+    }
+    io_connect_t conn = 0;
+    kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
+    IOObjectRelease(svc);
+    if (kr != KERN_SUCCESS || conn == 0) {
+        os_log_info(mm_log(), "AppleSMC open failed (%d); SMC sensors disabled", kr);
+        return false;
+    }
+    m->smc_conn = conn;
+    return true;
+}
+
+static void mm_close_smc(MMSystemMonitor *m) {
+    if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
+    m->smc_conn = 0;
+    m->smc_fan_count = 0;
+    m->smc_temp_key_count = 0;
+    m->snap.hasFan = false;
+    m->snap.fanRPM = 0.0;
+    m->snap.hasSmcSystemPower = false;
+    m->snap.smcSystemPowerW = 0.0;
+    m->snap.hasAdapterPower = false;
+    m->snap.adapterPowerW = 0.0;
 }
 
 // Open the SMC connection if needed, (re-)enumerate mapped temperature
-// keys, and refresh fan discovery. Safe to call periodically.
-static void mm_setup_smc(MMSystemMonitor *m) {
-    if (m->smc_conn == 0) {
-        io_service_t svc = IOServiceGetMatchingService(
-            MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
-        if (svc == 0) {
-            os_log_info(mm_log(), "AppleSMC service unavailable; SMC sensors disabled");
-            return;
-        }
-        io_connect_t conn = 0;
-        kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
-        IOObjectRelease(svc);
-        if (kr != KERN_SUCCESS || conn == 0) {
-            os_log_info(mm_log(), "AppleSMC open failed (%d); SMC sensors disabled", kr);
-            return;
-        }
-        m->smc_conn = conn;
+// keys, and refresh fan discovery. Safe to call periodically. If the
+// fundamental #KEY probe fails on an existing connection, the
+// connection is reopened once: a recreated AppleSMC service across
+// sleep/wake must not leave temperature/power dead until relaunch.
+// Fan failure never closes the connection. Returns true when the
+// connection is open and the full mapped key set is cached.
+static bool mm_setup_smc(MMSystemMonitor *m) {
+    if (!mm_open_smc(m)) return false;
+    int mapped = mm_enumerate_smc_temp_keys(m);
+    if (mapped < 0) {
+        os_log_info(mm_log(), "SMC #KEY probe failed; reopening AppleSMC connection");
+        mm_close_smc(m);
+        if (!mm_open_smc(m)) return false;
+        mapped = mm_enumerate_smc_temp_keys(m);
     }
-    mm_enumerate_smc_temp_keys(m);
     mm_setup_smc_fan(m);
+    return m->smc_conn != 0 &&
+           mapped >= mm_expected_smc_temp_key_count();
 }
 
 static void mm_update_fan(MMSystemMonitor *m) {
-    if (m->smc_conn != 0 && m->smc_fan_count <= 0 &&
-        mm_uptime_seconds() - m->last_fan_setup_uptime >= 30.0) {
+    double now = mm_uptime_seconds();
+    // Rediscover when no fan is known, and also when a previously
+    // known fan stops answering (3 consecutive failed updates), so a
+    // recreated fan service recovers without relaunch. Bounded by the
+    // fan setup backoff; temperature/power are unaffected either way.
+    bool rediscover = m->smc_conn != 0 &&
+        (m->smc_fan_count <= 0 ||
+         (m->fan_read_failures >= 3 &&
+          now - m->last_fan_setup_uptime >= 30.0)) &&
+        mm_setup_retry_due(&m->fan_setup_retry, now);
+    if (rediscover) {
         mm_setup_smc_fan(m);
+        if (m->smc_fan_count > 0) m->fan_read_failures = 0;
     }
     if (m->smc_conn == 0 || m->smc_fan_count <= 0) {
         m->snap.hasFan = false;
@@ -1387,23 +1609,55 @@ static void mm_update_fan(MMSystemMonitor *m) {
         m->snap.hasFan = true;
         m->snap.fanRPM = best_rpm;
         m->snap.fanMaxRPM = best_max;
+        m->fan_read_failures = 0;
     } else {
         m->snap.hasFan = false;
         m->snap.fanRPM = 0.0;
+        m->fan_read_failures++;
     }
     mm_log_availability(&m->logged_fan_ok, m->snap.hasFan, "Fan speed");
 }
 
 // MARK: - IOReport SoC power (desktop)
 
-static void mm_setup_ioreport(MMSystemMonitor *m) {
-    void *lib = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY | RTLD_LOCAL);
-    if (!lib) {
-        const char *err = dlerror();
-        os_log_info(mm_log(), "libIOReport.dylib unavailable; SoC power disabled: %{public}s",
-                    err ? err : "unknown");
-        return;
+// Release the subscription, its channel dictionary, and the baseline
+// sample exactly once, and clear the SoC snapshot so a recreated
+// subscription never presents the old subscription's last value. The
+// dlopen handle and resolved symbols are kept for the retry attempt;
+// destroy releases the handle last. Ownership of the subscription and
+// sample objects follows the private API's Create naming, as before.
+static void mm_teardown_ioreport(MMSystemMonitor *m) {
+    if (m->ioreport_prev_sample) CFRelease(m->ioreport_prev_sample);
+    m->ioreport_prev_sample = NULL;
+    m->ioreport_prev_uptime = 0.0;
+    if (m->ioreport_subbed_channels) CFRelease(m->ioreport_subbed_channels);
+    m->ioreport_subbed_channels = NULL;
+    if (m->ioreport_subscription) CFRelease((CFTypeRef)m->ioreport_subscription);
+    m->ioreport_subscription = NULL;
+    m->ioreport_has_clpc = false;
+    m->ioreport_clpc_expected_missing = false;
+    mm_clear_soc_power(m);
+}
+
+// Create the IOReport subscription. Returns true when setup is
+// complete: subscription live and CLPC present whenever it is expected
+// on this machine. A subscription without expected CLPC is kept as an
+// Energy Model fallback while mm_ensure_ioreport schedules recreation.
+static bool mm_setup_ioreport(MMSystemMonitor *m) {
+    if (m->ioreport_subscription && m->ioreport_subbed_channels) {
+        return !m->ioreport_clpc_expected_missing;
     }
+    if (!m->ioreport_lib) {
+        m->ioreport_lib = dlopen("/usr/lib/libIOReport.dylib",
+                                 RTLD_LAZY | RTLD_LOCAL);
+        if (!m->ioreport_lib) {
+            const char *err = dlerror();
+            os_log_info(mm_log(), "libIOReport.dylib unavailable; SoC power disabled: %{public}s",
+                        err ? err : "unknown");
+            return false;
+        }
+    }
+    void *lib = m->ioreport_lib;
     MMIOReportCopyChannelsInGroupFunc copy_channels =
         (MMIOReportCopyChannelsInGroupFunc)dlsym(lib, "IOReportCopyChannelsInGroup");
     MMIOReportCreateSubscriptionFunc create_subscription =
@@ -1424,18 +1678,22 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
         !m->ioreport_create_samples_delta || !m->ioreport_channel_name ||
         !m->ioreport_simple_value) {
         os_log_info(mm_log(), "IOReport symbols missing; SoC power disabled");
-        return;
+        return false;
     }
     CFDictionaryRef channels = copy_channels(CFSTR("Energy Model"), NULL, 0, 0, 0);
     if (!channels) {
         os_log_info(mm_log(), "IOReport Energy Model group unavailable");
-        return;
+        return false;
     }
     CFMutableDictionaryRef desired =
         CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
     CFRelease(channels);
-    if (!desired) return;
-    m->ioreport_has_clpc = mm_append_clpc_channels(desired) > 0;
+    if (!desired) return false;
+    bool clpc_expected_missing = false;
+    int clpc_appended = mm_append_clpc_channels(desired,
+                                                &clpc_expected_missing);
+    m->ioreport_has_clpc = clpc_appended > 0;
+    m->ioreport_clpc_expected_missing = clpc_expected_missing;
     os_log_info(mm_log(), "SoC power source: %{public}s",
                 m->ioreport_has_clpc ? "AppleCLPC aggregate reports (macOS 27)"
                                      : "IOReport Energy Model");
@@ -1446,13 +1704,68 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
         if (subbed) CFRelease(subbed);
         if (subscription) CFRelease((CFTypeRef)subscription);
         os_log_info(mm_log(), "IOReportCreateSubscription failed");
-        return;
+        m->ioreport_has_clpc = false;
+        m->ioreport_clpc_expected_missing = false;
+        return false;
     }
     m->ioreport_subscription = subscription;
     m->ioreport_subbed_channels = subbed;
-    // Prime the baseline so the first power update has a delta.
+    // Prime the baseline so the first power update has a delta. If
+    // priming fails, the first update establishes the baseline and
+    // reports unavailable; it never invents a delta from setup time.
     m->ioreport_prev_sample = m->ioreport_create_samples(subscription, subbed, NULL);
     m->ioreport_prev_uptime = mm_uptime_seconds();
+    return !m->ioreport_clpc_expected_missing;
+}
+
+// Ensure a usable subscription exists, retrying failed/incomplete
+// setup with bounded backoff. Returns true when a subscription exists
+// (possibly Energy-Model-only while CLPC recreation is pending).
+static bool mm_ensure_ioreport(MMSystemMonitor *m, double now_uptime) {
+    bool complete = m->ioreport_subscription != NULL &&
+                    m->ioreport_subbed_channels != NULL &&
+                    !m->ioreport_clpc_expected_missing;
+    if (complete) return true;
+    if (!mm_setup_retry_due(&m->ioreport_setup_retry, now_uptime)) {
+        return m->ioreport_subscription != NULL &&
+               m->ioreport_subbed_channels != NULL;
+    }
+    if (m->ioreport_subscription || m->ioreport_subbed_channels) {
+        // Incomplete subscription (expected CLPC missing): recreate it
+        // rather than keeping a fallback that can never gain CLPC.
+        mm_teardown_ioreport(m);
+    }
+    if (mm_setup_ioreport(m)) {
+        mm_setup_retry_record_success(&m->ioreport_setup_retry);
+    } else {
+        mm_setup_retry_record_failure(&m->ioreport_setup_retry, now_uptime);
+    }
+    return m->ioreport_subscription != NULL &&
+           m->ioreport_subbed_channels != NULL;
+}
+
+// A sample/delta/plausibility failure clears the SoC snapshot. Three
+// consecutive failures (or the first failed post-wake delta) tear the
+// subscription down and schedule recreation with backoff; a single
+// counter reset does not churn the subscription.
+static void mm_ioreport_note_sample_failure(MMSystemMonitor *m,
+                                            double now_uptime) {
+    mm_clear_soc_power(m);
+    m->ioreport_sample_failures++;
+    bool recreate = m->ioreport_wake_recovery_pending ||
+                    m->ioreport_sample_failures >= 3;
+    bool wake = m->ioreport_wake_recovery_pending;
+    m->ioreport_wake_recovery_pending = false;
+    if (!recreate) return;
+    os_log_info(mm_log(), "Recreating IOReport subscription after failed samples");
+    mm_teardown_ioreport(m);
+    m->ioreport_sample_failures = 0;
+    if (wake) {
+        // Prompt post-wake recreation on the next power update.
+        mm_setup_retry_force_due(&m->ioreport_setup_retry);
+    } else {
+        mm_setup_retry_record_failure(&m->ioreport_setup_retry, now_uptime);
+    }
 }
 
 static void mm_update_ioreport_power(MMSystemMonitor *m) {
@@ -1472,7 +1785,7 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         m->ioreport_create_samples(m->ioreport_subscription,
                                    m->ioreport_subbed_channels, NULL);
     if (!sample) {
-        mm_clear_soc_power(m);
+        mm_ioreport_note_sample_failure(m, now);
         return;
     }
     if (!m->ioreport_prev_sample) {
@@ -1495,7 +1808,7 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     m->ioreport_prev_sample = sample;
     m->ioreport_prev_uptime = now;
     if (!delta) {
-        mm_clear_soc_power(m);
+        mm_ioreport_note_sample_failure(m, now);
         return;
     }
 
@@ -1580,8 +1893,13 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         // Frozen rails, a catch-up jump, or no CPU rail at all: report
         // unavailable ("--" in the UI), never a confident 0.00 W or a
         // package total summed from only the rails that still move.
-        mm_clear_soc_power(m);
+        mm_ioreport_note_sample_failure(m, now);
         return;
+    }
+    m->ioreport_sample_failures = 0;
+    m->ioreport_wake_recovery_pending = false;
+    if (!m->ioreport_clpc_expected_missing) {
+        mm_setup_retry_record_success(&m->ioreport_setup_retry);
     }
     m->snap.hasSystemPower = true;
     m->snap.systemPowerW = package_w;
@@ -1591,31 +1909,82 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     m->snap.dramPowerW = dram_w;
 }
 
-static void mm_update_power(MMSystemMonitor *m) {
-    mm_update_ioreport_power(m);
-    if (m->smc_conn != 0) {
-        double pstr = 0.0;
-        if (mm_smc_read_float(m->smc_conn, "PSTR", &pstr) && pstr > 0.0 && pstr < 500.0) {
-            m->snap.hasSmcSystemPower = true;
-            m->snap.smcSystemPowerW = pstr;
-        } else {
-            m->snap.hasSmcSystemPower = false;
-            m->snap.smcSystemPowerW = 0.0;
-        }
-        double pdtr = 0.0;
-        if (mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) && pdtr > 0.0 && pdtr < 500.0) {
-            m->snap.hasAdapterPower = true;
-            m->snap.adapterPowerW = pdtr;
-        } else {
-            m->snap.hasAdapterPower = false;
-            m->snap.adapterPowerW = 0.0;
-        }
+static bool mm_read_smc_power(MMSystemMonitor *m) {
+    bool any = false;
+    double pstr = 0.0;
+    if (m->smc_conn != 0 &&
+        mm_smc_read_float(m->smc_conn, "PSTR", &pstr) &&
+        pstr > 0.0 && pstr < 500.0) {
+        m->snap.hasSmcSystemPower = true;
+        m->snap.smcSystemPowerW = pstr;
+        any = true;
     } else {
-        // No SMC connection: System/Adapter are unavailable, never stale.
         m->snap.hasSmcSystemPower = false;
         m->snap.smcSystemPowerW = 0.0;
+    }
+    double pdtr = 0.0;
+    if (m->smc_conn != 0 &&
+        mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) &&
+        pdtr > 0.0 && pdtr < 500.0) {
+        m->snap.hasAdapterPower = true;
+        m->snap.adapterPowerW = pdtr;
+        any = true;
+    } else {
         m->snap.hasAdapterPower = false;
         m->snap.adapterPowerW = 0.0;
+    }
+    return any;
+}
+
+static void mm_update_power(MMSystemMonitor *m) {
+    double now = mm_uptime_seconds();
+    // Retry a failed/incomplete IOReport setup with bounded backoff
+    // before sampling. A just-created subscription only primes its
+    // baseline here; SoC stays unavailable until the next update's
+    // valid delta, and power history sees that honest gap (or the SMC
+    // value) rather than a fabricated recovery point.
+    mm_ensure_ioreport(m, now);
+    mm_update_ioreport_power(m);
+
+    if (m->smc_conn == 0) {
+        // Sensor setup also retries opening SMC; power updates do not
+        // spin on it. System/Adapter are unavailable, never stale.
+        mm_read_smc_power(m);
+        m->smc_power_failures = 0;
+    } else if (mm_read_smc_power(m)) {
+        m->smc_power_failures = 0;
+        mm_setup_retry_record_success(&m->smc_reopen_retry);
+    } else {
+        m->smc_power_failures++;
+        // Both power keys failing can mean absent keys or a stale
+        // connection. Only reopen when the fundamental #KEY probe
+        // also fails, and only with bounded backoff, so a machine
+        // without PSTR/PDTR does not churn its SMC connection.
+        if (m->smc_power_failures >= 3 &&
+            mm_setup_retry_due(&m->smc_reopen_retry, now)) {
+            MMSMCKeyData probe;
+            bool connection_alive =
+                mm_smc_read_key(m->smc_conn, "#KEY", &probe) &&
+                probe.keyInfo.dataSize >= 4;
+            if (connection_alive) {
+                m->smc_power_failures = 0;
+            } else {
+                os_log_info(mm_log(),
+                            "SMC power and #KEY probe failed; reopening AppleSMC connection");
+                mm_close_smc(m);
+                bool reopened = mm_setup_smc(m);
+                bool power_any = mm_read_smc_power(m);
+                if (reopened || power_any) {
+                    mm_setup_retry_record_success(&m->smc_reopen_retry);
+                } else {
+                    // Connection opened but still cannot enumerate or
+                    // read power: back off instead of reopening every
+                    // third power update.
+                    mm_setup_retry_record_failure(&m->smc_reopen_retry, now);
+                }
+                m->smc_power_failures = 0;
+            }
+        }
     }
     mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower || m->snap.hasSmcSystemPower, "System power");
 }
@@ -2391,13 +2760,12 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
 
 // Interface classification from SCNetworkInterfaceGetInterfaceType, used
 // internally to find the Ethernet interface; not part of the snapshot.
-typedef enum {
-    MMNetInterfaceUnknown  = 0,
-    MMNetInterfaceWiFi     = 1,
-    MMNetInterfaceEthernet = 2,
-    MMNetInterfaceCellular = 3,
-    MMNetInterfaceOther    = 4,
-} MMNetInterfaceType;
+// The type enum and cache live in SystemMonitor.h/CoreHelpers.c so the
+// TTL policy is unit-tested: authoritative Ethernet/Wi-Fi/cellular
+// classifications are cached 5 minutes, fallback/Other only 15 s, and
+// wake invalidates the cache. A USB/Thunderbolt Ethernet that appears
+// before SystemConfiguration registers it therefore recovers promptly
+// instead of staying Other until relaunch.
 
 static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
                                              double now_uptime) {
@@ -2445,7 +2813,9 @@ static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
 // is no default route.
 static void mm_primary_interface_name(char *out, size_t out_len) {
     out[0] = '\0';
-    // Created once and kept: this runs on the sampler queue only.
+    // Created once and kept: this runs on the sampler queue only. A
+    // failed creation is retried on the next call because store stays
+    // NULL; a missing value simply means no default route is known.
     static SCDynamicStoreRef store = NULL;
     if (!store) store = SCDynamicStoreCreate(NULL, CFSTR("MiniMonitor"), NULL, NULL);
     if (!store) return;
@@ -2463,26 +2833,22 @@ static void mm_primary_interface_name(char *out, size_t out_len) {
     }
 }
 
-static MMNetInterfaceType mm_interface_type_for_bsd(const char *bsd_name,
-                                                    const char *wifi_name) {
+static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
+                                                    const char *bsd_name,
+                                                    const char *wifi_name,
+                                                    double now_uptime) {
     if (!bsd_name || bsd_name[0] == '\0' || strcmp(bsd_name, "-") == 0) {
-        return MMNetInterfaceUnknown;
+        return MM_INTERFACE_TYPE_UNKNOWN;
     }
-    // Sampler-queue-only cache: a BSD name's interface type is stable, so
-    // the CopyAll walk only repeats for a name not seen before.
-    static char cached_names[8][32];
-    static MMNetInterfaceType cached_types[8];
-    static int cached_next = 0;
-    for (int i = 0; i < 8; i++) {
-        if (cached_types[i] != MMNetInterfaceUnknown &&
-            strcmp(cached_names[i], bsd_name) == 0) {
-            return cached_types[i];
-        }
+    MMNetInterfaceType cached = MM_INTERFACE_TYPE_UNKNOWN;
+    if (mm_interface_type_cache_lookup(&m->interface_type_cache, bsd_name,
+                                       now_uptime, &cached)) {
+        return cached;
     }
-    MMNetInterfaceType result = MMNetInterfaceUnknown;
+    MMNetInterfaceType result = MM_INTERFACE_TYPE_UNKNOWN;
+    bool authoritative = false;
     CFArrayRef interfaces = SCNetworkInterfaceCopyAll();
     if (interfaces) {
-        MMNetInterfaceType found = MMNetInterfaceUnknown;
         CFIndex count = CFArrayGetCount(interfaces);
         for (CFIndex i = 0; i < count; i++) {
             SCNetworkInterfaceRef iface =
@@ -2494,34 +2860,40 @@ static MMNetInterfaceType mm_interface_type_for_bsd(const char *bsd_name,
             if (strcmp(name_buf, bsd_name) != 0) continue;
             CFStringRef type = SCNetworkInterfaceGetInterfaceType(iface);
             if (type && CFStringCompare(type, kSCNetworkInterfaceTypeIEEE80211, 0) == kCFCompareEqualTo) {
-                found = MMNetInterfaceWiFi;
+                result = MM_INTERFACE_TYPE_WIFI;
+                authoritative = true;
             } else if (type && CFStringCompare(type, kSCNetworkInterfaceTypeEthernet, 0) == kCFCompareEqualTo) {
-                found = MMNetInterfaceEthernet;
+                result = MM_INTERFACE_TYPE_ETHERNET;
+                authoritative = true;
             } else if (type && CFStringCompare(type, kSCNetworkInterfaceTypeWWAN, 0) == kCFCompareEqualTo) {
-                found = MMNetInterfaceCellular;
+                result = MM_INTERFACE_TYPE_CELLULAR;
+                authoritative = true;
             } else {
-                found = MMNetInterfaceOther;
+                // Entry exists but its type is missing/unrecognized:
+                // Other for now, short TTL via the cache policy.
+                result = MM_INTERFACE_TYPE_OTHER;
+                authoritative = type != NULL;
             }
             break;
         }
         CFRelease(interfaces);
-        result = found;
     }
-    if (result == MMNetInterfaceUnknown) {
-        // Fallback when SystemConfiguration has no entry (e.g. VPN-only):
-        // the Wi-Fi interface name is known exactly from CoreWLAN.
+    if (result == MM_INTERFACE_TYPE_UNKNOWN) {
+        // Fallback when SystemConfiguration has no entry yet (e.g. a
+        // just-plugged USB Ethernet, or VPN-only): the Wi-Fi interface
+        // name is known exactly from CoreWLAN. Fallbacks are cached
+        // only briefly so registration can replace them.
         if (wifi_name && wifi_name[0] != '\0' && strcmp(bsd_name, wifi_name) == 0) {
-            result = MMNetInterfaceWiFi;
+            result = MM_INTERFACE_TYPE_WIFI;
         } else if (strncmp(bsd_name, "pdp_ip", 6) == 0) {
-            result = MMNetInterfaceCellular;
+            result = MM_INTERFACE_TYPE_CELLULAR;
         } else {
-            result = MMNetInterfaceOther;
+            result = MM_INTERFACE_TYPE_OTHER;
         }
+        authoritative = false;
     }
-    strncpy(cached_names[cached_next], bsd_name, sizeof(cached_names[cached_next]) - 1);
-    cached_names[cached_next][sizeof(cached_names[cached_next]) - 1] = '\0';
-    cached_types[cached_next] = result;
-    cached_next = (cached_next + 1) % 8;
+    mm_interface_type_cache_store(&m->interface_type_cache, bsd_name, result,
+                                  authoritative, now_uptime);
     return result;
 }
 
@@ -2593,7 +2965,8 @@ static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double 
         // both-connected display. Type comes from SystemConfiguration
         // (cached), not from the interface name.
         if (!is_ll && is_phys &&
-            mm_interface_type_for_bsd(p->ifa_name, m->snap.wifiInterface) == MMNetInterfaceEthernet &&
+            mm_interface_type_for_bsd(m, p->ifa_name, m->snap.wifiInterface,
+                                      now_uptime) == MM_INTERFACE_TYPE_ETHERNET &&
             traffic >= best_eth_traffic) {
             best_eth_traffic = traffic;
             strncpy(best_eth_iface, p->ifa_name, sizeof(best_eth_iface) - 1);

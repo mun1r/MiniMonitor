@@ -239,6 +239,122 @@ static void test_power_history_state(void) {
     assert_near(d.value, 1.0, 1e-9);
 }
 
+static void test_setup_retry_state(void) {
+    MMSetupRetryState state;
+    mm_setup_retry_state_init(&state);
+    assert(state.consecutive_failures == 0);
+    assert(mm_setup_retry_due(&state, 100.0));
+
+    // Backoff progression and cap: 10/20/40/80/160/300/300.
+    assert_near(mm_setup_retry_delay_seconds(0), 0.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(1), 10.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(2), 20.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(3), 40.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(4), 80.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(5), 160.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(6), 300.0, 1e-9);
+    assert_near(mm_setup_retry_delay_seconds(100), 300.0, 1e-9);
+
+    assert_near(mm_setup_retry_record_failure(&state, 100.0), 10.0, 1e-9);
+    assert(!mm_setup_retry_due(&state, 109.999));
+    assert(mm_setup_retry_due(&state, 110.0));
+    assert_near(mm_setup_retry_record_failure(&state, 110.0), 20.0, 1e-9);
+    assert(!mm_setup_retry_due(&state, 129.999));
+    assert(mm_setup_retry_due(&state, 130.0));
+
+    // Wake forces a prompt attempt but keeps the failure count, so a
+    // still-broken subsystem backs off further after that attempt.
+    mm_setup_retry_force_due(&state);
+    assert(state.consecutive_failures == 2);
+    assert(mm_setup_retry_due(&state, 115.0));
+    assert_near(mm_setup_retry_record_failure(&state, 115.0), 40.0, 1e-9);
+    assert(!mm_setup_retry_due(&state, 154.999));
+    assert(mm_setup_retry_due(&state, 155.0));
+
+    // Success resets both the count and the schedule.
+    mm_setup_retry_record_success(&state);
+    assert(state.consecutive_failures == 0);
+    assert(mm_setup_retry_due(&state, 115.0));
+    assert_near(mm_setup_retry_record_failure(&state, 200.0), 10.0, 1e-9);
+
+    // Invalid inputs never schedule or report due.
+    assert(!mm_setup_retry_due(NULL, 0.0));
+    assert(!mm_setup_retry_due(&state, NAN));
+    assert_near(mm_setup_retry_record_failure(NULL, 0.0), 0.0, 1e-9);
+    assert_near(mm_setup_retry_record_failure(&state, NAN), 0.0, 1e-9);
+}
+
+static void test_interface_type_cache(void) {
+    MMInterfaceTypeCache cache;
+    MMNetInterfaceType type = MM_INTERFACE_TYPE_UNKNOWN;
+    mm_interface_type_cache_init(&cache);
+    assert(!mm_interface_type_cache_lookup(&cache, "en0", 100.0, &type));
+    assert(type == MM_INTERFACE_TYPE_UNKNOWN);
+
+    // Authoritative Ethernet is cached for the positive TTL, then
+    // expires so a reused BSD name is revalidated.
+    mm_interface_type_cache_store(&cache, "en0", MM_INTERFACE_TYPE_ETHERNET,
+                                  true, 100.0);
+    assert(mm_interface_type_cache_lookup(&cache, "en0", 100.0, &type));
+    assert(type == MM_INTERFACE_TYPE_ETHERNET);
+    assert(mm_interface_type_cache_lookup(
+        &cache, "en0", 100.0 + MM_INTERFACE_TYPE_POSITIVE_TTL_SECONDS - 0.001,
+        &type));
+    assert(!mm_interface_type_cache_lookup(
+        &cache, "en0", 100.0 + MM_INTERFACE_TYPE_POSITIVE_TTL_SECONDS, &type));
+    assert(type == MM_INTERFACE_TYPE_UNKNOWN);
+
+    // Fallback Other (adapter seen before SystemConfiguration knows it)
+    // expires after the short TTL, so Ethernet can appear without a
+    // relaunch. Authoritative Other gets the same short TTL.
+    mm_interface_type_cache_store(&cache, "en7", MM_INTERFACE_TYPE_OTHER,
+                                  false, 200.0);
+    assert(mm_interface_type_cache_lookup(&cache, "en7", 200.0, &type));
+    assert(type == MM_INTERFACE_TYPE_OTHER);
+    assert(!mm_interface_type_cache_lookup(
+        &cache, "en7", 200.0 + MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS, &type));
+    mm_interface_type_cache_store(&cache, "en7", MM_INTERFACE_TYPE_OTHER,
+                                  true, 300.0);
+    assert(!mm_interface_type_cache_lookup(
+        &cache, "en7", 300.0 + MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS, &type));
+
+    // Fallback Wi-Fi (CoreWLAN name match) is also short-lived;
+    // authoritative Wi-Fi gets the positive TTL.
+    mm_interface_type_cache_store(&cache, "en1", MM_INTERFACE_TYPE_WIFI,
+                                  false, 400.0);
+    assert(!mm_interface_type_cache_lookup(
+        &cache, "en1", 400.0 + MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS, &type));
+    mm_interface_type_cache_store(&cache, "en1", MM_INTERFACE_TYPE_WIFI,
+                                  true, 500.0);
+    assert(mm_interface_type_cache_lookup(
+        &cache, "en1", 500.0 + MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS, &type));
+    assert(type == MM_INTERFACE_TYPE_WIFI);
+
+    // Re-storing the same name replaces it in place; unknown is never
+    // stored; wake invalidation drops everything.
+    mm_interface_type_cache_store(&cache, "en1", MM_INTERFACE_TYPE_ETHERNET,
+                                  true, 600.0);
+    assert(mm_interface_type_cache_lookup(&cache, "en1", 600.0, &type));
+    assert(type == MM_INTERFACE_TYPE_ETHERNET);
+    mm_interface_type_cache_store(&cache, "en9", MM_INTERFACE_TYPE_UNKNOWN,
+                                  true, 600.0);
+    assert(!mm_interface_type_cache_lookup(&cache, "en9", 600.0, &type));
+    mm_interface_type_cache_invalidate(&cache);
+    assert(!mm_interface_type_cache_lookup(&cache, "en1", 600.0, &type));
+
+    // Round-robin eviction bounds the cache at its fixed size.
+    char name[8];
+    for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE + 1; i++) {
+        snprintf(name, sizeof(name), "en%d", i);
+        mm_interface_type_cache_store(&cache, name,
+                                      MM_INTERFACE_TYPE_ETHERNET, true, 700.0);
+    }
+    assert(!mm_interface_type_cache_lookup(&cache, "en0", 700.0, &type));
+    snprintf(name, sizeof(name), "en%d", MM_INTERFACE_TYPE_CACHE_SIZE);
+    assert(mm_interface_type_cache_lookup(&cache, name, 700.0, &type));
+    assert(type == MM_INTERFACE_TYPE_ETHERNET);
+}
+
 static void test_history_push(void) {
     double buf[MM_HISTORY_LEN];
     int count = 0;
@@ -738,6 +854,8 @@ int main(void) {
     test_soc_power_plausibility();
     test_power_presentation();
     test_power_history_state();
+    test_setup_retry_state();
+    test_interface_type_cache();
     test_history_push();
     test_natural_cmp();
     test_formatters_and_labels();
