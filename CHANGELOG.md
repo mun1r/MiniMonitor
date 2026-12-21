@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Fix SoC power breakdown on macOS 27: the IOReport Energy Model mJ
+  rails (CPU/ANE/DRAM) no longer update for unentitled readers, so the
+  breakdown showed CPU 0.00 W under full load beside a live GPU rail.
+  On this M4 the breakdown now reads the AppleCLPC aggregate energy
+  reports (package + CPU/GPU/ANE/DRAM, IDs from macmon's CLPC discovery,
+  MIT), with Energy Model as fallback; frozen or catch-up-jump samples
+  are rejected as `--` instead of a confident 0.00 W. Hotspot sublabel
+  now says "raw peak" so a smoothed value above it during cooldown is
+  not mistaken for an inconsistency.
+
+- Temperature sensor remap measured on this Mac mini M4 (probe of all
+  1369 SMC keys + 40 IOHID temperature services, idle/gpu/disk/cpu
+  phases), replacing the substring `tdie`/`gdie`/`gpu` selection and
+  average-of-4: System detail now shows CPU P hotspot, CPU E hotspot,
+  GPU hotspot and SoC/PMU die cards (smoothed hotspot-tier max with
+  representative-median + raw-peak sublabels; SoC/PMU die is the IOHID
+  `PMU tdie*` median, no longer labeled CPU) plus an SSD temperature
+  row (NAND + `TH*` median). Overview/menu-bar CPU temperature is the
+  hotter P/E hotspot and will read higher than the old die average;
+  GPU overview now shows its hotspot temperature too. Power-gated GPU
+  sentinels and constant/calibration sensors are filtered, unavailable
+  readings show `--` instead of 0, SMC keys and IOHID services are
+  re-enumerated periodically/on wake, and the SMC connection no longer
+  depends on fan readability. Per-core key assignment remains unproven;
+  cards are cluster hotspots, not per-core sensors.
+
 - Cleanup (no behavior change, except the Disk detail usage bar now uses
   the same normal-state color as the overview, `Theme.storage`):
   removed unused snapshot fields and Swift helpers, marked sampled-but-

@@ -67,15 +67,89 @@ double mm_energy_unit_scale(const char *unit) {
     return 1e-3;
 }
 
-// 0 = ignore, 1 = CPU, 2 = GPU Energy, 3 = ANE, 4 = DRAM, 5 = GPU fallback
+// 0 = ignore, 1 = CPU, 2 = GPU Energy, 3 = ANE, 4 = DRAM, 5 = GPU fallback,
+// 6 = package total, 7 = DCS (memory controller; part of package, not a
+// displayed component). "GPU SRAM" deliberately stays unmapped: it is a
+// sub-rail of GPU, so summing it would double-count.
 int mm_ioreport_channel_kind(const char *name) {
     if (!name || name[0] == '\0') return 0;
     if (mm_has_suffix(name, "CPU Energy")) return 1;
     if (strcmp(name, "GPU Energy") == 0) return 2;
+    if (strcmp(name, "Package Energy") == 0) return 6;
     if (strncmp(name, "ANE", 3) == 0) return 3;
     if (strncmp(name, "DRAM", 4) == 0) return 4;
+    if (strcmp(name, "DCS") == 0) return 7;
     if (strcmp(name, "GPU") == 0) return 5;
     return 0;
+}
+
+// macOS 27 gates IOReport "Energy Model" refresh behind the private
+// com.apple.private.pmgr.nrg.reporting entitlement: unentitled readers
+// (root included) see the mJ rails frozen at 0 while the nJ "GPU Energy"
+// rail stays live. Measured on this Mac mini M4 (macOS 27.3): CPU 99% and
+// SMC system power 13.4 W, yet CPU/ANE/DRAM read exactly 0.00 W. The live
+// rootless source is the AppleCLPC driver's hidden aggregate energy
+// reports, addressed by opaque IDs. The T8132 (standard M4) IDs and table
+// indices below are the protocol facts published by macmon's CLPC
+// discovery (macmon, Copyright (c) 2024 vladkens, MIT License,
+// https://github.com/vladkens/macmon, docs/clpc-discovery.md
+// and src/clpc.rs, generated from macOS 27.2 firmware; IDs unchanged across
+// 27.0-27.2.1). Only this machine's driver is mapped; anything else stays
+// unavailable rather than guessing another chip's counters.
+bool mm_clpc_m4_energy_ids(const char *bundle_id, int os_major,
+                           uint64_t out_ids[6]) {
+    if (!bundle_id || !out_ids || os_major != 27) return false;
+    if (strcmp(bundle_id, "com.apple.driver.AppleT8132CLPC") != 0) return false;
+    // Full report ID = (table index << 32) | low identifier; all nJ.
+    static const struct { uint32_t index; uint32_t key; } kReports[6] = {
+        { 16, 0x4a854d94u }, // CPU
+        { 25, 0x3b3e3b79u }, // GPU
+        { 24, 0x1ff4a9ecu }, // ANE
+        { 26, 0x9a44d225u }, // DRAM
+        { 27, 0x0d8002b6u }, // DCS
+        {  9, 0x6ab990d0u }, // package
+    };
+    for (int i = 0; i < 6; i++) {
+        out_ids[i] = ((uint64_t)kReports[i].index << 32) | kReports[i].key;
+    }
+    return true;
+}
+
+bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
+                                      double ane_w, double dram_w,
+                                      double package_w, bool has_package,
+                                      double elapsed_seconds) {
+    if (!isfinite(elapsed_seconds) || elapsed_seconds < 0.5 ||
+        elapsed_seconds > 60.0) {
+        return false;
+    }
+    const double rails[4] = { cpu_w, gpu_w, ane_w, dram_w };
+    for (int i = 0; i < 4; i++) {
+        // 200 W per rail is far above anything this Mac mini can draw; a
+        // larger value is a frozen counter's catch-up jump divided by one
+        // sample interval, not a reading.
+        if (!isfinite(rails[i]) || rails[i] < 0.0 || rails[i] > 200.0) {
+            return false;
+        }
+    }
+    // An awake CPU and DRAM always draw measurable power. Exactly-zero
+    // CPU/DRAM beside a live GPU rail is the macOS 27 frozen-Energy-Model
+    // signature, not consumption. ANE and GPU may legitimately sit at 0.
+    if (cpu_w <= 0.01 || dram_w <= 0.01) return false;
+    double component_sum = cpu_w + gpu_w + ane_w + dram_w;
+    if (has_package) {
+        if (!isfinite(package_w) || package_w <= 0.01 || package_w > 250.0) {
+            return false;
+        }
+        // Package also covers DCS/media/fabric, so it must not fall below
+        // the displayed components (small tolerance for rail rounding).
+        double tolerance = component_sum * 0.05;
+        if (tolerance < 0.05) tolerance = 0.05;
+        if (package_w + tolerance < component_sum) return false;
+    } else if (component_sum <= 0.01 || component_sum > 250.0) {
+        return false;
+    }
+    return true;
 }
 
 void mm_format_rate(double bps, char *buf, size_t len) {
@@ -138,4 +212,229 @@ const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
     if (rssi >= -65) return "Good";
     if (rssi >= -75) return "Fair";
     return "Weak";
+}
+
+// MARK: - Temperature sensor mapping (measured on Mac mini M4)
+//
+// Tier structure found by probing all 1369 SMC keys + 40 IOHID temperature
+// services on the target machine across idle/gpu/disk/cpu phases:
+// - Tp (P-core), Te (E-core) and Tg (GPU) keys form representation tiers of
+//   the same underlying series: low/middle pairs differ by an exact constant
+//   offset (+8.8/+11.8 C Tp, +7.2 C Te, +5.3 C Tg), so averaging a whole
+//   prefix double-counts sensors and mixes offsets. Each card therefore
+//   uses exactly one tier: hotspot (max) or representative low tier (median).
+// - The middle Tp/Te tier is only a fallback when the hotspot tier and (for
+//   P) TCMz are unavailable; it is never averaged with another tier.
+// - SoC/PMU die is IOHID "PMU tdie1..14" only. "PMU2 tdie*" responds ~3x
+//   less under CPU load and is a separate family, kept as its own reading.
+// - SSD is the median of NAND + TH*: NAND is integer-quantized and spiked
+//   to 44 C for one tick under CPU load while TH* stayed <= 40.3 C, so a
+//   combined max would inherit that spike.
+// - Deliberately unmapped: tcal/TR0Z (constant 51.82 C calibration), Ta*/Tz*
+//   (constant 6.2 C / permanent 0), tdev (channel meaning unproven), TCMb
+//   (aggregate definition unknown), Ts/TV/Tm/Tf and other board keys, and
+//   the low-confidence TVA0/TW0P candidates.
+// Exact per-core key assignment is NOT proven by the probe data; these are
+// cluster-level hotspot/representative groups, not per-core sensors.
+
+typedef struct {
+    int group;
+    const char *keys; // space-separated fourcc keys
+    int min_valid;
+} MMTempGroupDef;
+
+static const MMTempGroupDef kMMTempGroups[] = {
+    { MM_TEMP_GROUP_P_HOTSPOT,
+      "Tp02 Tp06 Tp0A Tp0E Tp0W Tp0Z Tp0c Tp0f Tp1C Tp1G Tp1S Tp3P Tp3T Tp3X", 7 },
+    { MM_TEMP_GROUP_P_MIDDLE,
+      "Tp01 Tp05 Tp09 Tp0D Tp0V Tp0Y Tp0b Tp0e Tp1B Tp1F Tp1R Tp3O Tp3S Tp3W", 7 },
+    { MM_TEMP_GROUP_P_REP,
+      "Tp00 Tp04 Tp08 Tp0C Tp0U Tp0X Tp0a Tp0d Tp1A Tp1E Tp1Q", 6 },
+    { MM_TEMP_GROUP_E_HOTSPOT, "Te06 Te0A Te0I Te0T Te0V Te0X", 3 },
+    { MM_TEMP_GROUP_E_MIDDLE, "Te05 Te09 Te0H Te0S Te0U Te0W", 3 },
+    { MM_TEMP_GROUP_E_REP, "Te04 Te08 Te0G Te0R", 2 },
+    { MM_TEMP_GROUP_GPU_HOTSPOT,
+      "Tg0D Tg0H Tg0L Tg0P Tg0V Tg0Y Tg0e Tg0k Tg0n", 5 },
+    { MM_TEMP_GROUP_GPU_REP,
+      "Tg0C Tg0G Tg0K Tg0O Tg0U Tg0X Tg0d Tg0j Tg0m", 5 },
+    // SMC fallback for SoC/PMU die when IOHID tdie disappears.
+    { MM_TEMP_GROUP_SOC_SMC,
+      "TPD0 TPD1 TPD2 TPD3 TPD4 TPD5 TPD6 TPD7 TPD8 TPD9 "
+      "TPDA TPDB TPDC TPDD TPDE TPDF TPDX", 9 },
+    // SMC fallback for the separate PMU2 die family.
+    { MM_TEMP_GROUP_PMU2_SMC,
+      "TRD0 TRD1 TRD2 TRD3 TRD4 TRD5 TRD6 TRD7 TRDX", 5 },
+    { MM_TEMP_GROUP_SSD_SMC, "TH0a TH0b TH0p TH0x", 3 },
+    // TCMz tracked max(Tp*) exactly on 290/300 CPU-load ticks; it is a good
+    // P-hotspot fallback, not a per-tick replacement (outliers to +16.8 C).
+    { MM_TEMP_GROUP_P_TCMZ, "TCMz", 1 },
+};
+
+static int mm_temp_group_key_count(const char *keys) {
+    int n = 0;
+    for (const char *p = keys; *p; p++) {
+        if (*p == ' ') n++;
+    }
+    return n + 1;
+}
+
+int mm_temp_group_for_smc_key(const char key[4]) {
+    if (!key) return MM_TEMP_GROUP_NONE;
+    for (size_t g = 0; g < sizeof(kMMTempGroups) / sizeof(kMMTempGroups[0]); g++) {
+        const char *p = kMMTempGroups[g].keys;
+        while (*p) {
+            // Every token is a 4-char key, space-separated.
+            if (memcmp(p, key, 4) == 0) return kMMTempGroups[g].group;
+            p += 4;
+            if (*p == ' ') p++;
+        }
+    }
+    return MM_TEMP_GROUP_NONE;
+}
+
+int mm_temp_group_expected_count(int group) {
+    for (size_t g = 0; g < sizeof(kMMTempGroups) / sizeof(kMMTempGroups[0]); g++) {
+        if (kMMTempGroups[g].group == group) {
+            return mm_temp_group_key_count(kMMTempGroups[g].keys);
+        }
+    }
+    return 0;
+}
+
+int mm_temp_group_min_valid(int group) {
+    for (size_t g = 0; g < sizeof(kMMTempGroups) / sizeof(kMMTempGroups[0]); g++) {
+        if (kMMTempGroups[g].group == group) return kMMTempGroups[g].min_valid;
+    }
+    return 0;
+}
+
+int mm_iohid_temp_kind(const char *product) {
+    if (!product) return MM_IOHID_TEMP_NONE;
+    if (strcmp(product, "NAND CH0 temp") == 0) return MM_IOHID_TEMP_NAND;
+    // Exact "PMU tdieN" (N=1..14) / "PMU2 tdieN" (N=1..10). tcal/tdev and
+    // any future substring lookalike stay unmapped on purpose.
+    const char *num = NULL;
+    int kind = MM_IOHID_TEMP_NONE;
+    int max_n = 0;
+    if (strncmp(product, "PMU2 tdie", 9) == 0) {
+        num = product + 9;
+        kind = MM_IOHID_TEMP_PMU2;
+        max_n = 10;
+    } else if (strncmp(product, "PMU tdie", 8) == 0) {
+        num = product + 8;
+        kind = MM_IOHID_TEMP_PMU;
+        max_n = 14;
+    } else {
+        return MM_IOHID_TEMP_NONE;
+    }
+    if (!isdigit((unsigned char)num[0])) return MM_IOHID_TEMP_NONE;
+    char *end = NULL;
+    long n = strtol(num, &end, 10);
+    if (!end || *end != '\0' || n < 1 || n > max_n) return MM_IOHID_TEMP_NONE;
+    return kind;
+}
+
+static int mm_double_cmp(const void *pa, const void *pb) {
+    double a = *(const double *)pa;
+    double b = *(const double *)pb;
+    return (a > b) - (a < b);
+}
+
+bool mm_temp_aggregate(const double *values, int count, int mode, int min_valid,
+                       double *out_celsius, int *out_valid_count) {
+    if (out_valid_count) *out_valid_count = 0;
+    if (!values || count <= 0 || !out_celsius) return false;
+    if (mode != MM_TEMP_AGG_MAX && mode != MM_TEMP_AGG_MEDIAN) return false;
+    if (min_valid < 1) min_valid = 1;
+
+    // Largest mapped group is 17 keys; 64 leaves headroom without malloc.
+    double valid[64];
+    int n = 0;
+    for (int i = 0; i < count && n < 64; i++) {
+        double v = values[i];
+        // 10..125 C inclusive. The GPU tier reports -4.5/0.8 C sentinels
+        // while power-gated; constant 0/6.2 C keys are likewise excluded.
+        if (isfinite(v) && v >= 10.0 && v <= 125.0) valid[n++] = v;
+    }
+    if (out_valid_count) *out_valid_count = n;
+    if (n < min_valid) return false;
+
+    if (mode == MM_TEMP_AGG_MAX) {
+        double best = valid[0];
+        for (int i = 1; i < n; i++) {
+            if (valid[i] > best) best = valid[i];
+        }
+        *out_celsius = best;
+        return true;
+    }
+    qsort(valid, (size_t)n, sizeof(double), mm_double_cmp);
+    *out_celsius = (n % 2 == 1) ? valid[n / 2]
+                                : (valid[n / 2 - 1] + valid[n / 2]) / 2.0;
+    return true;
+}
+
+bool mm_temp_trailing_mean(const double *times, const double *values, int count,
+                           double now, double window_seconds, double *out_mean) {
+    if (!times || !values || count <= 0 || !out_mean) return false;
+    if (!isfinite(now) || !isfinite(window_seconds) || window_seconds <= 0.0) {
+        return false;
+    }
+    double sum = 0.0;
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        double t = times[i];
+        double v = values[i];
+        if (isfinite(t) && isfinite(v) && t > now - window_seconds && t <= now) {
+            sum += v;
+            n++;
+        }
+    }
+    if (n == 0) return false;
+    *out_mean = sum / (double)n;
+    return true;
+}
+
+static int mm_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size,
+                         double *out_value) {
+    if (!bytes || !out_value || size == 0) return false;
+    char type[4] = {
+        (char)(data_type >> 24), (char)(data_type >> 16),
+        (char)(data_type >> 8), (char)data_type,
+    };
+    double value = 0.0;
+    if (memcmp(type, "flt ", 4) == 0 && size >= 4) {
+        // IEEE-754 float32, little-endian on Apple Silicon (explicit byte
+        // assembly, not a native-endian memcpy).
+        uint32_t bits = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+                        ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+        float f = 0.0f;
+        memcpy(&f, &bits, sizeof(f));
+        value = (double)f;
+    } else if (size >= 2 &&
+               (memcmp(type, "fp", 2) == 0 || memcmp(type, "sp", 2) == 0)) {
+        // fpXY/spXY: 16-bit big-endian fixed point, Y hex digit = fraction
+        // bits. Covers fpe2 (BE16/4, fan RPM) and sp78 ((int16)BE16/256).
+        int frac = mm_hex_digit(type[3]);
+        if (frac < 0 || mm_hex_digit(type[2]) < 0) return false;
+        uint16_t raw = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
+        double divisor = (double)(1u << frac);
+        value = (type[0] == 's') ? (double)(int16_t)raw / divisor
+                                 : (double)raw / divisor;
+    } else if (memcmp(type, "ui8 ", 4) == 0) {
+        value = (double)bytes[0];
+    } else {
+        // Unknown type (including ioft/ui16/ui32, whose interpretation is
+        // not needed for any mapped key): do not guess.
+        return false;
+    }
+    if (!isfinite(value)) return false;
+    *out_value = value;
+    return true;
 }

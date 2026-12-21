@@ -26,10 +26,55 @@ static void test_ioreport_channel_kind(void) {
     assert(mm_ioreport_channel_kind("ANE0") == 3);
     assert(mm_ioreport_channel_kind("DRAM0") == 4);
     assert(mm_ioreport_channel_kind("GPU") == 5);
+    assert(mm_ioreport_channel_kind("Package Energy") == 6);
+    assert(mm_ioreport_channel_kind("DCS") == 7);
     assert(mm_ioreport_channel_kind("GPU SRAM") == 0);
     assert(mm_ioreport_channel_kind("Other") == 0);
     assert(mm_ioreport_channel_kind("") == 0);
     assert(mm_ioreport_channel_kind(NULL) == 0);
+}
+
+static void test_clpc_m4_energy_ids(void) {
+    uint64_t ids[6] = {0};
+    assert(mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 27, ids));
+    // Full IDs: (table index << 32) | low identifier, CPU/GPU/ANE/DRAM/DCS/package.
+    assert(ids[0] == 0x000000104a854d94ULL);
+    assert(ids[1] == 0x000000193b3e3b79ULL);
+    assert(ids[2] == 0x000000181ff4a9ecULL);
+    assert(ids[3] == 0x0000001a9a44d225ULL);
+    assert(ids[4] == 0x0000001b0d8002b6ULL);
+    assert(ids[5] == 0x000000096ab990d0ULL);
+    // Unknown driver or OS major version: never guess counters.
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT6041CLPC", 27, ids));
+    assert(!mm_clpc_m4_energy_ids("AppleT8132CLPC", 27, ids));
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 26, ids));
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 28, ids));
+    assert(!mm_clpc_m4_energy_ids(NULL, 27, ids));
+    assert(!mm_clpc_m4_energy_ids("com.apple.driver.AppleT8132CLPC", 27, NULL));
+}
+
+static void test_soc_power_plausibility(void) {
+    // Sustained all-core load: CPU dominates, package covers components + DCS.
+    assert(mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 11.2, true, 5.0));
+    // Idle: small but nonzero always-on rails, ANE/GPU may sit at 0.
+    assert(mm_soc_power_sample_is_plausible(0.25, 0.05, 0.0, 0.35, 0.8, true, 6.0));
+    // No package counter: component sum is the package.
+    assert(mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 5.0));
+    // The macOS 27 frozen-Energy-Model signature from the M4 screenshot:
+    // CPU/ANE/DRAM exactly 0 beside a live GPU rail is unavailable, not 0 W.
+    assert(!mm_soc_power_sample_is_plausible(0.0, 0.18, 0.0, 0.0, 0.2, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(0.0, 0.18, 0.0, 0.4, 0.6, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.0, 10.0, false, 5.0));
+    // Frozen-counter catch-up jump divided by one interval.
+    assert(!mm_soc_power_sample_is_plausible(2400.0, 0.4, 0.0, 0.8, 2401.0, true, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 900.0, true, 5.0));
+    // Package below its own components cannot be a package total.
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 5.0, true, 5.0));
+    // Negative, non-finite, and bad elapsed values are rejected.
+    assert(!mm_soc_power_sample_is_plausible(-1.0, 0.4, 0.0, 0.8, 0.0, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(NAN, 0.4, 0.0, 0.8, 0.0, false, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 0.1));
+    assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 0.0, false, 3600.0));
 }
 
 static void test_history_push(void) {
@@ -117,14 +162,185 @@ static void test_edge_cases(void) {
     assert_near(mm_nvme_data_units_to_tb(10000000ULL, 0), 5.12, 1e-6);
 }
 
+static uint32_t test_fourcc(const char s[4]) {
+    return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) |
+           ((uint32_t)(uint8_t)s[2] << 8) | (uint32_t)(uint8_t)s[3];
+}
+
+static void test_temp_group_classification(void) {
+    // One representative key per mapped tier, incl. first/last tokens.
+    assert(mm_temp_group_for_smc_key("Tp02") == MM_TEMP_GROUP_P_HOTSPOT);
+    assert(mm_temp_group_for_smc_key("Tp3X") == MM_TEMP_GROUP_P_HOTSPOT);
+    assert(mm_temp_group_for_smc_key("Tp01") == MM_TEMP_GROUP_P_MIDDLE);
+    assert(mm_temp_group_for_smc_key("Tp00") == MM_TEMP_GROUP_P_REP);
+    assert(mm_temp_group_for_smc_key("Tp1Q") == MM_TEMP_GROUP_P_REP);
+    assert(mm_temp_group_for_smc_key("Te06") == MM_TEMP_GROUP_E_HOTSPOT);
+    assert(mm_temp_group_for_smc_key("Te05") == MM_TEMP_GROUP_E_MIDDLE);
+    assert(mm_temp_group_for_smc_key("Te04") == MM_TEMP_GROUP_E_REP);
+    assert(mm_temp_group_for_smc_key("Tg0D") == MM_TEMP_GROUP_GPU_HOTSPOT);
+    assert(mm_temp_group_for_smc_key("Tg0n") == MM_TEMP_GROUP_GPU_HOTSPOT);
+    assert(mm_temp_group_for_smc_key("Tg0C") == MM_TEMP_GROUP_GPU_REP);
+    assert(mm_temp_group_for_smc_key("TPD0") == MM_TEMP_GROUP_SOC_SMC);
+    assert(mm_temp_group_for_smc_key("TPDX") == MM_TEMP_GROUP_SOC_SMC);
+    assert(mm_temp_group_for_smc_key("TRD0") == MM_TEMP_GROUP_PMU2_SMC);
+    assert(mm_temp_group_for_smc_key("TRDX") == MM_TEMP_GROUP_PMU2_SMC);
+    assert(mm_temp_group_for_smc_key("TH0p") == MM_TEMP_GROUP_SSD_SMC);
+    assert(mm_temp_group_for_smc_key("TCMz") == MM_TEMP_GROUP_P_TCMZ);
+    // Deliberately unmapped: calibration, constant/zero, unknown aggregate,
+    // board keys, low-confidence candidates, near-miss spellings.
+    assert(mm_temp_group_for_smc_key("TR0Z") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("Ta01") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("Tz11") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("TCMb") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("Ts00") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("TVA0") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("TW0P") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("tp02") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key("F0Ac") == MM_TEMP_GROUP_NONE);
+    assert(mm_temp_group_for_smc_key(NULL) == MM_TEMP_GROUP_NONE);
+
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_P_HOTSPOT) == 14);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_P_MIDDLE) == 14);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_P_REP) == 11);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_E_HOTSPOT) == 6);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_GPU_HOTSPOT) == 9);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_SOC_SMC) == 17);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_PMU2_SMC) == 9);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_SSD_SMC) == 4);
+    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_NONE) == 0);
+    assert(mm_temp_group_min_valid(MM_TEMP_GROUP_P_HOTSPOT) == 7);
+    assert(mm_temp_group_min_valid(MM_TEMP_GROUP_E_REP) == 2);
+}
+
+static void test_iohid_temp_kind(void) {
+    assert(mm_iohid_temp_kind("PMU tdie1") == MM_IOHID_TEMP_PMU);
+    assert(mm_iohid_temp_kind("PMU tdie14") == MM_IOHID_TEMP_PMU);
+    assert(mm_iohid_temp_kind("PMU2 tdie1") == MM_IOHID_TEMP_PMU2);
+    assert(mm_iohid_temp_kind("PMU2 tdie10") == MM_IOHID_TEMP_PMU2);
+    assert(mm_iohid_temp_kind("NAND CH0 temp") == MM_IOHID_TEMP_NAND);
+    // Exact match only: calibration/device channels and lookalikes excluded.
+    assert(mm_iohid_temp_kind("PMU tcal") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("PMU2 tcal") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("PMU tdev1") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("PMU tdie0") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("PMU tdie15") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("PMU2 tdie11") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("PMU tdie1x") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("gdie") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind("") == MM_IOHID_TEMP_NONE);
+    assert(mm_iohid_temp_kind(NULL) == MM_IOHID_TEMP_NONE);
+}
+
+static void test_temp_aggregate(void) {
+    double out = 0.0;
+    int valid = -1;
+    const double hot[] = { 40.0, 93.0, -4.5, 0.8, 55.0 };
+    assert(mm_temp_aggregate(hot, 5, MM_TEMP_AGG_MAX, 3, &out, &valid));
+    assert_near(out, 93.0, 1e-9);
+    assert(valid == 3);
+    // Sentinels/constants/out-of-range/non-finite never count as sensors.
+    const double junk[] = { -4.5, 0.8, 0.0, 6.2, 126.0, NAN, INFINITY, 9.99 };
+    assert(!mm_temp_aggregate(junk, 8, MM_TEMP_AGG_MAX, 1, &out, &valid));
+    assert(valid == 0);
+    // Boundaries are inclusive.
+    const double edges[] = { 10.0, 125.0 };
+    assert(mm_temp_aggregate(edges, 2, MM_TEMP_AGG_MAX, 2, &out, &valid));
+    assert_near(out, 125.0, 1e-9);
+    // Median: odd, even (mean of middle pair), input not mutated.
+    const double odd[] = { 50.0, 30.0, 40.0 };
+    assert(mm_temp_aggregate(odd, 3, MM_TEMP_AGG_MEDIAN, 3, &out, &valid));
+    assert_near(out, 40.0, 1e-9);
+    assert_near(odd[0], 50.0, 1e-9);
+    const double even[] = { 30.0, 40.0, 50.0, 60.0 };
+    assert(mm_temp_aggregate(even, 4, MM_TEMP_AGG_MEDIAN, 4, &out, &valid));
+    assert_near(out, 45.0, 1e-9);
+    // Minimum-valid gate: partial answers below the floor are unavailable.
+    assert(!mm_temp_aggregate(even, 4, MM_TEMP_AGG_MEDIAN, 5, &out, &valid));
+    assert(valid == 4);
+    assert(!mm_temp_aggregate(NULL, 0, MM_TEMP_AGG_MAX, 1, &out, &valid));
+    assert(!mm_temp_aggregate(even, 4, 99, 1, &out, &valid));
+}
+
+static void test_temp_trailing_mean(void) {
+    double out = 0.0;
+    const double times[] = { 0.0, 4.0, 8.0, 12.0 };
+    const double values[] = { 40.0, 80.0, 60.0, 50.0 };
+    // Window (2, 12]: 80, 60, 50.
+    assert(mm_temp_trailing_mean(times, values, 4, 12.0, 10.0, &out));
+    assert_near(out, 190.0 / 3.0, 1e-9);
+    // Sample exactly at now-window is excluded; at now is included.
+    assert(mm_temp_trailing_mean(times, values, 4, 12.0, 4.0, &out));
+    assert_near(out, 50.0, 1e-9);
+    // Stale/future/non-finite samples do not count.
+    assert(!mm_temp_trailing_mean(times, values, 4, 100.0, 10.0, &out));
+    const double bad_values[] = { NAN, 50.0 };
+    const double bad_times[] = { 11.0, 12.0 };
+    assert(mm_temp_trailing_mean(bad_times, bad_values, 2, 12.0, 10.0, &out));
+    assert_near(out, 50.0, 1e-9);
+    assert(!mm_temp_trailing_mean(times, values, 0, 12.0, 10.0, &out));
+    assert(!mm_temp_trailing_mean(times, values, 4, 12.0, 0.0, &out));
+}
+
+static void test_smc_decode_value(void) {
+    double out = 0.0;
+    // flt : 51.82f little-endian bytes.
+    float f = 51.82f;
+    uint32_t bits = 0;
+    memcpy(&bits, &f, sizeof(bits));
+    const uint8_t flt_bytes[4] = {
+        (uint8_t)bits, (uint8_t)(bits >> 8),
+        (uint8_t)(bits >> 16), (uint8_t)(bits >> 24),
+    };
+    assert(mm_smc_decode_value(test_fourcc("flt "), flt_bytes, 4, &out));
+    assert_near(out, 51.82, 0.01);
+    // flt sentinel -4.5 decodes; the temperature filter rejects it later.
+    f = -4.5f;
+    memcpy(&bits, &f, sizeof(bits));
+    const uint8_t neg_bytes[4] = {
+        (uint8_t)bits, (uint8_t)(bits >> 8),
+        (uint8_t)(bits >> 16), (uint8_t)(bits >> 24),
+    };
+    assert(mm_smc_decode_value(test_fourcc("flt "), neg_bytes, 4, &out));
+    assert_near(out, -4.5, 1e-9);
+    // sp78: (int16)BE16 / 256; 0xFF00 = -1.0, 0x2A80 = 42.5.
+    const uint8_t sp_neg[2] = { 0xFF, 0x00 };
+    assert(mm_smc_decode_value(test_fourcc("sp78"), sp_neg, 2, &out));
+    assert_near(out, -1.0, 1e-9);
+    const uint8_t sp_pos[2] = { 0x2A, 0x80 };
+    assert(mm_smc_decode_value(test_fourcc("sp78"), sp_pos, 2, &out));
+    assert_near(out, 42.5, 1e-9);
+    // fpe2 fan regression: BE16 / 4; 1000 rpm = 4000 = 0x0FA0.
+    const uint8_t fan[2] = { 0x0F, 0xA0 };
+    assert(mm_smc_decode_value(test_fourcc("fpe2"), fan, 2, &out));
+    assert_near(out, 1000.0, 1e-9);
+    const uint8_t ui8_bytes[1] = { 1 };
+    assert(mm_smc_decode_value(test_fourcc("ui8 "), ui8_bytes, 1, &out));
+    assert_near(out, 1.0, 1e-9);
+    // Unknown/short/non-finite payloads are rejected, never guessed.
+    assert(!mm_smc_decode_value(test_fourcc("ioft"), flt_bytes, 4, &out));
+    assert(!mm_smc_decode_value(test_fourcc("ui32"), flt_bytes, 4, &out));
+    assert(!mm_smc_decode_value(test_fourcc("flt "), flt_bytes, 3, &out));
+    assert(!mm_smc_decode_value(test_fourcc("sp78"), sp_pos, 1, &out));
+    const uint8_t nan_bytes[4] = { 0x00, 0x00, 0xC0, 0x7F };
+    assert(!mm_smc_decode_value(test_fourcc("flt "), nan_bytes, 4, &out));
+    assert(!mm_smc_decode_value(test_fourcc("flt "), NULL, 4, &out));
+}
+
 int main(void) {
     test_energy_unit_scale();
     test_ioreport_channel_kind();
+    test_clpc_m4_energy_ids();
+    test_soc_power_plausibility();
     test_history_push();
     test_natural_cmp();
     test_formatters_and_labels();
     test_clamp();
     test_edge_cases();
+    test_temp_group_classification();
+    test_iohid_temp_kind();
+    test_temp_aggregate();
+    test_temp_trailing_mean();
+    test_smc_decode_value();
     printf("All MiniMonitor CoreHelpers unit tests passed.\n");
     return 0;
 }

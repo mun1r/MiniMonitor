@@ -88,7 +88,10 @@ static void mm_log_availability(bool *prev, bool now, const char *what) {
 }
 
 #define MM_MAX_NET_IFACES 64
-#define MM_MAX_TEMP_SVCS  4
+#define MM_MAX_SMC_TEMP_KEYS 128
+#define MM_MAX_PMU_TDIE      14
+#define MM_MAX_PMU2_TDIE     10
+#define MM_TEMP_SMOOTH_SAMPLES 16
 
 // AppleSMC user-client ABI (80 bytes, selector kSMCHandleYPCEvent = 2)
 typedef struct {
@@ -136,9 +139,12 @@ typedef double (*MMIOHIDGetFloatValueFunc)(CFTypeRef, uint32_t);
 
 // Private IOReport (libIOReport.dylib), resolved with dlopen/dlsym like the
 // IOHID temperature client, so a future macOS removing it degrades to
-// "power unavailable" instead of a launch failure. This is the same
-// "Energy Model" channel group powermetrics and macmon read; energy is
-// cumulative, so power is delta-energy / delta-time.
+// "power unavailable" instead of a launch failure. Energy is cumulative,
+// so power is delta-energy / delta-time. On macOS 27 the named
+// "Energy Model" mJ rails stop updating for unentitled readers (see
+// CoreHelpers.c), so on this M4 the live source is the AppleCLPC driver's
+// aggregate energy reports, subscribed alongside Energy Model and told
+// apart by their "CLPC" group; Energy Model remains the fallback.
 typedef CFDictionaryRef (*MMIOReportCopyChannelsInGroupFunc)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t);
 typedef void *(*MMIOReportCreateSubscriptionFunc)(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef);
 typedef CFDictionaryRef (*MMIOReportCreateSamplesFunc)(void *, CFMutableDictionaryRef, CFTypeRef);
@@ -168,10 +174,23 @@ typedef struct {
     char     name[MM_PROC_NAME_MAX];
 } MMProcEntry;
 
+// One mapped SMC temperature key with its cached key-info, so periodic
+// reads need only the ReadKey command instead of GetKeyInfo + ReadKey.
 typedef struct {
-    char      name[128];
-    CFTypeRef service;
-} MMSensorCandidate;
+    char     key[5];
+    uint32_t data_type;
+    uint32_t data_size;
+    int      group;
+} MMSMCTempKey;
+
+// Trailing-mean state for one hotspot card. Reset whenever the reading's
+// source changes so fallback values never blend with primary ones.
+typedef struct {
+    double times[MM_TEMP_SMOOTH_SAMPLES];
+    double values[MM_TEMP_SMOOTH_SAMPLES];
+    int    count;
+    int    source;
+} MMTempSmoother;
 
 struct MMSystemMonitor {
     MMMonitorSnapshot snap;
@@ -212,6 +231,8 @@ struct MMSystemMonitor {
     double   last_smart_uptime;
     double   last_power_uptime;
     double   last_temp_uptime;
+    double   last_sensor_setup_uptime;
+    double   last_fan_setup_uptime;
     double   last_gpu_retry_uptime;
 
     // Disk live I/O baseline (session baseline captured once at launch)
@@ -236,14 +257,25 @@ struct MMSystemMonitor {
     bool         logged_power_ok;
     double       smc_fan_max_rpm[10];
 
-    // Cached IOHID temperature client (max 4 evenly spread sensors -> less hidd IPC)
+    // Cached temperature sensors (exact-match mapping, see CoreHelpers.c).
+    // IOHID: PMU tdie (SoC/PMU die), PMU2 tdie (separate family), NAND.
+    // SMC: mapped T* keys enumerated via #KEY + key-by-index, info cached.
     CFTypeRef                hid_client;
-    CFTypeRef                temp_services[MM_MAX_TEMP_SVCS];
-    int                      temp_service_count;
-    CFTypeRef                gpu_temp_services[MM_MAX_TEMP_SVCS];
-    int                      gpu_temp_service_count;
+    MMIOHIDCopyServicesFunc  hid_copy_services;
+    MMIOHIDCopyPropertyFunc  hid_copy_property;
     MMIOHIDCopyEventFunc     hid_copy_event;
     MMIOHIDGetFloatValueFunc hid_get_float_value;
+    CFTypeRef                pmu_tdie_services[MM_MAX_PMU_TDIE];
+    int                      pmu_tdie_count;
+    CFTypeRef                pmu2_tdie_services[MM_MAX_PMU2_TDIE];
+    int                      pmu2_tdie_count;
+    CFTypeRef                nand_service;
+    MMSMCTempKey             smc_temp_keys[MM_MAX_SMC_TEMP_KEYS];
+    int                      smc_temp_key_count;
+    MMTempSmoother           p_hotspot_smooth;
+    MMTempSmoother           e_hotspot_smooth;
+    MMTempSmoother           gpu_hotspot_smooth;
+    MMTempSmoother           p_rep_smooth;
 
     // IOReport Energy Model subscription (SoC power on desktop)
     void                                  *ioreport_subscription;
@@ -254,6 +286,8 @@ struct MMSystemMonitor {
     MMIOReportCreateSamplesDeltaFunc       ioreport_create_samples_delta;
     MMIOReportChannelGetStringFunc         ioreport_channel_name;
     MMIOReportChannelGetStringFunc         ioreport_channel_unit;
+    MMIOReportChannelGetStringFunc         ioreport_channel_group;
+    bool                                   ioreport_has_clpc;
     MMIOReportSimpleGetIntegerValueFunc    ioreport_simple_value;
 };
 
@@ -265,9 +299,39 @@ static bool mm_is_physical_iface(const char *name) {
     return (strncmp(name, "en", 2) == 0) || (strncmp(name, "pdp_ip", 6) == 0);
 }
 
-static int mm_sensor_cmp(const void *pa, const void *pb) {
-    return mm_natural_cmp(((const MMSensorCandidate *)pa)->name,
-                          ((const MMSensorCandidate *)pb)->name);
+static void mm_temp_reading_clear(MMTempReading *reading, int expected) {
+    reading->available = false;
+    reading->celsius = 0.0;
+    reading->rawCelsius = 0.0;
+    reading->validCount = 0;
+    reading->expectedCount = expected;
+    reading->source = MM_TEMP_SOURCE_NONE;
+}
+
+static void mm_clear_temp_readings(MMSystemMonitor *m) {
+    mm_temp_reading_clear(&m->snap.pCoreHotspot,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_P_HOTSPOT));
+    mm_temp_reading_clear(&m->snap.pCoreRepresentative,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_P_REP));
+    mm_temp_reading_clear(&m->snap.eCoreHotspot,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_E_HOTSPOT));
+    mm_temp_reading_clear(&m->snap.eCoreRepresentative,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_E_REP));
+    mm_temp_reading_clear(&m->snap.gpuHotspot,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_GPU_HOTSPOT));
+    mm_temp_reading_clear(&m->snap.gpuRepresentative,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_GPU_REP));
+    mm_temp_reading_clear(&m->snap.socDie, MM_MAX_PMU_TDIE);
+    mm_temp_reading_clear(&m->snap.pmu2Die, MM_MAX_PMU2_TDIE);
+    mm_temp_reading_clear(&m->snap.ssdTemp,
+                          mm_temp_group_expected_count(MM_TEMP_GROUP_SSD_SMC) + 1);
+}
+
+static void mm_clear_temp_smoothers(MMSystemMonitor *m) {
+    memset(&m->p_hotspot_smooth, 0, sizeof(m->p_hotspot_smooth));
+    memset(&m->e_hotspot_smooth, 0, sizeof(m->e_hotspot_smooth));
+    memset(&m->gpu_hotspot_smooth, 0, sizeof(m->gpu_hotspot_smooth));
+    memset(&m->p_rep_smooth, 0, sizeof(m->p_rep_smooth));
 }
 
 static bool mm_cfnumber_to_double(CFTypeRef ref, double *out) {
@@ -322,10 +386,161 @@ static io_service_t mm_find_best_gpu_service(void) {
     return selected;
 }
 
-static void mm_setup_ioreport(MMSystemMonitor *m);
-static void mm_setup_smc_fan(MMSystemMonitor *m);
 
+static int mm_os_major_version(void) {
+    char version[32] = "";
+    size_t size = sizeof(version);
+    if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0) != 0) {
+        return 0;
+    }
+    return atoi(version);
+}
+
+static CFNumberRef mm_cf_number_i64(int64_t value) {
+    return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &value);
+}
+
+// One synthetic CLPC channel descriptor, in the shape IOReport expects in
+// a subscription's channel array (protocol facts from macmon's CLPC
+// discovery, MIT; see CoreHelpers.c). All aggregate reports are nJ.
+static CFMutableDictionaryRef mm_make_clpc_channel(uint64_t driver_id,
+                                                   uint64_t report_id,
+                                                   const char *name) {
+    CFStringRef name_ref = CFStringCreateWithCString(kCFAllocatorDefault, name,
+                                                     kCFStringEncodingUTF8);
+    CFNumberRef id_ref = mm_cf_number_i64((int64_t)report_id);
+    // Simple integer, power category, one element.
+    CFNumberRef type_ref = mm_cf_number_i64(1 | (2 << 16) | (1LL << 32));
+    CFNumberRef unit_ref = mm_cf_number_i64((3LL << 56) | (118LL << 32));
+    CFNumberRef driver_ref = mm_cf_number_i64((int64_t)driver_id);
+    if (!name_ref || !id_ref || !type_ref || !unit_ref || !driver_ref) {
+        if (name_ref) CFRelease(name_ref);
+        if (id_ref) CFRelease(id_ref);
+        if (type_ref) CFRelease(type_ref);
+        if (unit_ref) CFRelease(unit_ref);
+        if (driver_ref) CFRelease(driver_ref);
+        return NULL;
+    }
+    const void *legend_values[3] = { id_ref, type_ref, name_ref };
+    CFArrayRef legend = CFArrayCreate(kCFAllocatorDefault, legend_values, 3,
+                                      &kCFTypeArrayCallBacks);
+    CFMutableDictionaryRef info = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (info) CFDictionarySetValue(info, CFSTR("IOReportChannelUnit"), unit_ref);
+    CFMutableDictionaryRef channel = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 6, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (channel && legend && info) {
+        CFDictionarySetValue(channel, CFSTR("DriverID"), driver_ref);
+        CFDictionarySetValue(channel, CFSTR("DriverName"), CFSTR("AppleCLPC"));
+        CFDictionarySetValue(channel, CFSTR("IOReportGroupName"), CFSTR("CLPC"));
+        CFDictionarySetValue(channel, CFSTR("IOReportSubGroupName"),
+                             CFSTR("Energy Counters"));
+        CFDictionarySetValue(channel, CFSTR("IOReportChannelInfo"), info);
+        CFDictionarySetValue(channel, CFSTR("LegendChannel"), legend);
+    } else if (channel) {
+        CFRelease(channel);
+        channel = NULL;
+    }
+    if (legend) CFRelease(legend);
+    if (info) CFRelease(info);
+    CFRelease(name_ref);
+    CFRelease(id_ref);
+    CFRelease(type_ref);
+    CFRelease(unit_ref);
+    CFRelease(driver_ref);
+    return channel;
+}
+
+// Append this M4's CLPC aggregate channels to the desired subscription
+// dictionary. Returns how many were appended (0 = not macOS 27, unknown
+// driver, or no AppleCLPC service; the caller then relies on Energy Model
+// plus the plausibility gate, never on guessed counters).
+static int mm_append_clpc_channels(CFMutableDictionaryRef desired) {
+    int os_major = mm_os_major_version();
+    if (os_major != 27) return 0;
+    CFMutableDictionaryRef matching = IOServiceMatching("AppleCLPC");
+    if (!matching) return 0;
+    io_iterator_t iterator = 0;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iterator) !=
+            KERN_SUCCESS ||
+        iterator == 0) {
+        return 0;
+    }
+    static const char *const kNames[6] = {
+        "CPU Energy", "GPU Energy", "ANE", "DRAM", "DCS", "Package Energy",
+    };
+    int appended = 0;
+    io_service_t service;
+    while (appended == 0 && (service = IOIteratorNext(iterator)) != 0) {
+        uint64_t driver_id = 0;
+        CFMutableDictionaryRef props = NULL;
+        bool have_props =
+            IORegistryEntryGetRegistryEntryID(service, &driver_id) == KERN_SUCCESS &&
+            IORegistryEntryCreateCFProperties(service, &props,
+                                              kCFAllocatorDefault, 0) == KERN_SUCCESS &&
+            props != NULL;
+        uint64_t ids[6];
+        bool mapped = false;
+        if (have_props) {
+            CFStringRef bundle = (CFStringRef)CFDictionaryGetValue(
+                props, CFSTR("CFBundleIdentifier"));
+            char bundle_text[128] = "";
+            if (bundle && CFGetTypeID(bundle) == CFStringGetTypeID() &&
+                CFStringGetCString(bundle, bundle_text, sizeof(bundle_text),
+                                   kCFStringEncodingUTF8)) {
+                mapped = mm_clpc_m4_energy_ids(bundle_text, os_major, ids);
+            }
+        }
+        if (props) CFRelease(props);
+        IOObjectRelease(service);
+        if (!mapped) continue;
+
+        CFArrayRef existing = (CFArrayRef)CFDictionaryGetValue(
+            desired, CFSTR("IOReportChannels"));
+        CFMutableArrayRef channels = NULL;
+        if (existing && CFGetTypeID(existing) == CFArrayGetTypeID()) {
+            channels = CFArrayCreateMutableCopy(kCFAllocatorDefault, 0, existing);
+        } else {
+            channels = CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                            &kCFTypeArrayCallBacks);
+        }
+        if (!channels) break;
+        for (int i = 0; i < 6; i++) {
+            CFMutableDictionaryRef channel =
+                mm_make_clpc_channel(driver_id, ids[i], kNames[i]);
+            if (!channel) continue;
+            CFArrayAppendValue(channels, channel);
+            CFRelease(channel);
+            appended++;
+        }
+        if (appended > 0) {
+            CFDictionarySetValue(desired, CFSTR("IOReportChannels"), channels);
+        }
+        CFRelease(channels);
+    }
+    IOObjectRelease(iterator);
+    return appended;
+}
+
+static void mm_clear_soc_power(MMSystemMonitor *m) {
+    m->snap.hasSystemPower = false;
+    m->snap.systemPowerW = 0.0;
+    m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
+    m->snap.anePowerW = m->snap.dramPowerW = 0.0;
+}
+
+static void mm_setup_ioreport(MMSystemMonitor *m);
+static void mm_setup_smc(MMSystemMonitor *m);
+static bool mm_smc_read_cached_value(MMSystemMonitor *m, const MMSMCTempKey *entry,
+                                     double *out_value);
+
+// Create the private IOHID temperature client once. Enumeration of the
+// exact-match services is separate (mm_enumerate_hid_temp) so it can be
+// retried/repeated without recreating the client.
 static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
+    if (m->hid_client) return;
     void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
     if (!handle) {
         const char *err = dlerror();
@@ -336,14 +551,18 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
 
     MMIOHIDCreateFunc create_fn = (MMIOHIDCreateFunc)dlsym(handle, "IOHIDEventSystemClientCreate");
     MMIOHIDSetMatchingFunc set_matching_fn = (MMIOHIDSetMatchingFunc)dlsym(handle, "IOHIDEventSystemClientSetMatching");
-    MMIOHIDCopyServicesFunc copy_services_fn = (MMIOHIDCopyServicesFunc)dlsym(handle, "IOHIDEventSystemClientCopyServices");
-    MMIOHIDCopyPropertyFunc copy_prop_fn = (MMIOHIDCopyPropertyFunc)dlsym(handle, "IOHIDServiceClientCopyProperty");
+    m->hid_copy_services = (MMIOHIDCopyServicesFunc)dlsym(handle, "IOHIDEventSystemClientCopyServices");
+    m->hid_copy_property = (MMIOHIDCopyPropertyFunc)dlsym(handle, "IOHIDServiceClientCopyProperty");
     m->hid_copy_event = (MMIOHIDCopyEventFunc)dlsym(handle, "IOHIDServiceClientCopyEvent");
     m->hid_get_float_value = (MMIOHIDGetFloatValueFunc)dlsym(handle, "IOHIDEventGetFloatValue");
 
-    if (!create_fn || !set_matching_fn || !copy_services_fn || !copy_prop_fn ||
+    if (!create_fn || !set_matching_fn || !m->hid_copy_services || !m->hid_copy_property ||
         !m->hid_copy_event || !m->hid_get_float_value) {
-        os_log_info(mm_log(), "IOHID private symbols unavailable; SoC temperature disabled");
+        os_log_info(mm_log(), "IOHID private symbols unavailable; IOHID temperature disabled");
+        m->hid_copy_services = NULL;
+        m->hid_copy_property = NULL;
+        m->hid_copy_event = NULL;
+        m->hid_get_float_value = NULL;
         return;
     }
 
@@ -364,85 +583,78 @@ static void mm_setup_hid_temp_client(MMSystemMonitor *m) {
     if (page_num) CFRelease(page_num);
     if (usage_num) CFRelease(usage_num);
     m->hid_client = client;
+}
 
-    CFArrayRef services = copy_services_fn(client);
-    if (!services) return;
+// Enumerate IOHID temperature services and retain the exact-match mapped
+// ones: "PMU tdie1..14", "PMU2 tdie1..10", "NAND CH0 temp". No substring
+// fallback: tcal/tdev/board sensors are never relabeled as CPU/SoC. On
+// failure the previously cached services are kept.
+static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
+    mm_setup_hid_temp_client(m);
+    if (!m->hid_client || !m->hid_copy_services || !m->hid_copy_property) return false;
+
+    CFArrayRef services = m->hid_copy_services(m->hid_client);
+    if (!services) return false;
     CFIndex total = CFArrayGetCount(services);
     if (total <= 0) {
         CFRelease(services);
-        return;
+        return false;
     }
 
-    MMSensorCandidate *die_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
-    MMSensorCandidate *mtr_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
-    MMSensorCandidate *filt_list = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
-    MMSensorCandidate *gpu_list  = (MMSensorCandidate *)calloc((size_t)total, sizeof(MMSensorCandidate));
-    int die_n = 0, mtr_n = 0, filt_n = 0, gpu_n = 0;
+    CFTypeRef new_pmu[MM_MAX_PMU_TDIE] = {0};
+    CFTypeRef new_pmu2[MM_MAX_PMU2_TDIE] = {0};
+    CFTypeRef new_nand = NULL;
+    int new_pmu_count = 0, new_pmu2_count = 0;
+    char seen[MM_MAX_PMU_TDIE + MM_MAX_PMU2_TDIE + 1][32];
+    int seen_count = 0;
 
-    if (die_list && mtr_list && filt_list && gpu_list) {
-        for (CFIndex i = 0; i < total; i++) {
-            CFTypeRef svc = CFArrayGetValueAtIndex(services, i);
-            if (!svc) continue;
-            char product[128] = {0};
-            CFTypeRef prop = copy_prop_fn(svc, CFSTR("Product"));
-            if (prop) {
-                if (CFGetTypeID(prop) == CFStringGetTypeID()) {
-                    CFStringGetCString((CFStringRef)prop, product, (CFIndex)sizeof(product), kCFStringEncodingUTF8);
-                }
-                CFRelease(prop);
+    for (CFIndex i = 0; i < total; i++) {
+        CFTypeRef svc = CFArrayGetValueAtIndex(services, i);
+        if (!svc) continue;
+        char product[128] = {0};
+        CFTypeRef prop = m->hid_copy_property(svc, CFSTR("Product"));
+        if (prop) {
+            if (CFGetTypeID(prop) == CFStringGetTypeID()) {
+                CFStringGetCString((CFStringRef)prop, product,
+                                   (CFIndex)sizeof(product), kCFStringEncodingUTF8);
             }
-            if (strcasestr(product, "tcal") || strcasestr(product, "tdev")) continue;
-
-            MMSensorCandidate cand;
-            strncpy(cand.name, product, sizeof(cand.name) - 1);
-            cand.name[sizeof(cand.name) - 1] = '\0';
-            cand.service = svc;
-
-            if (strcasestr(product, "gdie") || strcasestr(product, "gpu")) {
-                gpu_list[gpu_n++] = cand;
-            }
-            if (strcasestr(product, "tdie")) {
-                die_list[die_n++] = cand;
-            } else if (strcasestr(product, "pacc mtr") || strcasestr(product, "eacc mtr") || strcasestr(product, "soc mtr")) {
-                mtr_list[mtr_n++] = cand;
-            } else if (!strcasestr(product, "battery") && !strcasestr(product, "gas gauge") &&
-                       !strcasestr(product, "nand") && !strcasestr(product, "charger") &&
-                       !strcasestr(product, "wireless") && !strcasestr(product, "airport")) {
-                filt_list[filt_n++] = cand;
-            }
+            CFRelease(prop);
         }
-
-        MMSensorCandidate *chosen = NULL;
-        int chosen_n = 0;
-        if (die_n > 0)       { chosen = die_list;  chosen_n = die_n; }
-        else if (mtr_n > 0)  { chosen = mtr_list;  chosen_n = mtr_n; }
-        else if (filt_n > 0) { chosen = filt_list; chosen_n = filt_n; }
-
-        if (chosen && chosen_n > 0) {
-            qsort(chosen, (size_t)chosen_n, sizeof(MMSensorCandidate), mm_sensor_cmp);
-            int cap = (chosen_n > MM_MAX_TEMP_SVCS) ? MM_MAX_TEMP_SVCS : chosen_n;
-            for (int i = 0; i < cap; i++) {
-                int idx = (cap < chosen_n) ? (i * chosen_n) / cap : i;
-                m->temp_services[i] = CFRetain(chosen[idx].service);
-            }
-            m->temp_service_count = cap;
+        int kind = mm_iohid_temp_kind(product);
+        if (kind == MM_IOHID_TEMP_NONE) continue;
+        bool duplicate = false;
+        for (int j = 0; j < seen_count; j++) {
+            if (strcmp(seen[j], product) == 0) duplicate = true;
         }
-        if (gpu_n > 0) {
-            qsort(gpu_list, (size_t)gpu_n, sizeof(MMSensorCandidate), mm_sensor_cmp);
-            int cap = (gpu_n > MM_MAX_TEMP_SVCS) ? MM_MAX_TEMP_SVCS : gpu_n;
-            for (int i = 0; i < cap; i++) {
-                int idx = (cap < gpu_n) ? (i * gpu_n) / cap : i;
-                m->gpu_temp_services[i] = CFRetain(gpu_list[idx].service);
-            }
-            m->gpu_temp_service_count = cap;
+        if (duplicate) continue;
+        if (seen_count < (int)(sizeof(seen) / sizeof(seen[0]))) {
+            strncpy(seen[seen_count], product, sizeof(seen[0]) - 1);
+            seen[seen_count][sizeof(seen[0]) - 1] = '\0';
+            seen_count++;
+        }
+        if (kind == MM_IOHID_TEMP_PMU && new_pmu_count < MM_MAX_PMU_TDIE) {
+            new_pmu[new_pmu_count++] = CFRetain(svc);
+        } else if (kind == MM_IOHID_TEMP_PMU2 && new_pmu2_count < MM_MAX_PMU2_TDIE) {
+            new_pmu2[new_pmu2_count++] = CFRetain(svc);
+        } else if (kind == MM_IOHID_TEMP_NAND && !new_nand) {
+            new_nand = CFRetain(svc);
         }
     }
-
-    free(die_list);
-    free(mtr_list);
-    free(filt_list);
-    free(gpu_list);
     CFRelease(services);
+
+    for (int i = 0; i < m->pmu_tdie_count; i++) CFRelease(m->pmu_tdie_services[i]);
+    for (int i = 0; i < m->pmu2_tdie_count; i++) CFRelease(m->pmu2_tdie_services[i]);
+    if (m->nand_service) CFRelease(m->nand_service);
+    memcpy(m->pmu_tdie_services, new_pmu, sizeof(new_pmu));
+    memcpy(m->pmu2_tdie_services, new_pmu2, sizeof(new_pmu2));
+    m->pmu_tdie_count = new_pmu_count;
+    m->pmu2_tdie_count = new_pmu2_count;
+    m->nand_service = new_nand;
+    os_log_info(mm_log(),
+                "IOHID temperature services: PMU tdie %d/%d, PMU2 tdie %d/%d, NAND %{public}s",
+                new_pmu_count, MM_MAX_PMU_TDIE, new_pmu2_count, MM_MAX_PMU2_TDIE,
+                new_nand ? "yes" : "no");
+    return true;
 }
 
 // MARK: - Optional On-Demand Process Hash Table
@@ -571,13 +783,17 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->last_ip_uptime = -1000.0;
     m->last_power_uptime = -1000.0;
     m->last_temp_uptime = -1000.0;
+    m->last_sensor_setup_uptime = -1000.0;
+    m->last_fan_setup_uptime = -1000.0;
     m->last_gpu_retry_uptime = mm_uptime_seconds();
+    mm_clear_temp_readings(m);
 
     // gpuAvailable is set by mm_update_gpu once utilization is read.
     m->gpu_service = mm_find_best_gpu_service();
 
-    mm_setup_hid_temp_client(m);
-    mm_setup_smc_fan(m);
+    mm_enumerate_hid_temp(m);
+    mm_setup_smc(m);
+    m->last_sensor_setup_uptime = mm_uptime_seconds();
     mm_setup_ioreport(m);
     if (mm_read_disk_io_totals(&m->disk_session_base_read, &m->disk_session_base_write)) {
         m->has_disk_session_base = true;
@@ -594,12 +810,13 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
     if (m->gpu_service != 0) IOObjectRelease(m->gpu_service);
     if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
     if (m->host_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self_, m->host_port);
-    for (int i = 0; i < m->temp_service_count; i++) {
-        if (m->temp_services[i]) CFRelease(m->temp_services[i]);
+    for (int i = 0; i < m->pmu_tdie_count; i++) {
+        if (m->pmu_tdie_services[i]) CFRelease(m->pmu_tdie_services[i]);
     }
-    for (int i = 0; i < m->gpu_temp_service_count; i++) {
-        if (m->gpu_temp_services[i]) CFRelease(m->gpu_temp_services[i]);
+    for (int i = 0; i < m->pmu2_tdie_count; i++) {
+        if (m->pmu2_tdie_services[i]) CFRelease(m->pmu2_tdie_services[i]);
     }
+    if (m->nand_service) CFRelease(m->nand_service);
     if (m->hid_client) CFRelease(m->hid_client);
     if (m->ioreport_prev_sample) CFRelease(m->ioreport_prev_sample);
     if (m->ioreport_subbed_channels) CFRelease(m->ioreport_subbed_channels);
@@ -643,7 +860,16 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->last_proc_mach_time = 0;
     m->last_proc_uptime = 0.0;
     m->last_temp_uptime = -1000.0;
+    // Sensors may be recreated across sleep/wake: drop stale readings and
+    // smoothing, and re-enumerate on the first post-wake temperature update.
+    m->last_sensor_setup_uptime = -1000.0;
+    mm_clear_temp_readings(m);
+    mm_clear_temp_smoothers(m);
     m->last_power_uptime = -1000.0;
+    m->snap.hasSystemPower = false;
+    m->snap.systemPowerW = 0.0;
+    m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
+    m->snap.anePowerW = m->snap.dramPowerW = 0.0;
     if (m->ioreport_prev_sample) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = NULL;
@@ -684,56 +910,225 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
 
 // MARK: - Temperature
 
-static void mm_update_temperature(MMSystemMonitor *m) {
-    if (m->temp_service_count <= 0 || !m->hid_copy_event || !m->hid_get_float_value) {
-        m->snap.hasCpuTemp = false;
-        return;
+// Collect one mapped SMC group. Failed reads become NAN so the aggregate
+// filter drops them while validCount still reflects how many answered.
+static int mm_collect_smc_group(MMSystemMonitor *m, int group,
+                                double *values, int cap) {
+    int n = 0;
+    for (int i = 0; i < m->smc_temp_key_count && n < cap; i++) {
+        if (m->smc_temp_keys[i].group != group) continue;
+        double value = NAN;
+        mm_smc_read_cached_value(m, &m->smc_temp_keys[i], &value);
+        values[n++] = value;
     }
+    return n;
+}
+
+static double mm_read_hid_temp(MMSystemMonitor *m, CFTypeRef service) {
+    if (!service || !m->hid_copy_event || !m->hid_get_float_value) return NAN;
     const int64_t kHIDEventTypeTemperature = 15;
     const uint32_t kHIDTemperatureField = (15u << 16);
+    CFTypeRef event = m->hid_copy_event(service, kHIDEventTypeTemperature, 0, 0);
+    if (!event) return NAN;
+    double temp = m->hid_get_float_value(event, kHIDTemperatureField);
+    CFRelease(event);
+    return temp;
+}
 
-    double sum = 0.0;
+static int mm_collect_hid_group(MMSystemMonitor *m, CFTypeRef *services, int count,
+                                double *values, int cap) {
+    int n = 0;
+    for (int i = 0; i < count && n < cap; i++) {
+        values[n++] = mm_read_hid_temp(m, services[i]);
+    }
+    return n;
+}
+
+static bool mm_make_temp_reading(const double *values, int count, int mode,
+                                 int min_valid, int expected, int source,
+                                 MMTempReading *reading) {
+    double celsius = 0.0;
     int valid = 0;
-    for (int i = 0; i < m->temp_service_count; i++) {
-        CFTypeRef event = m->hid_copy_event(m->temp_services[i], kHIDEventTypeTemperature, 0, 0);
-        if (!event) continue;
-        double temp = m->hid_get_float_value(event, kHIDTemperatureField);
-        CFRelease(event);
-        if (temp > 10.0 && temp < 130.0) {
-            sum += temp;
-            valid++;
-        }
+    bool ok = mm_temp_aggregate(values, count, mode, min_valid, &celsius, &valid);
+    mm_temp_reading_clear(reading, expected);
+    reading->validCount = valid;
+    if (!ok) return false;
+    reading->available = true;
+    reading->celsius = celsius;
+    reading->rawCelsius = celsius;
+    reading->source = source;
+    return true;
+}
+
+static bool mm_make_smc_group_reading(MMSystemMonitor *m, int group, int mode,
+                                      int source, MMTempReading *reading) {
+    double values[MM_MAX_SMC_TEMP_KEYS];
+    int n = mm_collect_smc_group(m, group, values, MM_MAX_SMC_TEMP_KEYS);
+    return mm_make_temp_reading(values, n, mode, mm_temp_group_min_valid(group),
+                                mm_temp_group_expected_count(group), source, reading);
+}
+
+// Trailing-mean smoothing for hotspot cards. The raw P hotspot max jumps
+// with p95 19.8 C between 1 s ticks under CPU load; a 10 s trailing mean
+// brings that to p95 2.5 C. Windows are time-based because the sampler
+// cadence is 4-6 s, not 1 Hz. A forced re-sample within 1 s replaces the
+// last point instead of double-weighting it.
+static void mm_apply_temp_smoother(MMTempSmoother *smoother, MMTempReading *reading,
+                                   double now, double window_seconds) {
+    if (!reading->available) {
+        memset(smoother, 0, sizeof(*smoother));
+        return;
     }
-    if (valid > 0) {
-        m->snap.hasCpuTemp = true;
-        m->snap.cpuTempC = sum / (double)valid;
+    if (smoother->source != reading->source) {
+        memset(smoother, 0, sizeof(*smoother));
+        smoother->source = reading->source;
+    }
+    if (smoother->count > 0 && now - smoother->times[smoother->count - 1] < 1.0) {
+        smoother->times[smoother->count - 1] = now;
+        smoother->values[smoother->count - 1] = reading->rawCelsius;
     } else {
-        m->snap.hasCpuTemp = false;
+        if (smoother->count == MM_TEMP_SMOOTH_SAMPLES) {
+            memmove(smoother->times, smoother->times + 1,
+                    (MM_TEMP_SMOOTH_SAMPLES - 1) * sizeof(double));
+            memmove(smoother->values, smoother->values + 1,
+                    (MM_TEMP_SMOOTH_SAMPLES - 1) * sizeof(double));
+            smoother->count--;
+        }
+        smoother->times[smoother->count] = now;
+        smoother->values[smoother->count] = reading->rawCelsius;
+        smoother->count++;
+    }
+    double mean = 0.0;
+    if (mm_temp_trailing_mean(smoother->times, smoother->values, smoother->count,
+                              now, window_seconds, &mean)) {
+        reading->celsius = mean;
+    }
+}
+
+static void mm_update_temperature(MMSystemMonitor *m) {
+    double now = mm_uptime_seconds();
+
+    // Re-enumerate when a primary source is missing (retry at most every
+    // 30 s) and periodically while healthy (15 min), so a sensor list
+    // captured once at launch never locks in a transient failure. Wake
+    // forces this by resetting last_sensor_setup_uptime.
+    bool incomplete = m->smc_conn == 0 || m->smc_temp_key_count == 0 ||
+                      m->pmu_tdie_count < 7;
+    double setup_interval = incomplete ? 30.0 : 900.0;
+    if (now - m->last_sensor_setup_uptime >= setup_interval) {
+        m->last_sensor_setup_uptime = now;
+        mm_enumerate_hid_temp(m);
+        mm_setup_smc(m);
     }
 
-    double gsum = 0.0;
-    int gvalid = 0;
-    for (int i = 0; i < m->gpu_temp_service_count; i++) {
-        CFTypeRef event = m->hid_copy_event(m->gpu_temp_services[i], kHIDEventTypeTemperature, 0, 0);
-        if (!event) continue;
-        double temp = m->hid_get_float_value(event, kHIDTemperatureField);
-        CFRelease(event);
-        if (temp > 10.0 && temp < 130.0) {
-            gsum += temp;
-            gvalid++;
+    // Start from unavailable: a failed source shows "--", never a stale
+    // value or 0. SMC and IOHID groups are independent of each other.
+    mm_clear_temp_readings(m);
+
+    // Representative (low-tier median) readings first: E/GPU hotspot
+    // fallbacks reuse them when their hotspot tier is unavailable.
+    mm_make_smc_group_reading(m, MM_TEMP_GROUP_P_REP, MM_TEMP_AGG_MEDIAN,
+                              MM_TEMP_SOURCE_PRIMARY, &m->snap.pCoreRepresentative);
+    mm_make_smc_group_reading(m, MM_TEMP_GROUP_E_REP, MM_TEMP_AGG_MEDIAN,
+                              MM_TEMP_SOURCE_PRIMARY, &m->snap.eCoreRepresentative);
+    mm_make_smc_group_reading(m, MM_TEMP_GROUP_GPU_REP, MM_TEMP_AGG_MEDIAN,
+                              MM_TEMP_SOURCE_PRIMARY, &m->snap.gpuRepresentative);
+
+    // CPU P hotspot: max of hotspot tier -> TCMz -> median of middle tier.
+    if (!mm_make_smc_group_reading(m, MM_TEMP_GROUP_P_HOTSPOT, MM_TEMP_AGG_MAX,
+                                   MM_TEMP_SOURCE_PRIMARY, &m->snap.pCoreHotspot) &&
+        !mm_make_smc_group_reading(m, MM_TEMP_GROUP_P_TCMZ, MM_TEMP_AGG_MAX,
+                                   MM_TEMP_SOURCE_FALLBACK, &m->snap.pCoreHotspot)) {
+        mm_make_smc_group_reading(m, MM_TEMP_GROUP_P_MIDDLE, MM_TEMP_AGG_MEDIAN,
+                                  MM_TEMP_SOURCE_LAST, &m->snap.pCoreHotspot);
+    }
+
+    // CPU E hotspot: max of hotspot tier -> median of middle tier ->
+    // representative median.
+    if (!mm_make_smc_group_reading(m, MM_TEMP_GROUP_E_HOTSPOT, MM_TEMP_AGG_MAX,
+                                   MM_TEMP_SOURCE_PRIMARY, &m->snap.eCoreHotspot) &&
+        !mm_make_smc_group_reading(m, MM_TEMP_GROUP_E_MIDDLE, MM_TEMP_AGG_MEDIAN,
+                                   MM_TEMP_SOURCE_FALLBACK, &m->snap.eCoreHotspot) &&
+        m->snap.eCoreRepresentative.available) {
+        m->snap.eCoreHotspot = m->snap.eCoreRepresentative;
+        m->snap.eCoreHotspot.source = MM_TEMP_SOURCE_LAST;
+    }
+
+    // GPU hotspot: max of high tier (sentinels filtered) -> representative.
+    if (!mm_make_smc_group_reading(m, MM_TEMP_GROUP_GPU_HOTSPOT, MM_TEMP_AGG_MAX,
+                                   MM_TEMP_SOURCE_PRIMARY, &m->snap.gpuHotspot) &&
+        m->snap.gpuRepresentative.available) {
+        m->snap.gpuHotspot = m->snap.gpuRepresentative;
+        m->snap.gpuHotspot.source = MM_TEMP_SOURCE_FALLBACK;
+    }
+
+    // SoC/PMU die: median of IOHID PMU tdie -> median of SMC TPD*. PMU2 is
+    // a separate family with its own reading and TRD* fallback; the two
+    // are never mixed (their CPU-load responses differ ~3x).
+    {
+        double values[MM_MAX_PMU_TDIE];
+        int n = mm_collect_hid_group(m, m->pmu_tdie_services, m->pmu_tdie_count,
+                                     values, MM_MAX_PMU_TDIE);
+        if (!mm_make_temp_reading(values, n, MM_TEMP_AGG_MEDIAN, 7,
+                                  MM_MAX_PMU_TDIE, MM_TEMP_SOURCE_PRIMARY,
+                                  &m->snap.socDie)) {
+            mm_make_smc_group_reading(m, MM_TEMP_GROUP_SOC_SMC, MM_TEMP_AGG_MEDIAN,
+                                      MM_TEMP_SOURCE_FALLBACK, &m->snap.socDie);
         }
     }
-    if (gvalid > 0) {
-        m->snap.hasGpuTemp = true;
-        m->snap.gpuTempC = gsum / (double)gvalid;
-    } else {
-        m->snap.hasGpuTemp = false;
+    {
+        double values[MM_MAX_PMU2_TDIE];
+        int n = mm_collect_hid_group(m, m->pmu2_tdie_services, m->pmu2_tdie_count,
+                                     values, MM_MAX_PMU2_TDIE);
+        if (!mm_make_temp_reading(values, n, MM_TEMP_AGG_MEDIAN, 5,
+                                  MM_MAX_PMU2_TDIE, MM_TEMP_SOURCE_PRIMARY,
+                                  &m->snap.pmu2Die)) {
+            mm_make_smc_group_reading(m, MM_TEMP_GROUP_PMU2_SMC, MM_TEMP_AGG_MEDIAN,
+                                      MM_TEMP_SOURCE_FALLBACK, &m->snap.pmu2Die);
+        }
     }
-    mm_log_availability(&m->logged_temp_ok, m->snap.hasCpuTemp, "SoC temperature");
+
+    // SSD: median of NAND + TH* (not max; NAND spikes). Fall back to the
+    // single TH0p, then NAND alone.
+    {
+        double values[8];
+        int n = 0;
+        double th0p = NAN;
+        for (int i = 0; i < m->smc_temp_key_count && n < 7; i++) {
+            if (m->smc_temp_keys[i].group != MM_TEMP_GROUP_SSD_SMC) continue;
+            double value = NAN;
+            mm_smc_read_cached_value(m, &m->smc_temp_keys[i], &value);
+            if (strcmp(m->smc_temp_keys[i].key, "TH0p") == 0) th0p = value;
+            values[n++] = value;
+        }
+        double nand = mm_read_hid_temp(m, m->nand_service);
+        values[n++] = nand;
+        if (!mm_make_temp_reading(values, n, MM_TEMP_AGG_MEDIAN, 3, 5,
+                                  MM_TEMP_SOURCE_PRIMARY, &m->snap.ssdTemp) &&
+            !mm_make_temp_reading(&th0p, 1, MM_TEMP_AGG_MAX, 1, 1,
+                                  MM_TEMP_SOURCE_FALLBACK, &m->snap.ssdTemp)) {
+            mm_make_temp_reading(&nand, 1, MM_TEMP_AGG_MAX, 1, 1,
+                                 MM_TEMP_SOURCE_LAST, &m->snap.ssdTemp);
+        }
+    }
+
+    mm_apply_temp_smoother(&m->p_hotspot_smooth, &m->snap.pCoreHotspot, now, 10.0);
+    mm_apply_temp_smoother(&m->e_hotspot_smooth, &m->snap.eCoreHotspot, now, 5.0);
+    mm_apply_temp_smoother(&m->gpu_hotspot_smooth, &m->snap.gpuHotspot, now, 5.0);
+    mm_apply_temp_smoother(&m->p_rep_smooth, &m->snap.pCoreRepresentative, now, 5.0);
+
+    bool any = m->snap.pCoreHotspot.available || m->snap.eCoreHotspot.available ||
+               m->snap.gpuHotspot.available || m->snap.socDie.available ||
+               m->snap.ssdTemp.available;
+    mm_log_availability(&m->logged_temp_ok, any, "Temperature sensors");
 }
 
 
-// MARK: - AppleSMC Fan Speed (Mac mini / Macs with fans)
+// MARK: - AppleSMC (temperature keys, fan, system/adapter power)
+//
+// Read-only commands only: 9 = GetKeyInfo, 5 = ReadKey, 8 = key-by-index.
+// The connection is opened and kept independently of fan readability: a
+// missing/failed fan must not take temperature and PSTR/PDTR down with it.
 
 static uint32_t mm_smc_fourcc(const char s[4]) {
     return ((uint32_t)(uint8_t)s[0] << 24) |
@@ -742,28 +1137,38 @@ static uint32_t mm_smc_fourcc(const char s[4]) {
            ((uint32_t)(uint8_t)s[3]);
 }
 
-static bool mm_smc_read_key(io_connect_t conn, const char key_str[4], MMSMCKeyData *out_data) {
-    if (conn == 0 || !out_data) return false;
-    MMSMCKeyData in;
+static bool mm_smc_call(io_connect_t conn, MMSMCKeyData *in, MMSMCKeyData *out) {
+    if (conn == 0 || !in || !out) return false;
+    size_t out_sz = sizeof(*out);
+    memset(out, 0, sizeof(*out));
+    return IOConnectCallStructMethod(conn, 2, in, sizeof(*in), out, &out_sz) ==
+               KERN_SUCCESS &&
+           out->result == 0;
+}
+
+static bool mm_smc_get_key_info(io_connect_t conn, const char key_str[4],
+                                uint32_t *out_type, uint32_t *out_size) {
+    MMSMCKeyData in, out;
     memset(&in, 0, sizeof(in));
     in.key = mm_smc_fourcc(key_str);
     in.data8 = 9; // kSMCGetKeyInfo
-    size_t out_sz = sizeof(*out_data);
-    memset(out_data, 0, sizeof(*out_data));
-    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), out_data, &out_sz) != KERN_SUCCESS ||
-        out_data->result != 0 || out_data->keyInfo.dataSize == 0 || out_data->keyInfo.dataSize > 32) {
-        return false;
-    }
+    if (!mm_smc_call(conn, &in, &out)) return false;
+    if (out.keyInfo.dataSize == 0 || out.keyInfo.dataSize > 32) return false;
+    if (out_type) *out_type = out.keyInfo.dataType;
+    if (out_size) *out_size = out.keyInfo.dataSize;
+    return true;
+}
 
-    in.keyInfo.dataSize = out_data->keyInfo.dataSize;
+static bool mm_smc_read_key(io_connect_t conn, const char key_str[4], MMSMCKeyData *out_data) {
+    if (!out_data) return false;
+    uint32_t data_type = 0, data_size = 0;
+    if (!mm_smc_get_key_info(conn, key_str, &data_type, &data_size)) return false;
+    MMSMCKeyData in;
+    memset(&in, 0, sizeof(in));
+    in.key = mm_smc_fourcc(key_str);
+    in.keyInfo.dataSize = data_size;
     in.data8 = 5; // kSMCReadKey
-    out_sz = sizeof(*out_data);
-    uint32_t data_type = out_data->keyInfo.dataType;
-    uint32_t data_size = out_data->keyInfo.dataSize;
-    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), out_data, &out_sz) != KERN_SUCCESS ||
-        out_data->result != 0) {
-        return false;
-    }
+    if (!mm_smc_call(conn, &in, out_data)) return false;
     out_data->keyInfo.dataType = data_type;
     out_data->keyInfo.dataSize = data_size;
     return true;
@@ -772,61 +1177,141 @@ static bool mm_smc_read_key(io_connect_t conn, const char key_str[4], MMSMCKeyDa
 static bool mm_smc_read_float(io_connect_t conn, const char key_str[4], double *out_val) {
     MMSMCKeyData data;
     if (!mm_smc_read_key(conn, key_str, &data)) return false;
-    uint32_t dt = data.keyInfo.dataType;
-    if (dt == mm_smc_fourcc("flt ") && data.keyInfo.dataSize == 4) {
-        float f = 0.0f;
-        memcpy(&f, data.bytes, 4);
-        if (!isfinite(f)) return false;
-        *out_val = (double)f;
-        return true;
-    }
-    if (dt == mm_smc_fourcc("fpe2") && data.keyInfo.dataSize == 2) {
-        uint16_t raw = ((uint16_t)data.bytes[0] << 8) | (uint16_t)data.bytes[1];
-        *out_val = (double)raw / 4.0;
-        return true;
-    }
-    if (dt == mm_smc_fourcc("ui8 ") && data.keyInfo.dataSize >= 1) {
-        *out_val = (double)data.bytes[0];
-        return true;
-    }
-    return false;
+    return mm_smc_decode_value(data.keyInfo.dataType, data.bytes,
+                               data.keyInfo.dataSize, out_val);
 }
 
+// Read one enumerated temperature key using its cached key-info (one IPC
+// instead of GetKeyInfo + ReadKey on every sample).
+static bool mm_smc_read_cached_value(MMSystemMonitor *m, const MMSMCTempKey *entry,
+                                     double *out_value) {
+    if (m->smc_conn == 0 || !entry || !out_value) return false;
+    MMSMCKeyData in, out;
+    memset(&in, 0, sizeof(in));
+    in.key = mm_smc_fourcc(entry->key);
+    in.keyInfo.dataSize = entry->data_size;
+    in.data8 = 5; // kSMCReadKey
+    if (!mm_smc_call(m->smc_conn, &in, &out)) return false;
+    return mm_smc_decode_value(entry->data_type, out.bytes, entry->data_size,
+                               out_value);
+}
+
+static bool mm_smc_key_at_index(io_connect_t conn, uint32_t index, char key_out[5]) {
+    MMSMCKeyData in, out;
+    memset(&in, 0, sizeof(in));
+    in.data8 = 8; // kSMCGetKeyFromIndex
+    in.data32 = index;
+    if (!mm_smc_call(conn, &in, &out)) return false;
+    key_out[0] = (char)(out.key >> 24);
+    key_out[1] = (char)(out.key >> 16);
+    key_out[2] = (char)(out.key >> 8);
+    key_out[3] = (char)out.key;
+    key_out[4] = '\0';
+    return true;
+}
+
+// Enumerate every SMC key (#KEY + key-by-index; 1369 keys on the target
+// machine) and cache key-info for the mapped temperature keys only. A
+// failed/empty enumeration keeps the previous cache.
+static bool mm_enumerate_smc_temp_keys(MMSystemMonitor *m) {
+    if (m->smc_conn == 0) return false;
+    MMSMCKeyData nkey;
+    if (!mm_smc_read_key(m->smc_conn, "#KEY", &nkey) ||
+        nkey.keyInfo.dataSize < 4) {
+        return false;
+    }
+    // "#KEY" payload is a big-endian uint32 count.
+    uint32_t total = ((uint32_t)nkey.bytes[0] << 24) |
+                     ((uint32_t)nkey.bytes[1] << 16) |
+                     ((uint32_t)nkey.bytes[2] << 8) |
+                     (uint32_t)nkey.bytes[3];
+    if (total == 0 || total > 8192) return false;
+
+    MMSMCTempKey found[MM_MAX_SMC_TEMP_KEYS];
+    int found_count = 0;
+    for (uint32_t i = 0; i < total; i++) {
+        char key[5] = {0};
+        if (!mm_smc_key_at_index(m->smc_conn, i, key)) continue;
+        int group = mm_temp_group_for_smc_key(key);
+        if (group == MM_TEMP_GROUP_NONE) continue;
+        bool duplicate = false;
+        for (int j = 0; j < found_count; j++) {
+            if (strcmp(found[j].key, key) == 0) duplicate = true;
+        }
+        if (duplicate || found_count >= MM_MAX_SMC_TEMP_KEYS) continue;
+        uint32_t data_type = 0, data_size = 0;
+        if (!mm_smc_get_key_info(m->smc_conn, key, &data_type, &data_size)) {
+            continue;
+        }
+        MMSMCTempKey *entry = &found[found_count++];
+        memcpy(entry->key, key, sizeof(entry->key));
+        entry->data_type = data_type;
+        entry->data_size = data_size;
+        entry->group = group;
+    }
+    if (found_count == 0) return false;
+    memcpy(m->smc_temp_keys, found, sizeof(found));
+    m->smc_temp_key_count = found_count;
+    os_log_info(mm_log(), "SMC temperature keys: %d mapped of %u enumerated",
+                found_count, total);
+    return true;
+}
+
+// Fan discovery only. Failure leaves smc_fan_count = 0 and the SMC
+// connection open for temperature/power.
 static void mm_setup_smc_fan(MMSystemMonitor *m) {
-    io_service_t svc = IOServiceGetMatchingService(MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
-    if (svc == 0) {
-        os_log_info(mm_log(), "AppleSMC service unavailable; fan speed disabled");
-        return;
-    }
-    io_connect_t conn = 0;
-    kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
-    IOObjectRelease(svc);
-    if (kr != KERN_SUCCESS || conn == 0) {
-        os_log_info(mm_log(), "AppleSMC open failed (%d); fan speed disabled", kr);
-        return;
-    }
+    m->last_fan_setup_uptime = mm_uptime_seconds();
+    m->smc_fan_count = 0;
+    if (m->smc_conn == 0) return;
     double fnum = 0.0;
-    if (!mm_smc_read_float(conn, "FNum", &fnum) || fnum < 1.0) {
-        IOServiceClose(conn);
-        return;
-    }
-    m->smc_conn = conn;
+    if (!mm_smc_read_float(m->smc_conn, "FNum", &fnum) || fnum < 1.0) return;
     int count = (int)fnum;
     if (count > 10) count = 10;
     m->smc_fan_count = count;
     for (int i = 0; i < count; i++) {
         char key[5] = { 'F', (char)('0' + i), 'M', 'x', '\0' };
         double max_rpm = 0.0;
-        if (mm_smc_read_float(conn, key, &max_rpm) && max_rpm > 0.0 && max_rpm < 20000.0) {
+        m->smc_fan_max_rpm[i] = 0.0;
+        if (mm_smc_read_float(m->smc_conn, key, &max_rpm) &&
+            max_rpm > 0.0 && max_rpm < 20000.0) {
             m->smc_fan_max_rpm[i] = max_rpm;
         }
     }
     if (count > 0) m->snap.fanMaxRPM = m->smc_fan_max_rpm[0];
 }
 
+// Open the SMC connection if needed, (re-)enumerate mapped temperature
+// keys, and refresh fan discovery. Safe to call periodically.
+static void mm_setup_smc(MMSystemMonitor *m) {
+    if (m->smc_conn == 0) {
+        io_service_t svc = IOServiceGetMatchingService(
+            MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
+        if (svc == 0) {
+            os_log_info(mm_log(), "AppleSMC service unavailable; SMC sensors disabled");
+            return;
+        }
+        io_connect_t conn = 0;
+        kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
+        IOObjectRelease(svc);
+        if (kr != KERN_SUCCESS || conn == 0) {
+            os_log_info(mm_log(), "AppleSMC open failed (%d); SMC sensors disabled", kr);
+            return;
+        }
+        m->smc_conn = conn;
+    }
+    mm_enumerate_smc_temp_keys(m);
+    mm_setup_smc_fan(m);
+}
+
 static void mm_update_fan(MMSystemMonitor *m) {
+    if (m->smc_conn != 0 && m->smc_fan_count <= 0 &&
+        mm_uptime_seconds() - m->last_fan_setup_uptime >= 30.0) {
+        mm_setup_smc_fan(m);
+    }
     if (m->smc_conn == 0 || m->smc_fan_count <= 0) {
         m->snap.hasFan = false;
+        m->snap.fanRPM = 0.0;
+        mm_log_availability(&m->logged_fan_ok, false, "Fan speed");
         return;
     }
     bool found = false;
@@ -876,6 +1361,8 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
         (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetChannelName");
     m->ioreport_channel_unit =
         (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetUnitLabel");
+    m->ioreport_channel_group =
+        (MMIOReportChannelGetStringFunc)dlsym(lib, "IOReportChannelGetGroup");
     m->ioreport_simple_value =
         (MMIOReportSimpleGetIntegerValueFunc)dlsym(lib, "IOReportSimpleGetIntegerValue");
     if (!copy_channels || !create_subscription || !m->ioreport_create_samples ||
@@ -893,6 +1380,10 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
         CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
     CFRelease(channels);
     if (!desired) return;
+    m->ioreport_has_clpc = mm_append_clpc_channels(desired) > 0;
+    os_log_info(mm_log(), "SoC power source: %{public}s",
+                m->ioreport_has_clpc ? "AppleCLPC aggregate reports (macOS 27)"
+                                     : "IOReport Energy Model");
     CFMutableDictionaryRef subbed = NULL;
     void *subscription = create_subscription(NULL, desired, &subbed, 0, NULL);
     CFRelease(desired);
@@ -911,7 +1402,7 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
 
 static void mm_update_ioreport_power(MMSystemMonitor *m) {
     if (!m->ioreport_subscription || !m->ioreport_subbed_channels) {
-        m->snap.hasSystemPower = false;
+        mm_clear_soc_power(m);
         return;
     }
     double now = mm_uptime_seconds();
@@ -926,12 +1417,13 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         m->ioreport_create_samples(m->ioreport_subscription,
                                    m->ioreport_subbed_channels, NULL);
     if (!sample) {
-        m->snap.hasSystemPower = false;
+        mm_clear_soc_power(m);
         return;
     }
     if (!m->ioreport_prev_sample) {
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
+        mm_clear_soc_power(m);
         return;
     }
     double elapsed = now - m->ioreport_prev_uptime;
@@ -939,6 +1431,7 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
+        mm_clear_soc_power(m);
         return;
     }
     CFDictionaryRef delta =
@@ -947,13 +1440,22 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     m->ioreport_prev_sample = sample;
     m->ioreport_prev_uptime = now;
     if (!delta) {
-        m->snap.hasSystemPower = false;
+        mm_clear_soc_power(m);
         return;
     }
 
-    double cpu_j = 0.0, gpu_j = 0.0, ane_j = 0.0, dram_j = 0.0;
-    bool saw_gpu_energy = false;
-    double gpu_fallback_j = 0.0;
+    // CLPC and Energy Model channels share display names ("CPU Energy"
+    // etc.), so accumulate them separately by group and prefer CLPC: on
+    // macOS 27 the Energy Model mJ rails are frozen for unentitled readers
+    // while its nJ GPU rail stays live, which is exactly the misleading
+    // 0.00 W CPU beside a live GPU this separation exists to avoid.
+    // Kind indices match mm_ioreport_channel_kind (1 CPU, 2 GPU, 3 ANE,
+    // 4 DRAM, 5 GPU fallback, 6 package, 7 DCS).
+    double energy_j[8] = {0};
+    double clpc_j[8] = {0};
+    bool energy_saw[8] = {false};
+    bool clpc_saw[8] = {false};
+    bool invalid = false;
     CFArrayRef items = (CFArrayRef)CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
     if (items && CFGetTypeID(items) == CFArrayGetTypeID()) {
         CFIndex count = CFArrayGetCount(items);
@@ -968,6 +1470,17 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
             int kind = mm_ioreport_channel_kind(name);
             if (kind == 0) continue;
 
+            CFStringRef group_ref = m->ioreport_channel_group
+                ? m->ioreport_channel_group(channel)
+                : (CFStringRef)CFDictionaryGetValue(channel,
+                                                    CFSTR("IOReportGroupName"));
+            bool is_clpc = group_ref &&
+                CFGetTypeID(group_ref) == CFStringGetTypeID() &&
+                CFStringCompare(group_ref, CFSTR("CLPC"), 0) == kCFCompareEqualTo;
+            // Package/DCS are CLPC aggregate reports we named ourselves;
+            // a same-named Energy Model rail has unproven semantics.
+            if (kind >= 6 && !is_clpc) continue;
+
             double scale = 1e-3;
             if (m->ioreport_channel_unit) {
                 CFStringRef unit_ref = m->ioreport_channel_unit(channel);
@@ -978,36 +1491,49 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
                 }
                 scale = mm_energy_unit_scale(unit);
             }
-            double joules = (double)m->ioreport_simple_value(channel, 0) * scale;
-            if (joules < 0.0) joules = 0.0;
-            switch (kind) {
-                case 1: cpu_j += joules; break;
-                case 2: gpu_j += joules; saw_gpu_energy = true; break;
-                case 3: ane_j += joules; break;
-                case 4: dram_j += joules; break;
-                case 5: gpu_fallback_j += joules; break;
+            int64_t raw = m->ioreport_simple_value(channel, 0);
+            if (raw < 0) {
+                // A negative delta means the counter reset; the whole
+                // sample is unusable rather than clamped to a fake 0.
+                invalid = true;
+                continue;
+            }
+            double joules = (double)raw * scale;
+            if (is_clpc) {
+                clpc_j[kind] += joules;
+                clpc_saw[kind] = true;
+            } else {
+                energy_j[kind] += joules;
+                energy_saw[kind] = true;
             }
         }
     }
     CFRelease(delta);
-    if (!saw_gpu_energy) gpu_j = gpu_fallback_j;
 
-    double total_w = (cpu_j + gpu_j + ane_j + dram_j) / elapsed;
-    if (total_w <= 0.01) {
-        // Channels present but not updating (seen for unprivileged readers
-        // on some macOS versions): report unavailable rather than 0.0W.
-        m->snap.hasSystemPower = false;
-        m->snap.systemPowerW = 0.0;
-        m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
-        m->snap.anePowerW = m->snap.dramPowerW = 0.0;
+    const double *src_j = clpc_saw[1] ? clpc_j : energy_j;
+    const bool *src_saw = clpc_saw[1] ? clpc_saw : energy_saw;
+    double cpu_w = src_j[1] / elapsed;
+    double gpu_w = (src_saw[2] ? src_j[2] : src_j[5]) / elapsed;
+    double ane_w = src_j[3] / elapsed;
+    double dram_w = src_j[4] / elapsed;
+    bool has_package = src_saw[6];
+    double package_w = has_package ? src_j[6] / elapsed
+                                   : cpu_w + gpu_w + ane_w + dram_w;
+    if (invalid || !src_saw[1] ||
+        !mm_soc_power_sample_is_plausible(cpu_w, gpu_w, ane_w, dram_w,
+                                          package_w, has_package, elapsed)) {
+        // Frozen rails, a catch-up jump, or no CPU rail at all: report
+        // unavailable ("--" in the UI), never a confident 0.00 W or a
+        // package total summed from only the rails that still move.
+        mm_clear_soc_power(m);
         return;
     }
     m->snap.hasSystemPower = true;
-    m->snap.systemPowerW = total_w;
-    m->snap.cpuPowerW = cpu_j / elapsed;
-    m->snap.gpuPowerW = gpu_j / elapsed;
-    m->snap.anePowerW = ane_j / elapsed;
-    m->snap.dramPowerW = dram_j / elapsed;
+    m->snap.systemPowerW = package_w;
+    m->snap.cpuPowerW = cpu_w;
+    m->snap.gpuPowerW = gpu_w;
+    m->snap.anePowerW = ane_w;
+    m->snap.dramPowerW = dram_w;
 }
 
 static void mm_update_power(MMSystemMonitor *m) {

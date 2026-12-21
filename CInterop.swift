@@ -34,6 +34,24 @@ extension MMMonitorSnapshot {
         guard let label = mm_memory_pressure_label(memoryPressure) else { return "Normal" }
         return String(cString: label)
     }
+
+    /// Single CPU temperature for overview/menu bar: the hotter of the P/E
+    /// cluster hotspots (already trailing-mean smoothed in the sampler).
+    /// Nil when neither cluster answered; deliberately no fallback to the
+    /// SoC/PMU die value, which is not a CPU temperature.
+    var cpuHotspotTempC: Double? {
+        let values = [pCoreHotspot, eCoreHotspot]
+            .filter { $0.available }
+            .map { $0.celsius }
+        return values.max()
+    }
+}
+
+extension MMTempReading {
+    /// "-- °C" when unavailable, never a fabricated 0.
+    var tempText: String {
+        available ? format("%.0f °C", celsius) : "-- °C"
+    }
 }
 
 extension MMProcessItem {
