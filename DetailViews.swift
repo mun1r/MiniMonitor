@@ -1293,6 +1293,8 @@ final class DiskDetailView: NSView {
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
         ioChart.accessibilityBaseLabel = "Disk I/O history, all physical drives"
+        ioTitleLabel = makeLabel("Live activity · all physical drives", font: .systemFont(ofSize: 11, weight: .semibold),
+                                color: Theme.secondaryText)
 
         let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "↓ 0 B  ↑ 0 B", width: width)
         sessionIOLabel = sessLbl
@@ -1333,9 +1335,6 @@ final class DiskDetailView: NSView {
         let pctRow = makeRow([usedPctLabel, NSView(), availLabel], width: width)
         let subRow = makeRow([usedTotalLabel, NSView(), purgeableLabel], width: width)
 
-        ioTitleLabel = makeLabel("Live activity · all physical drives", font: .systemFont(ofSize: 11, weight: .semibold),
-                                color: Theme.secondaryText)
-        let ioTitle = ioTitleLabel
         let readCol = makeStack(
             [Symbol.iconView(name: "arrow.down", color: Theme.cpu, size: 12),
              makeStack([readRateLabel,
@@ -1356,7 +1355,7 @@ final class DiskDetailView: NSView {
 
         let stack = makeStack(
             [volHeader, usageBar, pctRow, subRow, makeDetailDivider(width: width),
-             ioTitle, ioRates, ioChart, sessRow, makeDetailDivider(width: width),
+             ioTitleLabel, ioRates, ioChart, sessRow, makeDetailDivider(width: width),
              smartTitleLabel, statusRow, writtenRow, readRow, tempRow, wearRow,
              spareRow, mediaRow, cyclesRow, hoursRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
@@ -1490,6 +1489,8 @@ final class PowerDetailView: NSView {
         powerChart.showSpanBadge = false
         powerChart.setAccessibilityLabel("Power history")
         powerChart.accessibilityValueFormatter = { format("%.1f W", $0) }
+        breakdownTitleLabel = makeLabel("SoC breakdown", font: .systemFont(ofSize: 11, weight: .semibold),
+                                       color: Theme.secondaryText)
 
         let (socRow, socLbl) = makeKeyValueRow(key: "SoC package", value: "-- W", width: width)
         let (cpuRow, cpuLbl) = makeKeyValueRow(key: "CPU", value: "-- W", width: width)
@@ -1525,10 +1526,6 @@ final class PowerDetailView: NSView {
 
         powerChart.constrain(width: width, height: 56)
 
-        breakdownTitleLabel = makeLabel("SoC breakdown", font: .systemFont(ofSize: 11, weight: .semibold),
-                                       color: Theme.secondaryText)
-        let breakdownTitle = breakdownTitleLabel
-
         let adapterLeft = makeStack(
             [adapterIcon,
              makeStack([makeLabel("Adapter", font: .systemFont(ofSize: 12.5, weight: .medium)),
@@ -1539,7 +1536,7 @@ final class PowerDetailView: NSView {
 
         let stack = makeStack(
             [sysHeader, powerChart, makeDetailDivider(width: width),
-             breakdownTitle, socRow, cpuRow, gpuRow, aneRow, dramRow,
+             breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow,
              makeDetailDivider(width: width), adapterRow,
              makeDetailDivider(width: width), fanRow, thermRow],
             orientation: .vertical, alignment: .leading, spacing: 5.5)
