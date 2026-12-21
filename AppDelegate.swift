@@ -498,12 +498,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.includeDiskDetail.value = (page == .disk)
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
-            self.sampleAndRefresh(session: self.popoverSession) { monitor in
+            self.sampleAndRefresh(session: self.popoverSession, sample: { monitor in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 mm_monitor_sample_disk_detail(monitor, true, &snap)
                 return (snap, ())
-            }
+            })
         }
         viewController.onProcessesToggled = { [weak self] visible in
             guard let self else { return }
@@ -514,12 +514,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let currentSession = self.popoverSession
             let flag = self.includeProcesses
             // Processes only: no chart point, no timer re-phasing.
-            self.sampleAndRefresh(session: currentSession) { monitor in
+            self.sampleAndRefresh(session: currentSession, sample: { monitor in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 mm_monitor_sample_processes(monitor, &snap)
                 return (snap, ())
-            }
+            })
             self.scheduleProcWarmup(session: currentSession)
         }
 
