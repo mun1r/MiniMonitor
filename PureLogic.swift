@@ -181,6 +181,33 @@ func ceilingLabel(_ formatted: String) -> String {
     "≤" + formatted
 }
 
+// MARK: - Detailed menu-bar network rate
+
+/// Compact download/upload rate for the detailed menu bar, where the
+/// per-second unit is implicit: "542B", "340K", "45.2M", "1.5G".
+/// Thresholds mirror the rounding-aware bands of `mm_format_rate` /
+/// `mm_format_bytes` (1024-based; B/K integer, M/G one decimal, each
+/// band promoting before its rounded value could reach the next
+/// unit's magnitude, so no "1024B"/"1024K"/"1000.0M"), with a G band
+/// the overview formatter does not need. Non-finite or negative input
+/// is "--", never a fabricated 0; the caller additionally gates on
+/// the snapshot's network availability flags.
+func compactMenuBarRate(_ bytesPerSecond: Double) -> String {
+    guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else {
+        return "--"
+    }
+    if bytesPerSecond >= 1_073_741_824 * 0.95 {
+        return format("%.1fG", bytesPerSecond / 1_073_741_824)
+    }
+    if bytesPerSecond >= 1_048_576 * 0.95 {
+        return format("%.1fM", bytesPerSecond / 1_048_576)
+    }
+    if bytesPerSecond >= 1023.5 {
+        return format("%.0fK", bytesPerSecond / 1024)
+    }
+    return format("%.0fB", bytesPerSecond)
+}
+
 // MARK: - One-line overview row text
 //
 // The overview Network/Power rows are single-line like Storage: normal

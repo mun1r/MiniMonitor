@@ -68,13 +68,18 @@ build output and a build never dirties the working tree.
 
 ## Notes
 
+- The menu bar shows CPU % (compact), or CPU % plus compact
+  download/upload rates with the per-second unit implicit
+  (`8% ↓542B ↑0B`, `8% ↓45.2M ↑340K`) when **Detailed Menu Bar
+  (Network)** is enabled in the right-click menu; unavailable rates
+  show `↓-- ↑--`, never a fabricated 0. Temperature and wattage live
+  in the overview/detail pages.
 - The headline power figure is **System power** from AppleSMC (`PSTR`,
   whole-system draw), selected by one shared presentation used by the
-  menu bar (`Sys`/`SoC` compact label), overview, and Power detail, so
-  the wattage never switches source silently; when SMC is unavailable
-  all three fall back to labeled SoC package power, and when neither
-  source answers they show unavailable (`Pwr --W` / `Power --W` /
-  `-- W`), never a stale or zero value. Wattage does not determine
+  overview and Power detail, so the wattage never switches source
+  silently; when SMC is unavailable both fall back to labeled SoC
+  package power, and when neither source answers they show
+  unavailable (`Power --W` / `-- W`), never a stale or zero value. Wattage does not determine
   color: the overview/detail Power icon and history chart follow
   Apple's `ProcessInfo.ThermalState` (nominal neutral, fair amber,
   serious/critical red; unavailable secondary neutral), because Apple
@@ -166,7 +171,7 @@ build output and a build never dirties the working tree.
   `PMU tdie*` (not a CPU temperature); SSD is the median of NAND + `TH*`.
   Power-gated GPU sentinels and constant/calibration sensors are
   filtered out, and unavailable readings show `--`, never 0. The
-  overview/menu-bar CPU temperature is the hotter P/E hotspot, so it
+  overview CPU temperature is the hotter P/E hotspot, so it
   reads higher than the old SoC-die average. Fan speed is AppleSMC;
   all sensor access is private/read-only with graceful fallback.
 - Setup that can fail transiently at login or wake recovers without a
@@ -186,7 +191,7 @@ build output and a build never dirties the working tree.
   with current metric values, and are reachable with Full Keyboard
   Access (Tab focus with a keyboard-only focus ring — no ring on
   mouse open/click — Space/Return to activate). The Processes toggle announces expanded/collapsed, the
-  menu-bar item announces the expanded CPU/temperature/power meaning
+  menu-bar item announces the expanded CPU/download/upload meaning
   of its compact title, and charts/bars announce labeled values with
   units (percent, B/s rates, W with power source, °C where shown),
   using N/A instead of a stale value when history is empty or a

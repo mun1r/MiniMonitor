@@ -31,12 +31,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let includeDiskDetail = AtomicFlag()
     private static let detailedMenuBarKey = "detailedMenuBar"
     /// Thin space between menu-bar metric groups: visibly tighter than a
-    /// regular space while keeping CPU/temperature/source/power groups
-    /// distinct. The width sample uses the same separator.
+    /// regular space while keeping CPU/download/upload groups distinct.
+    /// The width sample uses the same separator.
     private static let menuBarSeparator = "\u{2009}"
 
     private var detailedMenuBar = false
-    private var menuBarHasTemp = false
     private var popoverSession = 0
     private var latestSnapshot: MMMonitorSnapshot?
     // In-memory only: reopening within 30 s restores the last detail
@@ -397,22 +396,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: Menu bar title
 
-    /// Status-item width sized to typical sensor values on this Mac.
-    /// CPU/temperature reserve two digits so ordinary digit changes do
-    /// not move neighbouring menu-bar items; power reserves one integer
-    /// digit (the usual idle/light-load range). A wider real title
-    /// (100%, 100°C, ≥10 W, N/A) expands the item instead of truncating.
+    /// Status-item width sized to typical values on this Mac. CPU
+    /// reserves two digits and each network rate a one-integer-digit
+    /// M value, so ordinary digit changes do not move neighbouring
+    /// menu-bar items without reserving loose width for a saturated
+    /// gigabit link in both directions. A wider real title (100%,
+    /// 45.2M, N/A) expands the item instead of truncating.
     private func updateStatusItemLength(for title: String? = nil) {
         guard let button = statusItem.button else { return }
         let font = button.font ?? .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         let sep = Self.menuBarSeparator
         var sample = "99%"
         if detailedMenuBar {
-            if menuBarHasTemp { sample += "\(sep)99°C" }
-            // Source label is always present (Sys/SoC, or Pwr when
-            // unavailable) so the wattage can never switch source
-            // silently; all three labels are the same width.
-            sample += "\(sep)Sys\(sep)9.9W"
+            sample += "\(sep)↓9.9M\(sep)↑9.9M"
         }
         var textWidth = sample.size(withAttributes: [.font: font]).width
         if let title {
@@ -428,36 +424,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
-        // Shared presentation: same source selection as overview/detail.
-        let power = snapshot.powerPresentation
-        // Menu-bar temperature is the hotter P/E cluster hotspot.
-        let cpuTemp = snapshot.cpuHotspotTempC
-        if (cpuTemp != nil) != menuBarHasTemp {
-            menuBarHasTemp = cpuTemp != nil
-            if detailedMenuBar { updateStatusItemLength() }
-        }
         var title = snapshot.cpuAvailable ? format("%.0f%%", snapshot.cpuUsage) : "N/A"
+        // Detailed mode adds compact download/upload rates (per-second
+        // unit implicit). Temperature and wattage live in the
+        // overview/detail pages. Rates show only when the sampler
+        // proves them; otherwise "--", never a fabricated 0.
+        let ratesAvailable = snapshot.networkAvailable
+            && snapshot.networkRateAvailable
         if detailedMenuBar {
             let sep = Self.menuBarSeparator
-            if let cpuTemp {
-                title += format("%@%.0f°C", sep, cpuTemp)
-            }
-            title += power.available
-                ? format("%@%@%@%.1fW", sep, power.compactLabel, sep, power.watts)
-                : "\(sep)\(power.compactLabel)\(sep)--W"
+            title += ratesAvailable
+                ? "\(sep)↓\(compactMenuBarRate(snapshot.netInBps))"
+                    + "\(sep)↑\(compactMenuBarRate(snapshot.netOutBps))"
+                : "\(sep)↓--\(sep)↑--"
         }
-        // VoiceOver gets the expanded meaning of the compact title;
-        // the visible title itself is unchanged.
+        // VoiceOver gets the expanded meaning of the compact title,
+        // with full rate units; the visible title itself is unchanged.
         var accessibilityValue = snapshot.cpuAvailable
             ? format("CPU %.0f percent", snapshot.cpuUsage)
             : "CPU unavailable"
         if detailedMenuBar {
-            if let cpuTemp {
-                accessibilityValue += format(", CPU hotspot %.0f degrees Celsius", cpuTemp)
-            }
-            accessibilityValue += power.available
-                ? format(", %@ power %.1f watts", power.label, power.watts)
-                : ", power unavailable"
+            accessibilityValue += ratesAvailable
+                ? ", download \(formatRate(snapshot.netInBps))"
+                    + ", upload \(formatRate(snapshot.netOutBps))"
+                : ", network rate unavailable: "
+                    + networkUnavailableLabel(snapshot.networkUnavailableReason)
         }
         if accessibilityValue != lastStatusAccessibilityValue {
             lastStatusAccessibilityValue = accessibilityValue
@@ -487,7 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                      action: #selector(togglePopover(_:)), keyEquivalent: "")
-        let modeTitle = "Detailed Menu Bar (Temp & Watt)"
+        let modeTitle = "Detailed Menu Bar (Network)"
         let modeItem = menu.addItem(withTitle: modeTitle,
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
         modeItem.state = detailedMenuBar ? .on : .off

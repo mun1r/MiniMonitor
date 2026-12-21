@@ -180,6 +180,27 @@ enum PureTests {
               == "--W · Serious",
               "overview power unavailable serious visible")
 
+        // Detailed menu-bar compact rates: 1024-based bands mirroring
+        // mm_format_rate, rounding-aware promotion, honest "--".
+        check(compactMenuBarRate(0) == "0B", "menu rate zero")
+        check(compactMenuBarRate(542) == "542B", "menu rate bytes")
+        check(compactMenuBarRate(1023.4) == "1023B", "menu rate max bytes")
+        check(compactMenuBarRate(1023.5) == "1K", "menu rate promotes to K")
+        check(compactMenuBarRate(340 * 1024) == "340K", "menu rate K")
+        check(compactMenuBarRate(1_048_576 * 0.95 - 1) == "973K",
+              "menu rate max K")
+        check(compactMenuBarRate(1_048_576) == "1.0M", "menu rate M")
+        check(compactMenuBarRate(45.2 * 1_048_576) == "45.2M",
+              "menu rate M decimal")
+        check(compactMenuBarRate(1_073_741_824 * 0.95 - 1) == "972.8M",
+              "menu rate max M")
+        check(compactMenuBarRate(1_073_741_824) == "1.0G", "menu rate G")
+        check(compactMenuBarRate(1.5 * 1_073_741_824) == "1.5G",
+              "menu rate G decimal")
+        check(compactMenuBarRate(-1) == "--", "menu rate negative")
+        check(compactMenuBarRate(.nan) == "--", "menu rate NaN")
+        check(compactMenuBarRate(.infinity) == "--", "menu rate infinite")
+
         // Tuple conversion bounds and C-string handling.
         let doubles: (Double, Double, Double) = (1, 2, 3)
         check(tupleElements(doubles, count: 2) == [1.0, 2.0],

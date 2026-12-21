@@ -317,10 +317,9 @@ MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
                                           double smc_system_power_w,
                                           bool has_soc_power,
                                           double soc_power_w);
-// "System" / "SoC" / "Power" (unavailable) and compact menu-bar forms
-// "Sys" / "SoC" / "Pwr". Unknown sources map to the unavailable labels.
+// "System" / "SoC" / "Power" (unavailable). Unknown sources map to
+// the unavailable label.
 const char *mm_power_source_label(int source);
-const char *mm_power_source_compact_label(int source);
 // Visible Power-detail chart label, including its approximate span.
 // Power points are pushed only on actual power updates (about every
 // 5 s with the popover open, 6 s in background light sampling), so 60

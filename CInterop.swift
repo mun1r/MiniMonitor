@@ -50,9 +50,9 @@ extension MMMonitorSnapshot {
     var topRAMProcesses: [MMProcessItem] { tupleElements(topRAM, count: topRAMCount) }
 
     /// Shared headline-power presentation (source selection and label
-    /// from the pure C logic in CoreHelpers.c). Menu bar,
-    /// overview, and Power detail all render this same value so they
-    /// cannot disagree about which source a wattage came from.
+    /// from the pure C logic in CoreHelpers.c). Overview and Power
+    /// detail render this same value so they cannot disagree about
+    /// which source a wattage came from.
     var powerPresentation: PowerPresentation {
         PowerPresentation(mm_power_presentation(hasSmcSystemPower,
                                                 smcSystemPowerW,
@@ -80,7 +80,7 @@ extension MMMonitorSnapshot {
         return String(cString: label)
     }
 
-    /// Single CPU temperature for overview/menu bar: the hotter of the P/E
+    /// Single CPU temperature for the overview: the hotter of the P/E
     /// cluster hotspots (already trailing-mean smoothed in the sampler).
     /// Nil when neither cluster answered; deliberately no fallback to the
     /// SoC/PMU die value, which is not a CPU temperature.
@@ -107,10 +107,6 @@ struct PowerPresentation {
 
     /// "System" / "SoC" / "Power" (unavailable).
     var label: String { cLabel(mm_power_source_label(source)) }
-    /// Compact menu-bar label: "Sys" / "SoC" / "Pwr" (unavailable).
-    var compactLabel: String {
-        cLabel(mm_power_source_compact_label(source))
-    }
 }
 
 /// A non-null C label string as a Swift String (empty if ever null).

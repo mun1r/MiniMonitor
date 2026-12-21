@@ -246,14 +246,6 @@ const char *mm_power_source_label(int source) {
     }
 }
 
-const char *mm_power_source_compact_label(int source) {
-    switch (source) {
-        case MM_POWER_SOURCE_SYSTEM_SMC:   return "Sys";
-        case MM_POWER_SOURCE_SOC_IOREPORT: return "SoC";
-        default:                           return "Pwr";
-    }
-}
-
 const char *mm_power_history_label(int source) {
     switch (source) {
         case MM_POWER_SOURCE_SYSTEM_SMC:
