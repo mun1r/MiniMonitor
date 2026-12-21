@@ -17,6 +17,18 @@ enum Theme {
         percent >= 90 ? hot : percent >= 75 ? warn : storage
     }
 
+    /// Headline-power icon color from the shared presentation severity
+    /// (18/28 W load bands in CoreHelpers.c, applied to the labeled
+    /// System or SoC figure). Unavailable is neutral, never green.
+    static func powerColor(severity: Int32) -> NSColor {
+        switch severity {
+        case MM_POWER_SEVERITY_HOT:  return hot
+        case MM_POWER_SEVERITY_WARN: return warn
+        case MM_POWER_SEVERITY_NORMAL: return good
+        default: return secondaryText
+        }
+    }
+
     /// Human-readable label and accent color for macOS thermal pressure.
     static func thermalStatus(
         _ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState

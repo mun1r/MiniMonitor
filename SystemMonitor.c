@@ -241,8 +241,9 @@ struct MMSystemMonitor {
     // for drives present then; later drives baseline at first sight).
     MMDiskIOState disk_io_state;
 
-    // Locked power history source (0 = unset, 1 = SMC PSTR, 2 = IOReport SoC)
-    int      power_history_source;
+    // Locked power-history source + consecutive-failure count for relock
+    // (pure state in CoreHelpers.c; snapshot exposes the source).
+    MMPowerHistoryState power_history_state;
 
     // Cached IOKit services
     io_service_t gpu_service;
@@ -844,6 +845,8 @@ MMSystemMonitor *mm_monitor_create(void) {
         }
     }
     mm_disk_io_state_invalidate_rate(&m->disk_io_state);
+    mm_power_history_state_init(&m->power_history_state);
+    m->snap.powerHistorySource = MM_POWER_SOURCE_NONE;
     return m;
 }
 
@@ -880,7 +883,8 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
     m->snap.memHistoryCount = 0;
     m->snap.netHistoryCount = 0;
     m->snap.powerHistoryCount = 0;
-    m->power_history_source = 0;
+    m->snap.powerHistorySource = MM_POWER_SOURCE_NONE;
+    mm_power_history_state_reset(&m->power_history_state);
     m->snap.diskIOHistoryCount = 0;
 }
 
@@ -917,6 +921,10 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->snap.systemPowerW = 0.0;
     m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
     m->snap.anePowerW = m->snap.dramPowerW = 0.0;
+    m->snap.hasSmcSystemPower = false;
+    m->snap.smcSystemPowerW = 0.0;
+    m->snap.hasAdapterPower = false;
+    m->snap.adapterPowerW = 0.0;
     if (m->ioreport_prev_sample) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = NULL;
@@ -1602,6 +1610,12 @@ static void mm_update_power(MMSystemMonitor *m) {
             m->snap.hasAdapterPower = false;
             m->snap.adapterPowerW = 0.0;
         }
+    } else {
+        // No SMC connection: System/Adapter are unavailable, never stale.
+        m->snap.hasSmcSystemPower = false;
+        m->snap.smcSystemPowerW = 0.0;
+        m->snap.hasAdapterPower = false;
+        m->snap.adapterPowerW = 0.0;
     }
     mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower || m->snap.hasSmcSystemPower, "System power");
 }
@@ -2919,25 +2933,25 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     if (top_ram_n > 0) memcpy(m->snap.topRAM, top_ram, (size_t)top_ram_n * sizeof(MMProcessItem));
 }
 
-static void mm_push_power_history(MMSystemMonitor *m) {
-    // Lock the power chart to a single source (1 = SMC PSTR, 2 = IOReport SoC)
-    // so a transient SMC read failure never jumps between whole-system and SoC
-    // power or injects a synthetic 0 W point.
-    if (m->power_history_source == 0) {
-        if (m->snap.hasSmcSystemPower) {
-            m->power_history_source = 1;
-        } else if (m->snap.hasSystemPower) {
-            m->power_history_source = 2;
-        } else {
-            return;
-        }
+// Record one power-history point for an actual power update. Callers
+// invoke this only when mm_update_power() just ran on a history-bearing
+// sample (launch/wake or the scheduled 5-6 s power cadence), never on
+// every 2 s UI tick and never for the popover-open force refresh
+// (push_history == false), so points are not duplicated 2-3x and the
+// off-cadence refresh does not advance the relock failure count.
+static void mm_record_power_history(MMSystemMonitor *m) {
+    MMPowerHistoryDecision decision = mm_power_history_state_update(
+        &m->power_history_state, true,
+        m->snap.hasSmcSystemPower, m->snap.smcSystemPowerW,
+        m->snap.hasSystemPower, m->snap.systemPowerW);
+    if (decision.clear_history) {
+        // Relock: old-source points are dropped, not relabeled.
+        m->snap.powerHistoryCount = 0;
     }
-    if (m->power_history_source == 1) {
+    m->snap.powerHistorySource = decision.source;
+    if (decision.push_point) {
         mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
-                        m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW : NAN);
-    } else if (m->power_history_source == 2) {
-        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
-                        m->snap.hasSystemPower ? m->snap.systemPowerW : NAN);
+                        decision.value);
     }
 }
 
@@ -2958,11 +2972,13 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSn
         mm_update_fan(m);
         m->last_temp_uptime = now;
     }
-    if (force_sensors || m->light_tick_count == 0 || (now - m->last_power_uptime) >= 6.0) {
+    bool power_updated = force_sensors || m->light_tick_count == 0 ||
+        (now - m->last_power_uptime) >= 6.0;
+    if (power_updated) {
         mm_update_power(m);
         m->last_power_uptime = now;
+        mm_record_power_history(m);
     }
-    mm_push_power_history(m);
     m->light_tick_count++;
     if (out_snap) *out_snap = m->snap;
 }
@@ -2993,12 +3009,13 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
         mm_update_fan(m);
         m->last_temp_uptime = now;
     }
-    if (force_all || (now - m->last_power_uptime) >= 5.0) {
+    bool power_updated = force_all || (now - m->last_power_uptime) >= 5.0;
+    if (power_updated) {
         mm_update_power(m);
         m->last_power_uptime = now;
-    }
-    if (push_history) {
-        mm_push_power_history(m);
+        if (push_history) {
+            mm_record_power_history(m);
+        }
     }
     if (refresh_disk) {
         mm_update_disk(m);

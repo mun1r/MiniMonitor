@@ -749,7 +749,9 @@ final class DiskDetailView: NSView {
 // MARK: - 4. Power detail view (System power chart, SoC breakdown, Adapter, Fan)
 
 final class PowerDetailView: NSView {
+    private let systemIcon: NSImageView
     private let systemTitleLabel: NSTextField
+    private let historyLabel: NSTextField
     private let systemValueLabel: NSTextField
     private let powerChart: SparklineView
     private let socTotalLabel: NSTextField
@@ -757,12 +759,17 @@ final class PowerDetailView: NSView {
     private let gpuPowerLabel: NSTextField
     private let anePowerLabel: NSTextField
     private let dramPowerLabel: NSTextField
+    private let adapterIcon: NSImageView
+    private let adapterSublabel: NSTextField
     private let adapterValueLabel: NSTextField
     private let fanValueLabel: NSTextField
     private let thermalValueLabel: NSTextField
 
     init(width: CGFloat) {
-        systemTitleLabel = makeLabel("System", font: .systemFont(ofSize: 13.5, weight: .semibold))
+        systemIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 14)
+        systemTitleLabel = makeLabel("Power", font: .systemFont(ofSize: 13.5, weight: .semibold))
+        historyLabel = makeLabel("History \u{00B7} unavailable",
+                                 font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)
         systemValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 16, weight: .bold))
         systemValueLabel.alignment = .right
 
@@ -770,6 +777,10 @@ final class PowerDetailView: NSView {
         powerChart.lineColor = Theme.storage
         powerChart.autoScale = true
         powerChart.autoScaleFloor = 5.0
+        // Power points land on the 5-6 s power cadence (~5-6 min span,
+        // named in historyLabel), not the 2 s cadence behind "2m".
+        powerChart.showSpanBadge = false
+        powerChart.setAccessibilityLabel("Power history")
         powerChart.accessibilityValueFormatter = { format("%.1f W", $0) }
 
         let (socRow, socLbl) = makeKeyValueRow(key: "SoC package", value: "-- W", width: width)
@@ -783,6 +794,9 @@ final class PowerDetailView: NSView {
         anePowerLabel = aneLbl
         dramPowerLabel = dramLbl
 
+        adapterIcon = Symbol.iconView(name: "powerplug.fill", color: Theme.secondaryText, size: 13.5)
+        adapterSublabel = makeLabel("Power unavailable",
+                                    font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)
         adapterValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
         adapterValueLabel.alignment = .right
 
@@ -795,7 +809,9 @@ final class PowerDetailView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
 
         let sysLeft = makeStack(
-            [Symbol.iconView(name: "bolt.fill", color: Theme.storage, size: 14), systemTitleLabel],
+            [systemIcon,
+             makeStack([systemTitleLabel, historyLabel],
+                       orientation: .vertical, alignment: .leading, spacing: 1)],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let sysHeader = makeRow([sysLeft, NSView(), systemValueLabel], width: width)
 
@@ -805,9 +821,9 @@ final class PowerDetailView: NSView {
                                        color: Theme.secondaryText)
 
         let adapterLeft = makeStack(
-            [Symbol.iconView(name: "powerplug.fill", color: Theme.cpu, size: 13.5),
+            [adapterIcon,
              makeStack([makeLabel("Adapter", font: .systemFont(ofSize: 12.5, weight: .medium)),
-                        makeLabel("Plugged in", font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)],
+                        adapterSublabel],
                        orientation: .vertical, alignment: .leading, spacing: 1)],
             orientation: .horizontal, alignment: .centerY, spacing: 7)
         let adapterRow = makeRow([adapterLeft, NSView(), adapterValueLabel], width: width)
@@ -827,16 +843,16 @@ final class PowerDetailView: NSView {
     }
 
     func update(with m: MMMonitorSnapshot) {
-        if m.hasSmcSystemPower {
-            systemTitleLabel.setText("System")
-            systemValueLabel.setText(format("%.1f W", m.smcSystemPowerW))
-        } else if m.hasSystemPower {
-            systemTitleLabel.setText("SoC")
-            systemValueLabel.setText(format("%.1f W", m.systemPowerW))
-        } else {
-            systemTitleLabel.setText("System")
-            systemValueLabel.setText("-- W")
-        }
+        // Headline from the shared presentation; chart label names the
+        // history's own locked source, which may lag the headline
+        // while that source is failing toward the relock bound.
+        let power = m.powerPresentation
+        systemTitleLabel.setText(power.label)
+        systemValueLabel.setText(power.available
+            ? format("%.1f W", power.watts) : "-- W")
+        systemIcon.setTint(Theme.powerColor(severity: power.severity))
+        historyLabel.setText(m.powerHistoryLabel)
+        powerChart.setAccessibilityLabel(m.powerHistoryLabel)
         powerChart.update(values: m.powerPoints)
 
         if m.hasSystemPower {
@@ -853,6 +869,8 @@ final class PowerDetailView: NSView {
             dramPowerLabel.setText("--")
         }
 
+        adapterSublabel.setText(m.adapterPowerLabel)
+        adapterIcon.setTint(m.hasAdapterPower ? Theme.cpu : Theme.secondaryText)
         if m.hasAdapterPower {
             adapterValueLabel.setText(format("%.1f W", m.adapterPowerW))
         } else {

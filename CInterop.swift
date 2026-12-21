@@ -34,6 +34,30 @@ extension MMMonitorSnapshot {
     var topCPUProcesses: [MMProcessItem] { processes(topCPU, count: topCPUCount) }
     var topRAMProcesses: [MMProcessItem] { processes(topRAM, count: topRAMCount) }
 
+    /// Shared headline-power presentation (source selection, label, and
+    /// severity from the pure C logic in CoreHelpers.c). Menu bar,
+    /// overview, and Power detail all render this same value so they
+    /// cannot disagree about which source a wattage came from.
+    var powerPresentation: PowerPresentation {
+        PowerPresentation(mm_power_presentation(hasSmcSystemPower,
+                                                smcSystemPowerW,
+                                                hasSystemPower,
+                                                systemPowerW))
+    }
+
+    /// Visible label for the power chart's locked source and span. This
+    /// can differ from the current headline source while the locked
+    /// history source is failing but has not yet relocked.
+    var powerHistoryLabel: String {
+        cLabel(mm_power_history_label(powerHistorySource))
+    }
+
+    /// "Plugged in" only when a positive adapter reading proves it;
+    /// otherwise "Power unavailable" (never a claim about the plug).
+    var adapterPowerLabel: String {
+        cLabel(mm_adapter_power_label(hasAdapterPower))
+    }
+
     var memoryPressureText: String {
         guard let label = mm_memory_pressure_label(memoryPressure) else { return "Normal" }
         return String(cString: label)
@@ -49,6 +73,35 @@ extension MMMonitorSnapshot {
             .map { $0.celsius }
         return values.max()
     }
+}
+
+/// Swift view of the C `MMPowerPresentation`. Labels come from the same
+/// pure C helpers the unit tests cover.
+struct PowerPresentation {
+    let available: Bool
+    let source: Int32
+    let watts: Double
+    let severity: Int32
+
+    init(_ presentation: MMPowerPresentation) {
+        available = presentation.available
+        source = presentation.source
+        watts = presentation.watts
+        severity = presentation.severity
+    }
+
+    /// "System" / "SoC" / "Power" (unavailable).
+    var label: String { cLabel(mm_power_source_label(source)) }
+    /// Compact menu-bar label: "Sys" / "SoC" / "Pwr" (unavailable).
+    var compactLabel: String {
+        cLabel(mm_power_source_compact_label(source))
+    }
+}
+
+/// A non-null C label string as a Swift String (empty if ever null).
+private func cLabel(_ pointer: UnsafePointer<CChar>?) -> String {
+    guard let pointer else { return "" }
+    return String(cString: pointer)
 }
 
 extension MMTempReading {
