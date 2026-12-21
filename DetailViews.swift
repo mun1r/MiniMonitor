@@ -311,13 +311,6 @@ final class NetworkDetailView: NSView {
     private var speedProcess: Process?
     private var speedCancelled: OSAllocatedUnfairLock<Bool>?
 
-    deinit {
-        speedCancelled?.withLock { $0 = true }
-        if let proc = speedProcess, proc.isRunning {
-            proc.terminate()
-        }
-    }
-
     init(width: CGFloat) {
         downValueLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
         upValueLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
@@ -398,6 +391,7 @@ final class NetworkDetailView: NSView {
     }
 
     deinit {
+        speedCancelled?.withLock { $0 = true }
         if let proc = speedProcess, proc.isRunning {
             proc.terminate()
         }
