@@ -514,19 +514,12 @@ final class DashboardViewController: NSViewController {
             powerValueLabel.setText("SoC --")
         }
 
-        let thermalText: String
-        switch ProcessInfo.processInfo.thermalState {
-        case .fair:     thermalText = "Fair"
-        case .serious:  thermalText = "Serious"
-        case .critical: thermalText = "Critical"
-        default:        thermalText = "Normal"
-        }
+        let thermal = Theme.thermalStatus()
         var subParts: [String] = []
         if m.hasFan { subParts.append(format("%.0f RPM", m.fanRPM)) }
-        subParts.append(thermalText)
+        subParts.append(thermal.label)
         powerSubLabel.setText(subParts.joined(separator: " · "))
-        powerSubLabel.setColor(thermalText == "Critical" ? Theme.hot
-                               : thermalText == "Normal" ? Theme.secondaryText : Theme.warn)
+        powerSubLabel.setColor(thermal.label == "Normal" ? Theme.secondaryText : thermal.color)
 
         // Top processes drawer
         if processesVisible {

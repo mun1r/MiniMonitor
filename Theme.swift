@@ -17,6 +17,18 @@ enum Theme {
         percent >= 90 ? hot : percent >= 75 ? warn : storage
     }
 
+    /// Human-readable label and accent color for macOS thermal pressure.
+    static func thermalStatus(
+        _ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    ) -> (label: String, color: NSColor) {
+        switch state {
+        case .fair:     return ("Fair", warn)
+        case .serious:  return ("Serious", warn)
+        case .critical: return ("Critical", hot)
+        default:        return ("Normal", good)
+        }
+    }
+
     /// Secondary text with clear hierarchy below primary labels while keeping >= 4.5:1 WCAG AA contrast.
     static let secondaryText = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua

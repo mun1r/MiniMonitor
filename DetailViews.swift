@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 // MARK: - Detail page navigation
 
@@ -308,6 +309,14 @@ final class NetworkDetailView: NSView {
     private let speedResultLabel: NSTextField
 
     private var speedProcess: Process?
+    private var speedCancelled: OSAllocatedUnfairLock<Bool>?
+
+    deinit {
+        speedCancelled?.withLock { $0 = true }
+        if let proc = speedProcess, proc.isRunning {
+            proc.terminate()
+        }
+    }
 
     init(width: CGFloat) {
         downValueLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
@@ -419,9 +428,11 @@ final class NetworkDetailView: NSView {
     }
 
     @objc private func toggleSpeedTest() {
-        if let proc = speedProcess, proc.isRunning {
-            proc.terminate()
+        if let proc = speedProcess {
+            speedCancelled?.withLock { $0 = true }
+            speedCancelled = nil
             speedProcess = nil
+            if proc.isRunning { proc.terminate() }
             speedButton.title = " Speed test"
             speedButton.isActive = false
             speedResultLabel.setText("Cancelled")
@@ -438,25 +449,30 @@ final class NetworkDetailView: NSView {
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = Pipe()
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
         speedProcess = proc
+        speedCancelled = cancelled
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            if cancelled.withLock({ $0 }) { return }
             do {
                 try proc.run()
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
                 let resultText = Self.parseNetworkQuality(data)
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.speedProcess === proc else { return }
                     self.speedProcess = nil
+                    self.speedCancelled = nil
                     self.speedButton.title = " Speed test"
                     self.speedButton.isActive = false
                     self.speedResultLabel.setText(resultText)
                 }
             } catch {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.speedProcess === proc else { return }
                     self.speedProcess = nil
+                    self.speedCancelled = nil
                     self.speedButton.title = " Speed test"
                     self.speedButton.isActive = false
                     self.speedResultLabel.setText("Unavailable")
@@ -603,7 +619,7 @@ final class DiskDetailView: NSView {
         sessionIOLabel.setText("↓ \(formatBytes(m.diskSessionReadBytes))   ↑ \(formatBytes(m.diskSessionWriteBytes))")
 
         if m.hasSmart {
-            smartStatusLabel.setText(m.smartVerified ? "Verified" : "Warning")
+            smartStatusLabel.setText(m.smartVerified ? "OK" : "Warning")
             smartStatusLabel.setColor(m.smartVerified ? Theme.good : Theme.hot)
             smartWrittenLabel.setText(format("%.2f TB", m.smartTotalWrittenTB))
             smartReadLabel.setText(format("%.2f TB", m.smartTotalReadTB))
@@ -728,10 +744,8 @@ final class PowerDetailView: NSView {
 
         if m.hasAdapterPower {
             adapterValueLabel.setText(format("%.1f W", m.adapterPowerW))
-        } else if m.hasSmcSystemPower {
-            adapterValueLabel.setText(format("%.1f W", m.smcSystemPowerW))
         } else {
-            adapterValueLabel.setText("AC")
+            adapterValueLabel.setText("--")
         }
 
         if m.hasFan {
@@ -742,14 +756,8 @@ final class PowerDetailView: NSView {
             fanValueLabel.setText("--")
         }
 
-        let (thermalText, thermalColor): (String, NSColor)
-        switch ProcessInfo.processInfo.thermalState {
-        case .fair:     (thermalText, thermalColor) = ("Fair", Theme.warn)
-        case .serious:  (thermalText, thermalColor) = ("Serious", Theme.warn)
-        case .critical: (thermalText, thermalColor) = ("Critical", Theme.hot)
-        default:        (thermalText, thermalColor) = ("Normal", Theme.good)
-        }
-        thermalValueLabel.setText(thermalText)
-        thermalValueLabel.setColor(thermalColor)
+        let thermal = Theme.thermalStatus()
+        thermalValueLabel.setText(thermal.label)
+        thermalValueLabel.setColor(thermal.color)
     }
 }

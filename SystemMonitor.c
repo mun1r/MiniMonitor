@@ -213,11 +213,17 @@ struct MMSystemMonitor {
     double   last_power_uptime;
     double   last_temp_uptime;
 
-    // Disk live I/O baseline (sampled on-demand on Disk detail view)
+    // Disk live I/O baseline (session baseline captured once at launch)
+    bool     has_disk_session_base;
+    uint64_t disk_session_base_read;
+    uint64_t disk_session_base_write;
     bool     has_prev_disk_io;
     uint64_t disk_prev_read;
     uint64_t disk_prev_write;
     double   last_disk_io_uptime;
+
+    // Locked power history source (0 = unset, 1 = SMC PSTR, 2 = IOReport SoC)
+    int      power_history_source;
 
     // Cached IOKit services
     io_service_t gpu_service;
@@ -506,6 +512,8 @@ static MMProcEntry *mm_proc_table_upsert(MMSystemMonitor *m, pid_t pid, uint32_t
 
 // MARK: - Lifecycle
 
+static bool mm_read_disk_io_totals(uint64_t *out_read, uint64_t *out_write);
+
 MMSystemMonitor *mm_monitor_create(void) {
     MMSystemMonitor *m = (MMSystemMonitor *)calloc(1, sizeof(MMSystemMonitor));
     if (!m) return NULL;
@@ -550,6 +558,9 @@ MMSystemMonitor *mm_monitor_create(void) {
     mm_setup_hid_temp_client(m);
     mm_setup_smc_fan(m);
     mm_setup_ioreport(m);
+    if (mm_read_disk_io_totals(&m->disk_session_base_read, &m->disk_session_base_write)) {
+        m->has_disk_session_base = true;
+    }
     return m;
 }
 
@@ -585,6 +596,7 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
     m->snap.memHistoryCount = 0;
     m->snap.netHistoryCount = 0;
     m->snap.powerHistoryCount = 0;
+    m->power_history_source = 0;
     m->snap.diskIOHistoryCount = 0;
 }
 
@@ -1172,32 +1184,81 @@ static void mm_update_disk(MMSystemMonitor *m) {
     m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
 }
 
-static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
+static bool mm_is_virtual_disk_driver(io_registry_entry_t entry) {
+    // Skip mounted disk images (DMG) and virtual block devices so I/O reflects
+    // physical drives (internal NVMe + external USB/Thunderbolt).
+    io_registry_entry_t parent = 0;
+    if (IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS && parent != 0) {
+        bool is_img = IOObjectConformsTo(parent, "AppleDiskImageDevice") ||
+                      IOObjectConformsTo(parent, "IOHDIXHDDrive");
+        IOObjectRelease(parent);
+        if (is_img) return true;
+    }
+    CFTypeRef proto = IORegistryEntrySearchCFProperty(
+        entry, kIOServicePlane, CFSTR("Protocol Characteristics"),
+        kCFAllocatorDefault, kIORegistryIterateRecursively | kIORegistryIterateParents);
+    if (proto) {
+        bool is_virtual = false;
+        if (CFGetTypeID(proto) == CFDictionaryGetTypeID()) {
+            CFTypeRef interconnect = CFDictionaryGetValue((CFDictionaryRef)proto, CFSTR("Physical Interconnect"));
+            if (interconnect && CFGetTypeID(interconnect) == CFStringGetTypeID()) {
+                is_virtual = (CFStringCompare((CFStringRef)interconnect, CFSTR("Virtual Interface"), 0) == kCFCompareEqualTo);
+            }
+        }
+        CFRelease(proto);
+        if (is_virtual) return true;
+    }
+    return false;
+}
+
+static bool mm_read_disk_io_totals(uint64_t *out_read, uint64_t *out_write) {
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOBlockStorageDriver"), &iter) != KERN_SUCCESS) {
-        return;
+        return false;
     }
     uint64_t total_read = 0, total_write = 0;
     io_registry_entry_t entry = 0;
     while ((entry = IOIteratorNext(iter)) != 0) {
-        CFTypeRef stats_ref = IORegistryEntryCreateCFProperty(entry, CFSTR(kIOBlockStorageDriverStatisticsKey),
-                                                              kCFAllocatorDefault, 0);
-        if (stats_ref) {
-            if (CFGetTypeID(stats_ref) == CFDictionaryGetTypeID()) {
-                CFDictionaryRef dict = (CFDictionaryRef)stats_ref;
-                int64_t r = 0, w = 0;
-                if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesReadKey)), &r) && r > 0) {
-                    total_read += (uint64_t)r;
+        if (!mm_is_virtual_disk_driver(entry)) {
+            CFTypeRef stats_ref = IORegistryEntryCreateCFProperty(entry, CFSTR(kIOBlockStorageDriverStatisticsKey),
+                                                                  kCFAllocatorDefault, 0);
+            if (stats_ref) {
+                if (CFGetTypeID(stats_ref) == CFDictionaryGetTypeID()) {
+                    CFDictionaryRef dict = (CFDictionaryRef)stats_ref;
+                    int64_t r = 0, w = 0;
+                    if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesReadKey)), &r) && r > 0) {
+                        total_read += (uint64_t)r;
+                    }
+                    if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey)), &w) && w > 0) {
+                        total_write += (uint64_t)w;
+                    }
                 }
-                if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey)), &w) && w > 0) {
-                    total_write += (uint64_t)w;
-                }
+                CFRelease(stats_ref);
             }
-            CFRelease(stats_ref);
         }
         IOObjectRelease(entry);
     }
     IOObjectRelease(iter);
+    if (out_read) *out_read = total_read;
+    if (out_write) *out_write = total_write;
+    return true;
+}
+
+static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
+    uint64_t total_read = 0, total_write = 0;
+    if (!mm_read_disk_io_totals(&total_read, &total_write)) return;
+
+    if (!m->has_disk_session_base) {
+        m->disk_session_base_read = total_read;
+        m->disk_session_base_write = total_write;
+        m->has_disk_session_base = true;
+    }
+    // True session total since launch (current - launch baseline), accurate even
+    // across long gaps when the Disk detail page was closed.
+    m->snap.diskSessionReadBytes = (total_read >= m->disk_session_base_read)
+        ? (total_read - m->disk_session_base_read) : 0;
+    m->snap.diskSessionWriteBytes = (total_write >= m->disk_session_base_write)
+        ? (total_write - m->disk_session_base_write) : 0;
 
     double elapsed = (m->last_disk_io_uptime > 0.0) ? (now_uptime - m->last_disk_io_uptime) : 0.0;
     if (m->has_prev_disk_io && elapsed >= 0.1 && elapsed <= 15.0) {
@@ -1205,8 +1266,6 @@ static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
         uint64_t dw = (total_write >= m->disk_prev_write) ? (total_write - m->disk_prev_write) : 0;
         m->snap.diskReadBps = (double)dr / elapsed;
         m->snap.diskWriteBps = (double)dw / elapsed;
-        m->snap.diskSessionReadBytes += dr;
-        m->snap.diskSessionWriteBytes += dw;
     } else {
         m->snap.diskReadBps = 0.0;
         m->snap.diskWriteBps = 0.0;
@@ -1819,6 +1878,30 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     if (top_ram_n > 0) memcpy(m->snap.topRAM, top_ram, (size_t)top_ram_n * sizeof(MMProcessItem));
 }
 
+static void mm_push_power_history(MMSystemMonitor *m) {
+    // Lock the power chart to a single source (1 = SMC PSTR, 2 = IOReport SoC)
+    // so a transient SMC read failure never jumps between whole-system and SoC
+    // power or injects a synthetic 0 W point.
+    if (m->power_history_source == 0) {
+        if (m->snap.hasSmcSystemPower) {
+            m->power_history_source = 1;
+        } else if (m->snap.hasSystemPower) {
+            m->power_history_source = 2;
+        } else {
+            return;
+        }
+    }
+    if (m->power_history_source == 1) {
+        if (m->snap.hasSmcSystemPower) {
+            mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, m->snap.smcSystemPowerW);
+        }
+    } else if (m->power_history_source == 2) {
+        if (m->snap.hasSystemPower) {
+            mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, m->snap.systemPowerW);
+        }
+    }
+}
+
 // MARK: - Public Entry Points
 
 void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSnapshot *out_snap) {
@@ -1840,9 +1923,7 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSn
         mm_update_power(m);
         m->last_power_uptime = now;
     }
-    double pwr_pt = m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW
-                  : (m->snap.hasSystemPower ? m->snap.systemPowerW : 0.0);
-    mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, pwr_pt);
+    mm_push_power_history(m);
     m->light_tick_count++;
     if (out_snap) *out_snap = m->snap;
 }
@@ -1878,9 +1959,7 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
         m->last_power_uptime = now;
     }
     if (push_history) {
-        double pwr_pt = m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW
-                      : (m->snap.hasSystemPower ? m->snap.systemPowerW : 0.0);
-        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, pwr_pt);
+        mm_push_power_history(m);
     }
     if (refresh_disk) {
         mm_update_disk(m);
