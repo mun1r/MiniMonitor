@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Cleanup (no behavior change, except the Disk detail usage bar now uses
+  the same normal-state color as the overview, `Theme.storage`):
+  removed unused snapshot fields and Swift helpers, marked sampled-but-
+  unshown per-interface/Wi-Fi fields as reserved, extracted the shared
+  async sample-and-refresh and layout helpers, unified the disk usage
+  color thresholds, added MARK sections to `SystemMonitor.c`, synced
+  README/REWRITE with v0.3.0, and added `.editorconfig`.
+
 ## 0.3.0
 
 - Clickable summary sections with 4 dedicated detail pages (`‹ Back` navigation):

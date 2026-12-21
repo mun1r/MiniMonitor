@@ -496,8 +496,7 @@ final class DashboardViewController: NSViewController {
         // Storage
         diskValueLabel.setText(format("%.0f GB free", m.diskFreeGB))
         diskBar.progress = m.diskPercent / 100.0
-        diskBar.fillColor = m.diskPercent >= 90 ? Theme.hot
-            : m.diskPercent >= 75 ? Theme.warn : Theme.storage
+        diskBar.fillColor = Theme.diskUsageColor(percent: m.diskPercent)
 
         // Power & Thermal
         // Label and thresholds must follow the source: SMC PSTR is whole

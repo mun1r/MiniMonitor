@@ -21,16 +21,6 @@ typedef enum {
     MMMemoryPressureCritical = 4,
 } MMMemoryPressure;
 
-/// Type of the primary (default-route) network interface, from
-/// SCNetworkInterfaceGetInterfaceType.
-typedef enum {
-    MMNetInterfaceUnknown  = 0,
-    MMNetInterfaceWiFi     = 1,
-    MMNetInterfaceEthernet = 2,
-    MMNetInterfaceCellular = 3,
-    MMNetInterfaceOther    = 4,
-} MMNetInterfaceType;
-
 typedef struct {
     pid_t  pid;
     char   name[MM_PROC_NAME_MAX];
@@ -40,13 +30,10 @@ typedef struct {
 
 /// Flat, self-contained snapshot passed by value from background .utility queue to UI.
 typedef struct {
-    char   chipName[128];
     int    coreCount;
 
     // CPU
     double cpuUsage;
-    double cpuUserPercent;
-    double cpuSysPercent;
     int    cpuHistoryCount;
     double cpuHistory[MM_HISTORY_LEN];
     // Per-core usage in Mach processor order (Mac mini M4: 6 E + 4 P).
@@ -56,7 +43,6 @@ typedef struct {
     // GPU
     bool   gpuAvailable;
     double gpuUsage;
-    int    gpuCoreCount;
     int    gpuHistoryCount;
     double gpuHistory[MM_HISTORY_LEN];
 
@@ -71,7 +57,6 @@ typedef struct {
     double           memWiredGB;
     double           memCompressedGB;
     double           memCachedGB;
-    double           memFreeGB;
     double           swapUsedGB;
     double           swapTotalGB;
     MMMemoryPressure memoryPressure;
@@ -81,14 +66,14 @@ typedef struct {
     // Network (64-bit NET_RT_IFLIST2)
     char   netInterface[32];
     char   netIPAddress[64];
-    MMNetInterfaceType netInterfaceType;
-    double netLinkSpeedBps; // ifi_baudrate of the primary interface, 0 if unknown
     // Best Ethernet interface with an IPv4 address, whether or not it is
     // primary, so Ethernet + Wi-Fi can both be shown when both are up.
     bool   ethConnected;
     char   ethInterface[32];
     char   ethIPAddress[64];
     double ethLinkSpeedBps;
+    // Reserved for a future per-interface rate display on the Network
+    // detail page; sampled but not shown yet.
     double ethInBps;
     double ethOutBps;
     double netInBps;
@@ -104,10 +89,13 @@ typedef struct {
     bool   wifiPowerOn;
     bool   wifiConnected;
     int    wifiRSSI;       // dBm (e.g. -58)
+    // Reserved for a future Wi-Fi link-quality display on the Network
+    // detail page; sampled but not shown yet.
     int    wifiNoise;      // dBm (e.g. -92)
     double wifiTxRateMbps;
     char   wifiInterface[32];
     char   wifiIPAddress[64];
+    // Reserved, see ethInBps above.
     double wifiInBps;
     double wifiOutBps;
 
