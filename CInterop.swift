@@ -34,7 +34,6 @@ extension MMMonitorSnapshot {
     var smartModelText: String { cString(smartModel) }
 
     var cpuPoints: [Double] { doubles(cpuHistory, count: cpuHistoryCount) }
-    var cpuCorePoints: [Double] { doubles(cpuCorePercent, count: cpuCoreCount) }
     var gpuPoints: [Double] { doubles(gpuHistory, count: gpuHistoryCount) }
     var memPoints: [Double] { doubles(memHistory, count: memHistoryCount) }
     var netInPoints: [Double] { doubles(netInHistory, count: netHistoryCount) }
@@ -244,4 +243,22 @@ final class AtomicFlag {
             lock.unlock()
         }
     }
+}
+
+/// Short proven reason for unavailable disk I/O/rate (pure C label).
+func diskIOUnavailableLabel(_ reason: Int32) -> String {
+    cLabel(mm_disk_io_unavailable_label(reason))
+}
+
+/// Short proven reason for unavailable internal-SSD SMART (pure C label).
+func smartUnavailableLabel(_ reason: Int32) -> String {
+    cLabel(mm_smart_unavailable_label(reason))
+}
+
+/// "just now" / "2 min ago" / "1 h ago" for a retained speed-test result.
+func formatAge(_ ageSeconds: TimeInterval) -> String {
+    var buffer = [CChar](repeating: 0, count: 64)
+    mm_format_age(ageSeconds, &buffer, buffer.count)
+    buffer[buffer.count - 1] = 0
+    return String(cString: buffer)
 }

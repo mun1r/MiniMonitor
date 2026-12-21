@@ -30,11 +30,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let includeProcesses = AtomicFlag()
     private let includeDiskDetail = AtomicFlag()
     private static let detailedMenuBarKey = "detailedMenuBar"
+    /// Thin space between menu-bar metric groups: visibly tighter than a
+    /// regular space while keeping CPU/temperature/source/power groups
+    /// distinct. The width sample uses the same separator.
+    private static let menuBarSeparator = "\u{2009}"
 
     private var detailedMenuBar = false
     private var menuBarHasTemp = false
     private var popoverSession = 0
     private var latestSnapshot: MMMonitorSnapshot?
+    // In-memory only: reopening within 30 s restores the last detail
+    // page (accidental close / quick check elsewhere). Wall-clock time
+    // is used so sleep expires it; handleSleep also clears it outright.
+    // The process drawer is never restored.
+    private static let pageRestoreWindowSeconds: TimeInterval = 30
+    private var lastClosedPage: DetailPage = .overview
+    private var lastClosedAt: Date?
     private var lastMenuTitle = ""
     private var lastStatusAccessibilityValue = ""
 
@@ -52,12 +63,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            if let image = Symbol.image(name: "waveform.path.ecg", size: 12, weight: .medium) {
+            if let image = Symbol.image(name: "waveform.path.ecg", size: 11, weight: .medium) {
                 image.isTemplate = true
                 button.image = image
                 button.imagePosition = .imageLeading
+                // Keep icon and title adjacent as one centered unit
+                // instead of pinning the icon to the bezel edge and
+                // spreading reserved-width slack between icon and text.
+                button.imageHugsTitle = true
             }
-            button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
             button.alignment = .center
             button.title = "0%"
             button.toolTip = "MiniMonitor — click for system status, right-click for options"
@@ -127,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc private func handleSleep(_ notification: Notification) {
         isSleeping = true
+        // A pre-sleep detail page is stale context after wake, however
+        // short the sleep was.
+        lastClosedPage = .overview
+        lastClosedAt = nil
         popoverSession += 1
         // A speed test must not saturate the link across sleep or
         // present a pre-sleep run as fresh after wake.
@@ -306,25 +325,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     // MARK: Menu bar title
 
-    /// Fixed status-item width sized to typical sensor values on this Mac
-    /// so digits never jitter while keeping tight native menu bar spacing.
+    /// Status-item width sized to typical sensor values on this Mac.
+    /// CPU/temperature reserve two digits so ordinary digit changes do
+    /// not move neighbouring menu-bar items; power reserves one integer
+    /// digit (the usual idle/light-load range). A wider real title
+    /// (100%, 100°C, ≥10 W, N/A) expands the item instead of truncating.
     private func updateStatusItemLength(for title: String? = nil) {
         guard let button = statusItem.button else { return }
-        let font = button.font ?? .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let font = button.font ?? .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        let sep = Self.menuBarSeparator
         var sample = "99%"
         if detailedMenuBar {
-            if menuBarHasTemp { sample += " 99°C" }
+            if menuBarHasTemp { sample += "\(sep)99°C" }
             // Source label is always present (Sys/SoC, or Pwr when
             // unavailable) so the wattage can never switch source
             // silently; all three labels are the same width.
-            sample += " Sys 99.9W"
+            sample += "\(sep)Sys\(sep)9.9W"
         }
         var textWidth = sample.size(withAttributes: [.font: font]).width
         if let title {
             textWidth = max(textWidth, title.size(withAttributes: [.font: font]).width)
         }
         let imageWidth = button.image?.size.width ?? 0
-        let targetLength = ceil(imageWidth + textWidth + 6)
+        // 4 pt covers the icon/title adjacency plus a small edge
+        // allowance; the previous 6 pt read as loose spacing.
+        let targetLength = ceil(imageWidth + textWidth + 4)
         if statusItem.length != targetLength {
             statusItem.length = targetLength
         }
@@ -341,12 +366,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         var title = snapshot.cpuAvailable ? format("%.0f%%", snapshot.cpuUsage) : "N/A"
         if detailedMenuBar {
+            let sep = Self.menuBarSeparator
             if let cpuTemp {
-                title += format(" %.0f°C", cpuTemp)
+                title += format("%@%.0f°C", sep, cpuTemp)
             }
             title += power.available
-                ? format(" %@ %.1fW", power.compactLabel, power.watts)
-                : " \(power.compactLabel) --W"
+                ? format("%@%@%@%.1fW", sep, power.compactLabel, sep, power.watts)
+                : "\(sep)\(power.compactLabel)\(sep)--W"
         }
         // VoiceOver gets the expanded meaning of the compact title;
         // the visible title itself is unchanged.
@@ -589,10 +615,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // Instant first paint with the continuous 2-minute background history.
             viewController.update(with: initial)
         }
+        // Restore a recently closed detail page. The drawer starts
+        // closed in the fresh dashboard and showPage also forces it
+        // closed, so no process sampling resumes invisibly.
+        let restoredPage: DetailPage
+        if let lastClosedAt,
+           mm_elapsed_within_window(lastClosedAt.timeIntervalSince1970,
+                                    Date().timeIntervalSince1970,
+                                    Self.pageRestoreWindowSeconds) {
+            restoredPage = lastClosedPage
+        } else {
+            restoredPage = .overview
+            lastClosedPage = .overview
+            lastClosedAt = nil
+        }
+        if restoredPage != .overview {
+            viewController.showPage(restoredPage)
+            if let initial = latestSnapshot {
+                viewController.update(with: initial)
+            }
+        }
         popover.contentSize = fittedPopoverSize(for: viewController)
 
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // A restored Disk page samples I/O/SMART now (SMART throttle
+        // still applies inside the sampler).
+        viewController.requestCurrentPageRefresh()
 
         // Refresh UI-only sensors (CoreWLAN, IP, Disk) asynchronously without
         // resetting histories or pushing an off-cadence chart point.
@@ -622,6 +671,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
         popoverSession += 1
+        lastClosedPage = dashboard?.currentPage ?? .overview
+        lastClosedAt = lastClosedPage == .overview ? nil : Date()
         // Closing the popover cancels the speed test; reopening before
         // the child exits adopts the cancelling run (no overlap, no
         // stale Running state).

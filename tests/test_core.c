@@ -599,6 +599,7 @@ static void test_disk_io_state(void) {
     };
     assert(mm_disk_io_state_update(&state, first, 2, 100.0, &result));
     assert(result.available && !result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_BASELINE);
     assert(result.session_read_bytes == 0 && result.session_write_bytes == 0);
 
     // Normal interval, unchanged set: rate + session deltas.
@@ -608,6 +609,7 @@ static void test_disk_io_state(void) {
     };
     assert(mm_disk_io_state_update(&state, second, 2, 102.0, &result));
     assert(result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_NONE);
     assert_near(result.read_bps, 3000.0, 1e-9);
     assert_near(result.write_bps, 500.0, 1e-9);
     assert(result.session_read_bytes == 6000);
@@ -623,6 +625,7 @@ static void test_disk_io_state(void) {
     };
     assert(mm_disk_io_state_update(&state, plugged, 3, 104.0, &result));
     assert(!result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_DRIVER_SET_CHANGED);
     assert(result.session_read_bytes == 8000);
     assert(result.session_write_bytes == 2000);
 
@@ -671,6 +674,7 @@ static void test_disk_io_state(void) {
     };
     assert(mm_disk_io_state_update(&state, reset, 3, 112.0, &result));
     assert(!result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_COUNTER_RESET);
     assert(result.session_read_bytes == 17000);
     assert(result.session_write_bytes == 8500);
 
@@ -683,6 +687,7 @@ static void test_disk_io_state(void) {
     };
     assert(mm_disk_io_state_update(&state, after_wake, 3, 200.0, &result));
     assert(!result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_BASELINE);
     assert(result.session_read_bytes == 20000);
     assert(result.session_write_bytes == 11500);
     const MMDiskDriverSample clean[] = {
@@ -702,6 +707,7 @@ static void test_disk_io_state(void) {
     };
     assert(mm_disk_io_state_update(&state, long_gap, 3, 1000.0, &result));
     assert(!result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_INTERVAL_TOO_LONG);
     assert(result.session_read_bytes == 53000);
 }
 
@@ -716,6 +722,7 @@ static void test_disk_io_state_invalid(void) {
     // never partial totals, and session state survives for recovery.
     assert(!mm_disk_io_state_update(&state, good, 0, 12.0, &result));
     assert(!result.available && !result.rate_available);
+    assert(result.unavailable_reason == MM_DISK_IO_REASON_ENUMERATION_FAILED);
     const MMDiskDriverSample zero_id[] = { { 0, 100, 100 } };
     assert(!mm_disk_io_state_update(&state, zero_id, 1, 12.0, &result));
     const MMDiskDriverSample duplicate[] = {
@@ -771,6 +778,58 @@ static void test_disk_io_state_invalid(void) {
     assert(mm_disk_io_state_update(&saturated, maxed, 2, 2.0, &result));
     assert(result.session_read_bytes == UINT64_MAX);
     assert(result.session_write_bytes == UINT64_MAX);
+}
+
+static void test_ux_timing_and_reason_labels(void) {
+    // Restore window: inclusive bound, expiry, clock-adjustment and
+    // invalid input handling.
+    assert(mm_elapsed_within_window(1000.0, 1000.0, 30.0));
+    assert(mm_elapsed_within_window(1000.0, 1030.0, 30.0));
+    assert(!mm_elapsed_within_window(1000.0, 1030.001, 30.0));
+    assert(mm_elapsed_within_window(1000.0, 999.0, 30.0));
+    assert(!mm_elapsed_within_window(NAN, 1000.0, 30.0));
+    assert(!mm_elapsed_within_window(1000.0, NAN, 30.0));
+    assert(!mm_elapsed_within_window(1000.0, 1001.0, -1.0));
+    assert(!mm_elapsed_within_window(1000.0, 1001.0, NAN));
+
+    char buf[64];
+    mm_format_age(-5.0, buf, sizeof(buf));
+    assert(strcmp(buf, "just now") == 0);
+    mm_format_age(44.0, buf, sizeof(buf));
+    assert(strcmp(buf, "just now") == 0);
+    mm_format_age(90.0, buf, sizeof(buf));
+    assert(strcmp(buf, "2 min ago") == 0);
+    mm_format_age(3599.0, buf, sizeof(buf));
+    assert(strcmp(buf, "60 min ago") == 0);
+    mm_format_age(3600.0, buf, sizeof(buf));
+    assert(strcmp(buf, "1 h ago") == 0);
+    mm_format_age(NAN, buf, sizeof(buf));
+    assert(strcmp(buf, "just now") == 0);
+    mm_format_age(120.0, NULL, 0);
+
+    assert(strcmp(mm_disk_io_unavailable_label(
+                      MM_DISK_IO_REASON_DRIVER_SET_CHANGED),
+                  "drive set changed") == 0);
+    assert(strcmp(mm_disk_io_unavailable_label(999), "unavailable") == 0);
+    assert(strcmp(mm_smart_unavailable_label(
+                      MM_SMART_REASON_NO_INTERNAL_SSD),
+                  "No internal SSD found") == 0);
+    assert(strcmp(mm_smart_unavailable_label(
+                      MM_SMART_REASON_AMBIGUOUS_INTERNAL),
+                  "Multiple internal drives") == 0);
+    assert(strcmp(mm_smart_unavailable_label(999), "Unavailable") == 0);
+
+    // Too-short interval is its own proven reason.
+    MMDiskIOState state;
+    MMDiskIOResult result;
+    mm_disk_io_state_init(&state);
+    const MMDiskDriverSample sample[] = { { 5, 100, 100 } };
+    assert(mm_disk_io_state_update(&state, sample, 1, 10.0, &result));
+    const MMDiskDriverSample soon[] = { { 5, 200, 200 } };
+    assert(mm_disk_io_state_update(&state, soon, 1, 10.05, &result));
+    assert(!result.rate_available);
+    assert(result.unavailable_reason ==
+           MM_DISK_IO_REASON_INTERVAL_TOO_SHORT);
 }
 
 static void test_smart_helpers(void) {
@@ -983,6 +1042,7 @@ int main(void) {
     test_extracted_formatters();
     test_disk_io_state();
     test_disk_io_state_invalid();
+    test_ux_timing_and_reason_labels();
     test_smart_helpers();
     test_temp_group_classification();
     test_iohid_temp_kind();

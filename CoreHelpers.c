@@ -13,6 +13,31 @@ double mm_clamp(double v, double lo, double hi) {
     return v;
 }
 
+bool mm_elapsed_within_window(double start_seconds, double now_seconds,
+                              double window_seconds) {
+    if (!isfinite(start_seconds) || !isfinite(now_seconds) ||
+        !isfinite(window_seconds) || window_seconds < 0.0) {
+        return false;
+    }
+    double age = now_seconds - start_seconds;
+    return age <= window_seconds;
+}
+
+void mm_format_age(double age_seconds, char *buf, size_t len) {
+    if (!buf || len == 0) return;
+    if (!isfinite(age_seconds) || age_seconds < 45.0) {
+        snprintf(buf, len, "just now");
+    } else if (age_seconds < 3600.0) {
+        long minutes = lround(age_seconds / 60.0);
+        if (minutes < 1) minutes = 1;
+        snprintf(buf, len, "%ld min ago", minutes);
+    } else {
+        long hours = lround(age_seconds / 3600.0);
+        if (hours < 1) hours = 1;
+        snprintf(buf, len, "%ld h ago", hours);
+    }
+}
+
 void mm_history_push(double *arr, int *count, double value) {
     if (!arr || !count) return;
     if (*count < 0) *count = 0;
@@ -590,14 +615,41 @@ static uint64_t mm_saturating_add_u64(uint64_t a, uint64_t b) {
     return (UINT64_MAX - a < b) ? UINT64_MAX : a + b;
 }
 
+const char *mm_disk_io_unavailable_label(int reason) {
+    switch (reason) {
+        case MM_DISK_IO_REASON_BASELINE: return "new baseline";
+        case MM_DISK_IO_REASON_DRIVER_SET_CHANGED: return "drive set changed";
+        case MM_DISK_IO_REASON_COUNTER_RESET: return "counter reset";
+        case MM_DISK_IO_REASON_INTERVAL_TOO_SHORT: return "sample too soon";
+        case MM_DISK_IO_REASON_INTERVAL_TOO_LONG: return "sample gap too long";
+        case MM_DISK_IO_REASON_ENUMERATION_FAILED: return "drive scan failed";
+        case MM_DISK_IO_REASON_NONE:
+        default: return "unavailable";
+    }
+}
+
+const char *mm_smart_unavailable_label(int reason) {
+    switch (reason) {
+        case MM_SMART_REASON_NOT_CHECKED: return "Not checked yet";
+        case MM_SMART_REASON_SEARCH_FAILED: return "SSD search failed";
+        case MM_SMART_REASON_NO_INTERNAL_SSD: return "No internal SSD found";
+        case MM_SMART_REASON_AMBIGUOUS_INTERNAL: return "Multiple internal drives";
+        case MM_SMART_REASON_READ_FAILED: return "SMART read failed";
+        case MM_SMART_REASON_NONE:
+        default: return "Unavailable";
+    }
+}
+
 void mm_disk_io_state_init(MMDiskIOState *state) {
     if (!state) return;
     memset(state, 0, sizeof(*state));
+    state->rate_unavailable_reason = MM_DISK_IO_REASON_BASELINE;
 }
 
 void mm_disk_io_state_invalidate_rate(MMDiskIOState *state) {
     if (!state) return;
     state->has_rate_baseline = false;
+    state->rate_unavailable_reason = MM_DISK_IO_REASON_BASELINE;
 }
 
 static MMDiskDriverState *mm_disk_io_find_driver(MMDiskIOState *state,
@@ -616,6 +668,10 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
     if (out_result) memset(out_result, 0, sizeof(*out_result));
     if (!state || !samples || !out_result || !isfinite(now_uptime) ||
         sample_count < 1 || sample_count > MM_MAX_DISK_DRIVERS) {
+        if (out_result) {
+            out_result->unavailable_reason =
+                MM_DISK_IO_REASON_ENUMERATION_FAILED;
+        }
         mm_disk_io_state_invalidate_rate(state);
         return false;
     }
@@ -623,17 +679,23 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
     // the enumeration cannot be trusted as a complete physical set.
     for (int i = 0; i < sample_count; i++) {
         if (samples[i].registry_id == 0) {
+            out_result->unavailable_reason =
+                MM_DISK_IO_REASON_ENUMERATION_FAILED;
             mm_disk_io_state_invalidate_rate(state);
             return false;
         }
         for (int j = i + 1; j < sample_count; j++) {
             if (samples[i].registry_id == samples[j].registry_id) {
+                out_result->unavailable_reason =
+                    MM_DISK_IO_REASON_ENUMERATION_FAILED;
                 mm_disk_io_state_invalidate_rate(state);
                 return false;
             }
         }
     }
 
+    bool had_rate_baseline = state->has_rate_baseline;
+    int baseline_reason = state->rate_unavailable_reason;
     bool set_changed = (sample_count != state->driver_count);
     bool counter_reset = false;
     uint64_t rate_delta_read = 0;
@@ -739,8 +801,24 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
                           !counter_reset && isfinite(elapsed) &&
                           elapsed >= 0.1 && elapsed <= 15.0;
 
+    int unavailable_reason = MM_DISK_IO_REASON_NONE;
+    if (!rate_available) {
+        if (!had_rate_baseline) {
+            unavailable_reason = baseline_reason != MM_DISK_IO_REASON_NONE
+                ? baseline_reason : MM_DISK_IO_REASON_BASELINE;
+        } else if (set_changed) {
+            unavailable_reason = MM_DISK_IO_REASON_DRIVER_SET_CHANGED;
+        } else if (counter_reset) {
+            unavailable_reason = MM_DISK_IO_REASON_COUNTER_RESET;
+        } else if (!isfinite(elapsed) || elapsed > 15.0) {
+            unavailable_reason = MM_DISK_IO_REASON_INTERVAL_TOO_LONG;
+        } else {
+            unavailable_reason = MM_DISK_IO_REASON_INTERVAL_TOO_SHORT;
+        }
+    }
     out_result->available = true;
     out_result->rate_available = rate_available;
+    out_result->unavailable_reason = unavailable_reason;
     out_result->read_bps = rate_available
         ? (double)rate_delta_read / elapsed : 0.0;
     out_result->write_bps = rate_available
@@ -753,6 +831,7 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
     // unplug, reset, long gap): the following interval is clean again.
     state->has_rate_baseline = true;
     state->last_sample_uptime = now_uptime;
+    state->rate_unavailable_reason = unavailable_reason;
     return true;
 }
 

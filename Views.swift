@@ -111,12 +111,14 @@ final class SparklineView: NSView {
         // Subtle chart frame + faint baseline/mid gridlines and readable "2m"
         // window label so partial history clearly reads as a 2-minute timeline.
         let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
-        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.04).cgColor)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(
+            Theme.contrastAlpha(normal: 0.04, increased: 0.09)).cgColor)
         context.addPath(bgPath)
         context.fillPath()
 
-        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.11).cgColor)
-        context.setLineWidth(1)
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
+            Theme.contrastAlpha(normal: 0.11, increased: 0.32)).cgColor)
+        context.setLineWidth(Theme.increaseContrast ? 1.25 : 1)
         for fraction in [0.0, 0.5] {
             let y = padBottom + CGFloat(fraction) * usableHeight
             context.move(to: CGPoint(x: 4, y: y))
@@ -127,7 +129,8 @@ final class SparklineView: NSView {
         // Dashed placeholder track on the unfilled left side while history collects.
         if let first = firstPoint, first.x > 16 {
             context.saveGState()
-            context.setStrokeColor(lineColor.withAlphaComponent(0.28).cgColor)
+            context.setStrokeColor(lineColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.28, increased: 0.55)).cgColor)
             context.setLineWidth(1.0)
             context.setLineDash(phase: 0, lengths: [2.5, 3.0])
             context.move(to: CGPoint(x: 4, y: padBottom))
@@ -166,7 +169,7 @@ final class SparklineView: NSView {
             for point in segment.dropFirst() { linePath.addLine(to: point) }
         }
         context.setStrokeColor(lineColor.cgColor)
-        context.setLineWidth(1.7)
+        context.setLineWidth(Theme.increaseContrast ? 2.1 : 1.7)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.addPath(linePath)
@@ -191,7 +194,8 @@ final class SparklineView: NSView {
             let textSize = spanText.size(withAttributes: spanAttrs)
             let badgeRect = CGRect(x: 3, y: bounds.height - textSize.height - 3,
                                    width: textSize.width + 5, height: textSize.height + 1)
-            context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.68).cgColor)
+            context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.68, increased: 0.92)).cgColor)
             context.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
             context.fillPath()
             spanText.draw(at: CGPoint(x: badgeRect.minX + 2.5, y: badgeRect.minY + 0.5), withAttributes: spanAttrs)
@@ -199,108 +203,6 @@ final class SparklineView: NSView {
     }
 
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-}
-
-// MARK: - Per-core CPU bars (Mac mini M4: 6 E + 4 P)
-
-/// Ten vertical level bars for Mac mini M4 in Mach processor order:
-/// 6 Efficiency cores (left) separated from 4 Performance cores (right).
-final class CoreBarsView: NSView {
-    private static let effCount = 6
-    private static let totalCores = 10
-
-    private var values: [Double] = []
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setAccessibilityLabel("Per-core CPU utilization")
-        setAccessibilityValue("N/A")
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setAccessibilityLabel("Per-core CPU utilization")
-        setAccessibilityValue("N/A")
-    }
-
-    override var isOpaque: Bool { false }
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
-
-    func update(values: [Double]) {
-        // Ignore invalid samples rather than allowing NaN/Infinity to poison
-        // the average or produce undefined drawing geometry.
-        let valid = values.filter { $0.isFinite }.map { min(max($0, 0), 100) }
-        guard valid != self.values else { return }
-        self.values = valid
-        if !valid.isEmpty {
-            let avg = valid.reduce(0, +) / Double(valid.count)
-            setAccessibilityValue(format("%.0f%% average across %d valid cores", avg, valid.count))
-        } else {
-            setAccessibilityValue("N/A")
-        }
-        needsDisplay = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let bounds = self.bounds
-        guard bounds.width > 0, bounds.height > 0, !values.isEmpty,
-              let context = NSGraphicsContext.current?.cgContext else { return }
-
-        // 6E+4P layout only on the 10-core M4; other counts draw plain bars.
-        let isM4Layout = values.count == Self.totalCores
-        let count = values.count
-        let labelBand: CGFloat = isM4Layout ? 11 : 0
-        let barHeight = max(bounds.height - labelBand, 8)
-        let gap: CGFloat = 3
-        let clusterGap: CGFloat = isM4Layout ? 8 : 0
-        let barWidth = (bounds.width - gap * CGFloat(count - 1) - clusterGap) / CGFloat(count)
-        guard barWidth > 0.5 else { return }
-
-        let cornerX = min(2, barWidth * 0.5)
-        let trackCornerY = min(2, barHeight * 0.5)
-
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 8.5, weight: .semibold),
-            .foregroundColor: Theme.secondaryText,
-        ]
-        if isM4Layout {
-            let pStartX = CGFloat(Self.effCount) * (barWidth + gap) + clusterGap
-            let labelY = barHeight + 1
-            ("E" as NSString).draw(at: CGPoint(x: 0, y: labelY), withAttributes: attrs)
-            ("P" as NSString).draw(at: CGPoint(x: pStartX, y: labelY), withAttributes: attrs)
-        }
-
-        var x: CGFloat = 0
-        for index in 0..<count {
-            if isM4Layout && index == Self.effCount { x += clusterGap }
-            let value = values[index]
-            let track = CGRect(x: x, y: 0, width: barWidth, height: barHeight)
-            context.setFillColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)
-            context.addPath(CGPath(roundedRect: track,
-                                   cornerWidth: cornerX,
-                                   cornerHeight: trackCornerY, transform: nil))
-            context.fillPath()
-
-            if value >= 1.0 {
-                let fraction = CGFloat(min(value, 100) / 100)
-                let fillHeight = min(max(barHeight * fraction, 1.0), barHeight)
-                let fill = CGRect(x: x, y: 0, width: barWidth, height: fillHeight)
-                let color = value >= 85 ? Theme.hot : value >= 60 ? Theme.warn : Theme.cpu
-                context.setFillColor(color.cgColor)
-                context.addPath(CGPath(roundedRect: fill,
-                                       cornerWidth: cornerX,
-                                       cornerHeight: min(2, fillHeight * 0.5), transform: nil))
-                context.fillPath()
-            }
-            x += barWidth + gap
-        }
-    }
 }
 
 // MARK: - Pill progress bar (storage)
@@ -380,9 +282,16 @@ final class PillBarView: NSView {
                                cornerWidth: min(radius, bounds.width * 0.5),
                                cornerHeight: radius,
                                transform: nil)
-        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.12).cgColor)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(
+            Theme.contrastAlpha(normal: 0.12, increased: 0.26)).cgColor)
         context.addPath(trackPath)
         context.fillPath()
+        if Theme.increaseContrast {
+            context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.45).cgColor)
+            context.setLineWidth(1)
+            context.addPath(trackPath)
+            context.strokePath()
+        }
 
         let fillWidth = bounds.width * CGFloat(progress)
         if fillWidth > 1 {
@@ -422,9 +331,15 @@ final class HairlineView: NSView {
         updateColor()
     }
 
+    func refreshAccessibilityDisplay() {
+        updateColor()
+        needsDisplay = true
+    }
+
     private func updateColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.12, increased: 0.38)).cgColor
         }
     }
 }
@@ -444,10 +359,15 @@ final class DualSparklineView: NSView {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
     var primaryLabel = "Down" {
-        didSet { refreshAccessibilityValue() }
+        didSet { refreshAccessibilityValue(); refreshAccessibilityLabel() }
     }
     var secondaryLabel = "Up" {
-        didSet { refreshAccessibilityValue() }
+        didSet { refreshAccessibilityValue(); refreshAccessibilityLabel() }
+    }
+    /// Base VoiceOver label; the pattern cue is appended only while
+    /// Differentiate Without Color is on.
+    var accessibilityBaseLabel = "History" {
+        didSet { refreshAccessibilityLabel() }
     }
 
     private var primaryPoints: [Double] = []
@@ -457,16 +377,32 @@ final class DualSparklineView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         refreshAccessibilityValue()
+        refreshAccessibilityLabel()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         refreshAccessibilityValue()
+        refreshAccessibilityLabel()
     }
 
     override var isOpaque: Bool { false }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
+
+    func refreshAccessibilityDisplay() {
+        refreshAccessibilityLabel()
+        needsDisplay = true
+    }
+
+    private func refreshAccessibilityLabel() {
+        if Theme.differentiateWithoutColor {
+            setAccessibilityLabel(
+                "\(accessibilityBaseLabel), \(primaryLabel) solid line, \(secondaryLabel) dashed line")
+        } else {
+            setAccessibilityLabel(accessibilityBaseLabel)
+        }
+    }
 
     func update(primary: [Double], secondary: [Double]) {
         let p = Array(primary.prefix(Self.historyLength))
@@ -502,7 +438,8 @@ final class DualSparklineView: NSView {
               let context = NSGraphicsContext.current?.cgContext else { return }
 
         let bgPath = CGPath(roundedRect: bounds, cornerWidth: 6, cornerHeight: 6, transform: nil)
-        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.04).cgColor)
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(
+            Theme.contrastAlpha(normal: 0.04, increased: 0.09)).cgColor)
         context.addPath(bgPath)
         context.fillPath()
 
@@ -515,19 +452,25 @@ final class DualSparklineView: NSView {
         let maxS = secondaryPoints.filter(\.isFinite).max() ?? 0
         let maxValue = max(autoScaleFloor, max(maxP, maxS)) * 1.12
 
-        // Dashed ceiling scale line + scale label (e.g. "20 KB/s").
+        // Ceiling scale line + scale label (e.g. "20 KB/s"). It is
+        // dashed normally; under Differentiate Without Color the
+        // secondary series owns the dash pattern, so the ceiling
+        // becomes a faint dotted line instead of competing with it.
         let topY = padBottom + usableHeight
         context.saveGState()
-        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)
-        context.setLineWidth(1)
-        context.setLineDash(phase: 0, lengths: [2, 3])
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
+            Theme.contrastAlpha(normal: 0.14, increased: 0.36)).cgColor)
+        context.setLineWidth(Theme.increaseContrast ? 1.25 : 1)
+        context.setLineDash(phase: 0,
+                            lengths: Theme.differentiateWithoutColor ? [1, 3] : [2, 3])
         context.move(to: CGPoint(x: 4, y: topY))
         context.addLine(to: CGPoint(x: width - 4, y: topY))
         context.strokePath()
         context.restoreGState()
 
-        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.10).cgColor)
-        context.setLineWidth(1)
+        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
+            Theme.contrastAlpha(normal: 0.10, increased: 0.30)).cgColor)
+        context.setLineWidth(Theme.increaseContrast ? 1.25 : 1)
         context.move(to: CGPoint(x: 4, y: padBottom))
         context.addLine(to: CGPoint(x: width - 4, y: padBottom))
         context.strokePath()
@@ -542,10 +485,11 @@ final class DualSparklineView: NSView {
         let step = width / CGFloat(Self.historyLength - 1)
         drawSeries(primaryPoints, color: primaryColor, maxValue: maxValue,
                    width: width, step: step, padBottom: padBottom,
-                   usableHeight: usableHeight, in: context)
+                   usableHeight: usableHeight, dashed: false, in: context)
         drawSeries(secondaryPoints, color: secondaryColor, maxValue: maxValue,
                    width: width, step: step, padBottom: padBottom,
-                   usableHeight: usableHeight, in: context)
+                   usableHeight: usableHeight,
+                   dashed: Theme.differentiateWithoutColor, in: context)
     }
 
     private func drawSeries(_ values: [Double],
@@ -555,6 +499,7 @@ final class DualSparklineView: NSView {
                             step: CGFloat,
                             padBottom: CGFloat,
                             usableHeight: CGFloat,
+                            dashed: Bool,
                             in context: CGContext) {
         guard !values.isEmpty else { return }
         let segments = values.enumerated().reduce(into: [[CGPoint]]()) { result, item in
@@ -576,12 +521,25 @@ final class DualSparklineView: NSView {
             let path = CGMutablePath()
             path.move(to: segment[0])
             for point in segment.dropFirst() { path.addLine(to: point) }
+            context.saveGState()
             context.setStrokeColor(color.cgColor)
-            context.setLineWidth(1.6)
+            context.setLineWidth(Theme.increaseContrast ? 2.0 : 1.6)
             context.setLineCap(.round)
             context.setLineJoin(.round)
+            if dashed {
+                context.setLineDash(phase: 0, lengths: [5, 3])
+            }
             context.addPath(path)
             context.strokePath()
+            context.restoreGState()
+            if dashed, let last = segment.last {
+                // A live-edge marker reinforces the dashed series at the
+                // newest sample without relying on its color.
+                let r: CGFloat = 2.4
+                context.setFillColor(color.cgColor)
+                context.fillEllipse(in: CGRect(x: last.x - r, y: last.y - r,
+                                               width: r * 2, height: r * 2))
+            }
         }
     }
 }

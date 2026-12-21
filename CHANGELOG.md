@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- UX sticky chrome, state restore, unavailable reasons, and
+  accessibility appearance: the popover header (Back/title/Processes)
+  and footer (Activity Monitor/Quit) now live outside the scroll view
+  with the same fitted height/spacing when everything fits, so only
+  the page body scrolls when the popover is capped by a short
+  display. Reopening within 30 s (wall clock; sleep clears it)
+  restores the last detail page, while the process drawer always
+  starts closed with no process sampling; a restored Disk page
+  samples immediately (SMART throttle still applies). The last
+  successful speed-test result is retained in memory across popover
+  sessions for one hour with an age label, is never replaced by a
+  later cancelled/failed run, and closing the popover still cancels
+  an active test (reopening Network adopts the cancelling run
+  immediately). Unavailable readings name proven reasons: disk rate
+  (new baseline / drive set changed / counter reset / sample too
+  soon / sample gap too long / drive scan failed), internal-SSD
+  SMART (not checked yet / SSD search failed / no internal SSD found
+  / multiple internal drives / SMART read failed), too few
+  temperature sensors with valid/expected counts, address lookup
+  failed, and Wi-Fi off vs no Ethernet/Wi-Fi; causes the snapshot
+  does not distinguish (CPU/GPU/memory/swap counters, fan, volume,
+  power sources) keep honest generic wording/tooltips. Increase
+  Contrast strengthens secondary text, card/badge borders, chart
+  gridlines, and bar tracks, and Differentiate Without Color draws
+  dual-chart secondary series dashed with a live-edge marker plus a
+  pattern-aware VoiceOver label (ceiling becomes dotted); both react
+  live via the workspace accessibility-display notification. Pure
+  timing/age/reason-label logic is unit-tested in C. The menu-bar
+  item is more compact (11 pt icon hugging the title, 11.5 pt
+  monospaced-digit text, thin-space metric separators, tighter
+  reserved width) while keeping the Sys/SoC/Pwr source label and
+  expanding instead of truncating at 100% / 100°C / ≥10 W. The
+  System detail page no longer shows the E/P per-core bars or cluster
+  percentage row; total CPU, CPU history, temperature cards, and the
+  memory breakdown remain, and the unused per-core snapshot plumbing
+  was removed.
+
 - Atomic build, fatal sanitizers, broader pure-logic tests:
   `build.sh` now preflights tools/sources/skeleton, builds into a
   staging bundle inside the repo (same filesystem), strips, ad-hoc

@@ -3,6 +3,22 @@ import AppKit
 // MARK: - Adaptive dark & light palette
 
 enum Theme {
+    /// Verified AppKit accessibility display options. These are read at
+    /// draw/refresh time; Dashboard also observes
+    /// `NSWorkspace.accessibilityDisplayOptionsDidChangeNotification`
+    /// while the popover is open and forces a redraw.
+    static var increaseContrast: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+    static var differentiateWithoutColor: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor
+    }
+    /// Alpha for hairlines/gridlines/tracks: normal design unchanged,
+    /// stronger only when the user asked macOS for increased contrast.
+    static func contrastAlpha(normal: CGFloat, increased: CGFloat) -> CGFloat {
+        increaseContrast ? increased : normal
+    }
+
     static let cpu = adaptive(dark: (0.29, 0.56, 0.99), light: (0.14, 0.42, 0.88))     // Azure Blue
     static let gpu = adaptive(dark: (0.94, 0.34, 0.44), light: (0.84, 0.17, 0.28))     // Coral Red
     static let memory = adaptive(dark: (0.76, 0.30, 0.94), light: (0.58, 0.16, 0.80))  // Vivid Purple
@@ -44,11 +60,15 @@ enum Theme {
         }
     }
 
-    /// Secondary text with clear hierarchy below primary labels while keeping >= 4.5:1 WCAG AA contrast.
+    /// Secondary text with clear hierarchy below primary labels. Under
+    /// Increase Contrast it moves much closer to the primary label color;
+    /// the dynamic provider re-reads the workspace option when AppKit
+    /// resolves the color for drawing.
     static let secondaryText = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(white: 1.0, alpha: 0.68)
-            : NSColor(white: 0.0, alpha: 0.58)
+        let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1.0, alpha: increased ? 0.90 : 0.68)
+            : NSColor(white: 0.0, alpha: increased ? 0.84 : 0.58)
     }
 
     private static func adaptive(dark: (CGFloat, CGFloat, CGFloat),
