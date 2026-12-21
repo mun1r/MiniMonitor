@@ -1924,7 +1924,10 @@ void mm_monitor_sample_disk_detail(MMSystemMonitor *m, bool force_smart, MMMonit
     if (!m) return;
     double now = mm_uptime_seconds();
     mm_update_disk_io(m, now);
-    if (force_smart || !m->snap.hasSmart || (now - m->last_smart_uptime) >= 60.0) {
+    // Throttle by last attempt, not success: a failing match must not
+    // rerun the IOKit search every tick. last_smart_uptime starts at
+    // -1000, so the first attempt still runs immediately.
+    if (force_smart || (now - m->last_smart_uptime) >= 60.0) {
         mm_update_disk_smart(m);
         m->last_smart_uptime = now;
     }

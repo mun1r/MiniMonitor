@@ -500,15 +500,17 @@ final class DashboardViewController: NSViewController {
             : m.diskPercent >= 75 ? Theme.warn : Theme.storage
 
         // Power & Thermal
+        // Label and thresholds must follow the source: SMC PSTR is whole
+        // -system power, IOReport is SoC package; 18/28W are SoC-calibrated.
         let displayPowerW = m.hasSmcSystemPower ? m.smcSystemPowerW : m.systemPowerW
         let hasPower = m.hasSmcSystemPower || m.hasSystemPower
-        let powerColor: NSColor = !hasPower ? Theme.good
+        let powerColor: NSColor = (!hasPower || m.hasSmcSystemPower) ? Theme.good
             : displayPowerW >= socPowerHotW ? Theme.hot
             : displayPowerW >= socPowerWarnW ? Theme.warn : Theme.good
         powerIcon.setTint(powerColor)
 
         if hasPower {
-            powerValueLabel.setText(format("SoC %.1fW", displayPowerW))
+            powerValueLabel.setText(format(m.hasSmcSystemPower ? "System %.1fW" : "SoC %.1fW", displayPowerW))
         } else {
             powerValueLabel.setText("SoC --")
         }
