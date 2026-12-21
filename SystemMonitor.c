@@ -808,7 +808,7 @@ static bool mm_smc_key_from_index(io_connect_t conn, uint32_t index, char out_ke
     out_key[1] = (char)((key >> 16) & 0xff);
     out_key[2] = (char)((key >> 8) & 0xff);
     out_key[3] = (char)(key & 0xff);
-    out_key[4] = '\\0';
+    out_key[4] = '\0';
     for (int i = 0; i < 4; i++) {
         if (out_key[i] < 0x20 || out_key[i] > 0x7e) return false;
     }
