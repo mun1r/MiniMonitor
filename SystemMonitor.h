@@ -40,7 +40,7 @@ typedef struct {
     int    cpuCoreCount;
     double cpuCorePercent[MM_MAX_CORES];
 
-    // GPU
+    // GPU. gpuHistory uses NAN for unavailable samples so chart time stays aligned.
     bool   gpuAvailable;
     double gpuUsage;
     int    gpuHistoryCount;

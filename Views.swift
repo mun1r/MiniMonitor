@@ -31,9 +31,13 @@ final class SparklineView: NSView {
         guard clamped != points else { return }
         points = clamped
         if let latest = clamped.last {
-            let text = accessibilityValueFormatter?(latest)
-                ?? (autoScale ? formatRate(latest) : format("%.1f%%", latest))
-            setAccessibilityValue(text)
+            if latest.isFinite {
+                let text = accessibilityValueFormatter?(latest)
+                    ?? (autoScale ? formatRate(latest) : format("%.1f%%", latest))
+                setAccessibilityValue(text)
+            } else {
+                setAccessibilityValue("N/A")
+            }
         }
         needsDisplay = true
     }
@@ -50,7 +54,8 @@ final class SparklineView: NSView {
 
         var maxValue = 100.0
         if autoScale {
-            maxValue = max(autoScaleFloor, points.max() ?? 0) * 1.12
+            let latestMaximum = points.filter(\.isFinite).max() ?? 0
+            maxValue = max(autoScaleFloor, latestMaximum) * 1.12
         }
 
         let padTop: CGFloat = 3.0
@@ -59,19 +64,27 @@ final class SparklineView: NSView {
         let width = bounds.width
         let step = width / CGFloat(Self.historyLength - 1)
 
-        // Right-aligned on a fixed 60-slot grid: partial history keeps its
-        // final point spacing instead of stretching to fill the width.
-        let drawPoints: [CGPoint]
-        if points.count == 1 {
-            let y = padBottom + CGFloat(min(max(points[0] / maxValue, 0), 1)) * usableHeight
-            drawPoints = [CGPoint(x: max(width - step, 0), y: y), CGPoint(x: width, y: y)]
-        } else {
-            drawPoints = points.enumerated().map { index, value in
-                let norm = min(max(value / maxValue, 0), 1)
-                return CGPoint(x: width - CGFloat(points.count - 1 - index) * step,
-                               y: padBottom + CGFloat(norm) * usableHeight)
+        // Keep original sample indices for stable time spacing. Non-finite
+        // values split the line into segments instead of connecting across gaps.
+        var segments: [[CGPoint]] = []
+        var currentSegment: [CGPoint] = []
+        for (index, value) in points.enumerated() {
+            guard value.isFinite else {
+                if !currentSegment.isEmpty {
+                    segments.append(currentSegment)
+                    currentSegment = []
+                }
+                continue
             }
+            let norm = min(max(value / maxValue, 0), 1)
+            let x = points.count == 1
+                ? width
+                : width - CGFloat(points.count - 1 - index) * step
+            currentSegment.append(CGPoint(x: x, y: padBottom + CGFloat(norm) * usableHeight))
         }
+        if !currentSegment.isEmpty { segments.append(currentSegment) }
+        let firstPoint = segments.first?.first
+        let latestPoint = points.last?.isFinite == true ? segments.last?.last : nil
 
         // Subtle chart frame + faint baseline/mid gridlines and readable "2m"
         // window label so partial history clearly reads as a 2-minute timeline.
@@ -90,7 +103,7 @@ final class SparklineView: NSView {
         context.strokePath()
 
         // Dashed placeholder track on the unfilled left side while history collects.
-        if let first = drawPoints.first, first.x > 16 {
+        if let first = firstPoint, first.x > 16 {
             context.saveGState()
             context.setStrokeColor(lineColor.withAlphaComponent(0.28).cgColor)
             context.setLineWidth(1.0)
@@ -101,32 +114,35 @@ final class SparklineView: NSView {
             context.restoreGState()
         }
 
-        // Area gradient under the curve.
-        let areaPath = CGMutablePath()
-        areaPath.move(to: CGPoint(x: drawPoints[0].x, y: 0))
-        for point in drawPoints { areaPath.addLine(to: point) }
-        areaPath.addLine(to: CGPoint(x: drawPoints[drawPoints.count - 1].x, y: 0))
-        areaPath.closeSubpath()
-
+        // Draw each contiguous valid segment independently. This leaves a
+        // visible gap wherever the sampler recorded an unavailable GPU sample.
         var locations: [CGFloat] = [0, 1]
         if let gradient = CGGradient(colorsSpace: Self.sRGB,
                                      colors: [lineColor.withAlphaComponent(0.28).cgColor,
                                               lineColor.withAlphaComponent(0).cgColor] as CFArray,
                                      locations: &locations) {
-            context.saveGState()
-            context.addPath(areaPath)
-            context.clip()
-            context.drawLinearGradient(gradient,
-                                       start: CGPoint(x: 0, y: bounds.height),
-                                       end: .zero,
-                                       options: [])
-            context.restoreGState()
+            for segment in segments where segment.count >= 2 {
+                let areaPath = CGMutablePath()
+                areaPath.move(to: CGPoint(x: segment[0].x, y: 0))
+                for point in segment { areaPath.addLine(to: point) }
+                areaPath.addLine(to: CGPoint(x: segment[segment.count - 1].x, y: 0))
+                areaPath.closeSubpath()
+                context.saveGState()
+                context.addPath(areaPath)
+                context.clip()
+                context.drawLinearGradient(gradient,
+                                           start: CGPoint(x: 0, y: bounds.height),
+                                           end: .zero,
+                                           options: [])
+                context.restoreGState()
+            }
         }
 
-        // Main line.
         let linePath = CGMutablePath()
-        linePath.move(to: drawPoints[0])
-        for point in drawPoints.dropFirst() { linePath.addLine(to: point) }
+        for segment in segments where segment.count >= 2 {
+            linePath.move(to: segment[0])
+            for point in segment.dropFirst() { linePath.addLine(to: point) }
+        }
         context.setStrokeColor(lineColor.cgColor)
         context.setLineWidth(1.7)
         context.setLineCap(.round)
@@ -134,8 +150,8 @@ final class SparklineView: NSView {
         context.addPath(linePath)
         context.strokePath()
 
-        // Latest-value dot anchors the eye at the live edge.
-        if let last = drawPoints.last {
+        // Only show a live-edge dot when the newest sample is valid.
+        if let last = latestPoint {
             let r: CGFloat = 2.6
             let cx = min(max(last.x, r), width - r)
             let cy = min(max(last.y, r), bounds.height - r)
