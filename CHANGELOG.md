@@ -60,6 +60,13 @@
   its value starts at the same x, and abnormal states stay visible in
   the row (network counter/rate/address/connection reasons,
   non-nominal thermal label beside the watts).
+- Overview CPU/GPU/Memory numbers sit in fixed columns: the percent
+  (or used GB) is right-aligned in a fixed-width primary label and
+  the separator + temperature (or slash + total) starts at the same
+  x, so `6% · 51°C`, `23% · 44°C`, and `7.3 / 16 GB` no longer
+  shift their units/separators with digit count. Alignment is label
+  geometry, not padding spaces, and accessibility text is unchanged.
+
 - Power color now follows Apple's official `ProcessInfo.ThermalState`
   instead of wattage: nominal is neutral, fair is amber, and
   serious/critical are red for the overview/detail Power icon and the

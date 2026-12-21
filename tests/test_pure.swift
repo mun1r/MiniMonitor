@@ -180,6 +180,59 @@ enum PureTests {
               == "--W · Serious",
               "overview power unavailable serious visible")
 
+        // Overview System value columns: primary/secondary split is
+        // digit-count independent and carries no padding spaces;
+        // accessibility text stays natural.
+        check(overviewPercentValue(available: true, percent: 6,
+                                   tempC: 51)
+              == OverviewValueParts(primary: "6%", secondary: "· 51°C",
+                                    accessibility: "6% · 51°C"),
+              "overview cpu single digit")
+        check(overviewPercentValue(available: true, percent: 23,
+                                   tempC: 44)
+              == OverviewValueParts(primary: "23%", secondary: "· 44°C",
+                                    accessibility: "23% · 44°C"),
+              "overview gpu double digit")
+        check(overviewPercentValue(available: true, percent: 100,
+                                   tempC: 125).primary == "100%",
+              "overview percent hundred fits primary")
+        check(overviewPercentValue(available: true, percent: 100,
+                                   tempC: 125).secondary == "· 125°C",
+              "overview temp three digits secondary")
+        check(overviewPercentValue(available: true, percent: 140,
+                                   tempC: nil).primary == "100%",
+              "overview percent clamped to column")
+        check(overviewPercentValue(available: true, percent: 6,
+                                   tempC: nil)
+              == OverviewValueParts(primary: "6%", secondary: "",
+                                    accessibility: "6%"),
+              "overview percent missing temp")
+        check(overviewPercentValue(available: true, percent: 6,
+                                   tempC: .nan).secondary == "",
+              "overview percent non-finite temp omitted")
+        check(overviewPercentValue(available: false, percent: 6,
+                                   tempC: 51)
+              == OverviewValueParts(primary: "N/A", secondary: "",
+                                    accessibility: "N/A"),
+              "overview percent unavailable")
+        check(overviewMemoryValue(available: true, usedGB: 7.3,
+                                  totalGB: 16)
+              == OverviewValueParts(primary: "7.3",
+                                    secondary: "/ 16 GB",
+                                    accessibility: "7.3 / 16 GB"),
+              "overview memory single digit")
+        check(overviewMemoryValue(available: true, usedGB: 16.0,
+                                  totalGB: 16).primary == "16.0",
+              "overview memory full fits primary")
+        check(overviewMemoryValue(available: true, usedGB: 11.04,
+                                  totalGB: 16).primary == "11.0",
+              "overview memory one decimal")
+        check(overviewMemoryValue(available: false, usedGB: 7.3,
+                                  totalGB: 16)
+              == OverviewValueParts(primary: "N/A", secondary: "",
+                                    accessibility: "N/A"),
+              "overview memory unavailable")
+
         // Tuple conversion bounds and C-string handling.
         let doubles: (Double, Double, Double) = (1, 2, 3)
         check(tupleElements(doubles, count: 2) == [1.0, 2.0],

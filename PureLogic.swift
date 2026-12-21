@@ -272,3 +272,56 @@ func overviewPowerText(available: Bool,
     guard thermalRawValue != 0 else { return base }
     return "\(base) · \(thermalLabel)"
 }
+
+// MARK: - Overview System value columns
+//
+// The CPU/GPU/Memory rows share a fixed-width, right-aligned primary
+// label (percent or used GB) followed by a left-aligned secondary
+// label (separator + temperature, or slash + total), so the % sign,
+// separator, temperature, and slash start at the same x regardless
+// of digit count. Alignment is done by the label frames, never by
+// padding spaces, and the accessibility text stays natural.
+
+struct OverviewValueParts: Equatable {
+    let primary: String
+    let secondary: String
+    let accessibility: String
+}
+
+/// CPU/GPU overview value: percent primary, "· temp" secondary.
+/// Percent is clamped to the 0...100 the fixed primary column is
+/// sized for; a missing/non-finite temperature leaves the secondary
+/// empty without moving the primary. Unavailable is an honest N/A
+/// in the same primary column.
+func overviewPercentValue(available: Bool,
+                          percent: Double,
+                          tempC: Double?) -> OverviewValueParts {
+    guard available, percent.isFinite else {
+        return OverviewValueParts(primary: "N/A", secondary: "",
+                                  accessibility: "N/A")
+    }
+    let primary = format("%.0f%%", min(100, max(0, percent)))
+    guard let tempC, tempC.isFinite else {
+        return OverviewValueParts(primary: primary, secondary: "",
+                                  accessibility: primary)
+    }
+    let secondary = format("· %.0f°C", tempC)
+    return OverviewValueParts(primary: primary, secondary: secondary,
+                              accessibility: "\(primary) \(secondary)")
+}
+
+/// Memory overview value: used GB primary (one decimal, so the
+/// decimal point is stable under right alignment), "/ total GB"
+/// secondary starting at the same x as the CPU/GPU separator.
+func overviewMemoryValue(available: Bool,
+                         usedGB: Double,
+                         totalGB: Double) -> OverviewValueParts {
+    guard available, usedGB.isFinite, totalGB.isFinite else {
+        return OverviewValueParts(primary: "N/A", secondary: "",
+                                  accessibility: "N/A")
+    }
+    let primary = format("%.1f", max(0, usedGB))
+    let secondary = format("/ %.0f GB", totalGB)
+    return OverviewValueParts(primary: primary, secondary: secondary,
+                              accessibility: "\(primary) \(secondary)")
+}

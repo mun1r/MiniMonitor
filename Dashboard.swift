@@ -36,14 +36,21 @@ final class DashboardViewController: NSViewController {
     private var diskDetailView: DiskDetailView?
     private var powerDetailView: PowerDetailView?
 
-    // Compact overview rows
-    private var cpuValueLabel: NSTextField!
+    // Compact overview rows. CPU/GPU/Memory values are split into a
+    // fixed-width right-aligned primary label (percent / used GB)
+    // and a left-aligned secondary label (separator + temperature /
+    // slash + total), so units and separators share one x column
+    // regardless of digit count.
+    private var cpuPrimaryLabel: NSTextField!
+    private var cpuSecondaryLabel: NSTextField!
     private var cpuChart: SparklineView!
 
-    private var gpuValueLabel: NSTextField!
+    private var gpuPrimaryLabel: NSTextField!
+    private var gpuSecondaryLabel: NSTextField!
     private var gpuChart: SparklineView!
 
-    private var memValueLabel: NSTextField!
+    private var memPrimaryLabel: NSTextField!
+    private var memSecondaryLabel: NSTextField!
     private var memChart: SparklineView!
 
     private var netValueLabel: NSTextField!
@@ -165,14 +172,20 @@ final class DashboardViewController: NSViewController {
         // Matches storageSection's 6 pt gap + 8 pt chevron so right edges align vertically.
         let systemContentWidth = innerWidth - 14
         let cpuLine = compactSparklineLine(icon: "cpu", color: Theme.cpu, title: "CPU",
-                                           value: "N/A", width: systemContentWidth,
-                                           valueLabel: &cpuValueLabel, chart: &cpuChart)
+                                           width: systemContentWidth,
+                                           primaryLabel: &cpuPrimaryLabel,
+                                           secondaryLabel: &cpuSecondaryLabel,
+                                           chart: &cpuChart)
         let gpuLine = compactSparklineLine(icon: "cube", color: Theme.gpu, title: "GPU",
-                                           value: "N/A", width: systemContentWidth,
-                                           valueLabel: &gpuValueLabel, chart: &gpuChart)
+                                           width: systemContentWidth,
+                                           primaryLabel: &gpuPrimaryLabel,
+                                           secondaryLabel: &gpuSecondaryLabel,
+                                           chart: &gpuChart)
         let memLine = compactSparklineLine(icon: "memorychip", color: Theme.memory, title: "Memory",
-                                           value: "N/A", width: systemContentWidth,
-                                           valueLabel: &memValueLabel, chart: &memChart)
+                                           width: systemContentWidth,
+                                           primaryLabel: &memPrimaryLabel,
+                                           secondaryLabel: &memSecondaryLabel,
+                                           chart: &memChart)
         let systemLines = makeStack([cpuLine, gpuLine, memLine],
                                     orientation: .vertical, alignment: .leading, spacing: 5)
         systemSection = ClickableSectionView(
@@ -404,17 +417,35 @@ final class DashboardViewController: NSViewController {
     private func compactSparklineLine(icon: String,
                                       color: NSColor,
                                       title: String,
-                                      value: String,
                                       width: CGFloat,
-                                      valueLabel: inout NSTextField!,
+                                      primaryLabel: inout NSTextField!,
+                                      secondaryLabel: inout NSTextField!,
                                       chart: inout SparklineView!) -> NSView {
         let iconView = Symbol.iconView(name: icon, color: color, size: 13)
         let titleLabel = makeLabel(title, font: .systemFont(ofSize: 12.5, weight: .medium))
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.widthAnchor.constraint(equalToConstant: 56).isActive = true
 
-        let valField = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
-        let left = makeStack([iconView, titleLabel, valField],
+        // Fixed primary column, right-aligned: 38 pt at 12.5 pt
+        // semibold monospaced digits fits the longest primaries
+        // ("100%", "16.0", "N/A") with slack, so the % sign and the
+        // memory decimal point never move with digit count. The
+        // secondary label ("· 51°C", "/ 16 GB") then always starts
+        // at the same x; its own tail may grow (e.g. 125°C) into
+        // the spacer before the sparkline without shifting anything
+        // else. No padding spaces: alignment is frame geometry, and
+        // accessibility text is built separately in PureLogic.
+        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+        let primaryField = makeLabel("N/A", font: valueFont)
+        primaryField.alignment = .right
+        primaryField.translatesAutoresizingMaskIntoConstraints = false
+        primaryField.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        primaryField.setContentHuggingPriority(.required, for: .horizontal)
+        primaryField.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let secondaryField = makeLabel("", font: valueFont)
+        let valueStack = makeStack([primaryField, secondaryField],
+                                   orientation: .horizontal, alignment: .centerY, spacing: 4)
+        let left = makeStack([iconView, titleLabel, valueStack],
                              orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         let sparkline = SparklineView()
@@ -427,7 +458,8 @@ final class DashboardViewController: NSViewController {
             sparkline.heightAnchor.constraint(equalToConstant: 18),
         ])
 
-        valueLabel = valField
+        primaryLabel = primaryField
+        secondaryLabel = secondaryField
         chart = sparkline
 
         return makeRow([left, NSView(), sparkline], width: width)
@@ -736,48 +768,52 @@ final class DashboardViewController: NSViewController {
             break
         }
 
-        // CPU (temperature = hotter P/E cluster hotspot, smoothed)
-        let cpuText: String
-        if !m.cpuAvailable {
-            cpuText = "N/A"
-        } else if let temp = m.cpuHotspotTempC {
-            cpuText = format("%.0f%% · %.0f°C", m.cpuUsage, temp)
-        } else {
-            cpuText = format("%.0f%%", m.cpuUsage)
-        }
-        cpuValueLabel.setText(cpuText)
+        // CPU (temperature = hotter P/E cluster hotspot, smoothed).
+        // Primary/secondary parts come from PureLogic so the fixed
+        // primary column and the natural accessibility text are
+        // unit-tested; the labels only render them.
+        let cpuValue = overviewPercentValue(
+            available: m.cpuAvailable, percent: m.cpuUsage,
+            tempC: m.cpuHotspotTempC)
+        cpuPrimaryLabel.setText(cpuValue.primary)
+        cpuSecondaryLabel.setText(cpuValue.secondary)
         cpuChart.update(values: m.cpuPoints)
 
         // GPU
-        let gpuText: String
+        let gpuValue = overviewPercentValue(
+            available: m.gpuAvailable, percent: m.gpuUsage,
+            tempC: m.gpuHotspot.available ? m.gpuHotspot.celsius : nil)
+        gpuPrimaryLabel.setText(gpuValue.primary)
+        gpuSecondaryLabel.setText(gpuValue.secondary)
+        let gpuColor: NSColor = m.gpuAvailable ? .labelColor
+                                               : Theme.secondaryText
+        gpuPrimaryLabel.setColor(gpuColor)
+        gpuSecondaryLabel.setColor(gpuColor)
         if m.gpuAvailable {
-            gpuText = m.gpuHotspot.available
-                ? format("%.0f%% · %.0f°C", m.gpuUsage, m.gpuHotspot.celsius)
-                : format("%.0f%%", m.gpuUsage)
-            gpuValueLabel.setText(gpuText)
-            gpuValueLabel.setColor(.labelColor)
             if gpuChart.isHidden { gpuChart.isHidden = false }
             gpuChart.update(values: m.gpuPoints)
-        } else {
-            gpuText = "N/A"
-            gpuValueLabel.setText(gpuText)
-            gpuValueLabel.setColor(Theme.secondaryText)
-            if !gpuChart.isHidden { gpuChart.isHidden = true }
+        } else if !gpuChart.isHidden {
+            gpuChart.isHidden = true
         }
 
         // Memory
         let pressure = m.memoryPressureText
-        memValueLabel.setText(m.memoryAvailable
-            ? format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB) : "N/A")
-        memValueLabel.setColor(!m.memoryAvailable || pressure == "Unknown"
+        let memValue = overviewMemoryValue(
+            available: m.memoryAvailable, usedGB: m.memoryUsedGB,
+            totalGB: m.memoryTotalGB)
+        memPrimaryLabel.setText(memValue.primary)
+        memSecondaryLabel.setText(memValue.secondary)
+        let memColor: NSColor = !m.memoryAvailable || pressure == "Unknown"
             ? Theme.secondaryText
             : pressure == "Critical" ? Theme.hot
-            : pressure == "Warning" ? Theme.warn : .labelColor)
+            : pressure == "Warning" ? Theme.warn : .labelColor
+        memPrimaryLabel.setColor(memColor)
+        memSecondaryLabel.setColor(memColor)
         memChart.update(values: m.memPoints)
         systemSection.setAccessibilityValueIfChanged(
-            "CPU \(m.cpuAvailable ? cpuText : "counters unavailable"), "
-                + "GPU \(m.gpuAvailable ? gpuText : "utilization unavailable"), "
-                + "Memory \(m.memoryAvailable ? memValueLabel.stringValue : "unavailable")"
+            "CPU \(m.cpuAvailable ? cpuValue.accessibility : "counters unavailable"), "
+                + "GPU \(m.gpuAvailable ? gpuValue.accessibility : "utilization unavailable"), "
+                + "Memory \(m.memoryAvailable ? memValue.accessibility : "unavailable")"
                 + (m.memoryAvailable ? ", pressure \(pressure)" : ""))
 
         // Network: one visible line. The Eth/Wi-Fi summary removed
