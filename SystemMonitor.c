@@ -89,6 +89,7 @@ static void mm_log_availability(bool *prev, bool now, const char *what) {
 
 #define MM_MAX_NET_IFACES 64
 #define MM_MAX_TEMP_SVCS  4
+#define MM_MAX_SMC_TEMP_DIAG_KEYS 128
 
 // AppleSMC user-client ABI (80 bytes, selector kSMCHandleYPCEvent = 2)
 typedef struct {
@@ -230,6 +231,9 @@ struct MMSystemMonitor {
     io_service_t gpu_service;
     io_connect_t smc_conn;
     int          smc_fan_count;
+    char         smc_temp_diag_keys[MM_MAX_SMC_TEMP_DIAG_KEYS][5];
+    int          smc_temp_diag_key_count;
+    double       last_smc_temp_diag_uptime;
     bool         logged_temp_ok;
     bool         logged_fan_ok;
     bool         logged_gpu_ok;
@@ -705,7 +709,10 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
 
 // MARK: - Temperature
 
+static void mm_smc_log_temperature_samples(MMSystemMonitor *m);
+
 static void mm_update_temperature(MMSystemMonitor *m) {
+    mm_smc_log_temperature_samples(m);
     if (m->temp_service_count <= 0 || !m->hid_copy_event || !m->hid_get_float_value) {
         m->snap.hasCpuTemp = false;
         return;
@@ -835,7 +842,28 @@ static bool mm_smc_read_temperature(io_connect_t conn, const char key[4], double
     return true;
 }
 
-static void mm_smc_log_temperature_inventory(io_connect_t conn) {
+static void mm_smc_log_temperature_samples(MMSystemMonitor *m) {
+    if (!m || m->smc_conn == 0 || m->smc_temp_diag_key_count <= 0) return;
+    double now = mm_uptime_seconds();
+    if (m->last_smc_temp_diag_uptime > 0.0 &&
+        (now - m->last_smc_temp_diag_uptime) < 10.0) return;
+    m->last_smc_temp_diag_uptime = now;
+
+    for (int i = 0; i < m->smc_temp_diag_key_count; i++) {
+        double value = 0.0;
+        const char *key = m->smc_temp_diag_keys[i];
+        if (mm_smc_read_temperature(m->smc_conn, key, &value)) {
+            os_log_info(mm_log(),
+                "Thermal sample AppleSMC key=%{public}s value=%{public}.2f C",
+                key, value);
+        } else {
+            os_log_info(mm_log(),
+                "Thermal sample AppleSMC key=%{public}s unavailable", key);
+        }
+    }
+}
+
+static void mm_smc_log_temperature_inventory(MMSystemMonitor *m, io_connect_t conn) {
     MMSMCKeyData count_data;
     if (!mm_smc_read_key(conn, "#KEY", &count_data) ||
         count_data.keyInfo.dataType != mm_smc_fourcc("ui32") ||
@@ -870,6 +898,13 @@ static void mm_smc_log_temperature_inventory(io_connect_t conn) {
                 "Thermal inventory AppleSMC temperature-range candidate key=%{public}s type=0x%{public}08x size=%{public}u value=%{public}.2f C",
                 key, type, size, temperature);
             candidates++;
+            bool diagnostic_family =
+                (key[0] == 'T' && (key[1] == 'p' || key[1] == 'e' || key[1] == 'g')) ||
+                (memcmp(key, "TCM", 3) == 0);
+            if (diagnostic_family && m->smc_temp_diag_key_count < MM_MAX_SMC_TEMP_DIAG_KEYS) {
+                int slot = m->smc_temp_diag_key_count++;
+                memcpy(m->smc_temp_diag_keys[slot], key, 5);
+            }
         } else {
             read_failures++;
         }
@@ -924,7 +959,7 @@ static void mm_setup_smc_fan(MMSystemMonitor *m) {
     os_log_info(mm_log(),
         "Thermal inventory AppleSMC connection available; fan_count=%{public}d.",
         (int)fnum);
-    mm_smc_log_temperature_inventory(conn);
+    mm_smc_log_temperature_inventory(m, conn);
     int count = (int)fnum;
     if (count > 10) count = 10;
     m->smc_fan_count = count;
