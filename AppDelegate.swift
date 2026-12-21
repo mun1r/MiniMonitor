@@ -322,15 +322,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
         let hasPower = snapshot.hasSmcSystemPower || snapshot.hasSystemPower
         let powerW = snapshot.hasSmcSystemPower ? snapshot.smcSystemPowerW : snapshot.systemPowerW
-        if snapshot.hasCpuTemp != menuBarHasTemp || hasPower != menuBarHasPower {
-            menuBarHasTemp = snapshot.hasCpuTemp
+        // Menu-bar temperature is the hotter P/E cluster hotspot.
+        let cpuTemp = snapshot.cpuHotspotTempC
+        if (cpuTemp != nil) != menuBarHasTemp || hasPower != menuBarHasPower {
+            menuBarHasTemp = cpuTemp != nil
             menuBarHasPower = hasPower
             if detailedMenuBar { updateStatusItemLength() }
         }
         var title = snapshot.cpuAvailable ? format("%.0f%%", snapshot.cpuUsage) : "N/A"
         if detailedMenuBar {
-            if snapshot.hasCpuTemp {
-                title += format(" %.0f°C", snapshot.cpuTempC)
+            if let cpuTemp {
+                title += format(" %.0f°C", cpuTemp)
             }
             if hasPower {
                 title += format(" %.1fW", powerW)

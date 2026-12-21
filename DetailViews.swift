@@ -103,7 +103,8 @@ private func makeKeyValueRow(key: String, value: String, width: CGFloat) -> (NSS
     return (row, valLabel)
 }
 
-private func makeTempCard(icon: String, title: String, width: CGFloat) -> (CardView, NSTextField) {
+private func makeTempCard(icon: String, title: String, width: CGFloat)
+    -> (CardView, NSTextField, NSTextField) {
     let card = CardView()
     card.translatesAutoresizingMaskIntoConstraints = false
     let header = makeStack(
@@ -111,7 +112,10 @@ private func makeTempCard(icon: String, title: String, width: CGFloat) -> (CardV
          makeLabel(title, font: .systemFont(ofSize: 11, weight: .medium), color: Theme.secondaryText)],
         orientation: .horizontal, alignment: .centerY, spacing: 4)
     let valueLabel = makeLabel("-- °C", font: .monospacedDigitSystemFont(ofSize: 17, weight: .bold))
-    let stack = makeStack([header, valueLabel], orientation: .vertical, alignment: .centerX, spacing: 3)
+    let subLabel = makeLabel("--", font: .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
+                             color: Theme.secondaryText)
+    let stack = makeStack([header, valueLabel, subLabel],
+                          orientation: .vertical, alignment: .centerX, spacing: 2)
     stack.translatesAutoresizingMaskIntoConstraints = false
     card.addSubview(stack)
     NSLayoutConstraint.activate([
@@ -120,14 +124,35 @@ private func makeTempCard(icon: String, title: String, width: CGFloat) -> (CardV
         stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
         stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
     ])
-    return (card, valueLabel)
+    card.setAccessibilityLabel(title)
+    return (card, valueLabel, subLabel)
 }
 
-// MARK: - 1. System detail view (CPU/GPU temps, charts, Memory breakdown, Uptime)
+/// Sublabel for a hotspot card: representative-tier median plus the raw
+/// (unsmoothed) hotspot peak, or the fallback source when the primary
+/// tier is unavailable. Source ids are MM_TEMP_SOURCE_* from the sampler.
+private func hotspotSublabel(reading: MMTempReading, representative: MMTempReading,
+                             fallbackText: String, lastText: String) -> String {
+    guard reading.available else { return "unavailable" }
+    if reading.source == MM_TEMP_SOURCE_FALLBACK { return fallbackText }
+    if reading.source == MM_TEMP_SOURCE_LAST { return lastText }
+    let median = representative.available
+        ? format("median %.0f°", representative.celsius) : "median --"
+    return "\(median) · peak \(format("%.0f°", reading.rawCelsius))"
+}
+
+// MARK: - 1. System detail view (temperatures, charts, Memory breakdown, Uptime)
 
 final class SystemDetailView: NSView {
-    private let cpuTempLabel: NSTextField
+    private let pTempLabel: NSTextField
+    private let pTempSubLabel: NSTextField
+    private let eTempLabel: NSTextField
+    private let eTempSubLabel: NSTextField
     private let gpuTempLabel: NSTextField
+    private let gpuTempSubLabel: NSTextField
+    private let socTempLabel: NSTextField
+    private let socTempSubLabel: NSTextField
+    private let ssdTempLabel: NSTextField
     private let cpuBar: PillBarView
     private let cpuPctLabel: NSTextField
     private let cpuChart: SparklineView
@@ -148,10 +173,20 @@ final class SystemDetailView: NSView {
 
     init(width: CGFloat) {
         let cardWidth = floor((width - 8) / 2)
-        let (cpuCard, cpuTemp) = makeTempCard(icon: "cpu", title: "CPU", width: cardWidth)
-        let (gpuCard, gpuTemp) = makeTempCard(icon: "cube", title: "GPU", width: cardWidth)
-        cpuTempLabel = cpuTemp
+        let (pCard, pTemp, pSub) = makeTempCard(icon: "cpu", title: "CPU P hotspot", width: cardWidth)
+        let (eCard, eTemp, eSub) = makeTempCard(icon: "cpu", title: "CPU E hotspot", width: cardWidth)
+        let (gpuCard, gpuTemp, gpuSub) = makeTempCard(icon: "cube", title: "GPU hotspot", width: cardWidth)
+        let (socCard, socTemp, socSub) = makeTempCard(icon: "memorychip", title: "SoC/PMU die", width: cardWidth)
+        pTempLabel = pTemp
+        pTempSubLabel = pSub
+        eTempLabel = eTemp
+        eTempSubLabel = eSub
         gpuTempLabel = gpuTemp
+        gpuTempSubLabel = gpuSub
+        socTempLabel = socTemp
+        socTempSubLabel = socSub
+        let (ssdRow, ssdLbl) = makeKeyValueRow(key: "SSD", value: "-- °C", width: width)
+        ssdTempLabel = ssdLbl
 
         cpuBar = PillBarView()
         cpuBar.fillColor = Theme.cpu
@@ -198,7 +233,8 @@ final class SystemDetailView: NSView {
 
         let tempTitle = makeLabel("Temperatures", font: .systemFont(ofSize: 11, weight: .semibold),
                                   color: Theme.secondaryText)
-        let tempRow = makeStack([cpuCard, gpuCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let tempRow1 = makeStack([pCard, eCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        let tempRow2 = makeStack([gpuCard, socCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
 
         let usageTitle = makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
                                    color: Theme.secondaryText)
@@ -235,7 +271,7 @@ final class SystemDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         let stack = makeStack(
-            [tempTitle, tempRow, makeDetailDivider(width: width),
+            [tempTitle, tempRow1, tempRow2, ssdRow, makeDetailDivider(width: width),
              usageTitle, cpuBarRow, cpuChart, coreRow, gpuBarRow, gpuChart, makeDetailDivider(width: width),
              memTitle, memTopRow, appRow, wiredRow, compRow, cacheRow, swapRow, memChart,
              makeDetailDivider(width: width), uptimeRow],
@@ -249,13 +285,27 @@ final class SystemDetailView: NSView {
     }
 
     func update(with m: MMMonitorSnapshot) {
-        cpuTempLabel.setText(m.hasCpuTemp ? format("%.0f °C", m.cpuTempC) : "-- °C")
-        if m.hasGpuTemp {
-            gpuTempLabel.setText(format("%.0f °C", m.gpuTempC))
-        } else {
-            // No GPU sensor: say so instead of duplicating the CPU value.
-            gpuTempLabel.setText("-- °C")
-        }
+        // Honest labels: cluster hotspots (smoothed max), SoC/PMU die
+        // median, SSD median. Unavailable readings show "--", never 0 or
+        // another sensor's value.
+        pTempLabel.setText(m.pCoreHotspot.tempText)
+        pTempSubLabel.setText(hotspotSublabel(
+            reading: m.pCoreHotspot, representative: m.pCoreRepresentative,
+            fallbackText: "TCMz fallback", lastText: "middle-tier median"))
+        eTempLabel.setText(m.eCoreHotspot.tempText)
+        eTempSubLabel.setText(hotspotSublabel(
+            reading: m.eCoreHotspot, representative: m.eCoreRepresentative,
+            fallbackText: "middle-tier median", lastText: "representative median"))
+        gpuTempLabel.setText(m.gpuHotspot.tempText)
+        gpuTempSubLabel.setText(hotspotSublabel(
+            reading: m.gpuHotspot, representative: m.gpuRepresentative,
+            fallbackText: "representative median", lastText: "representative median"))
+        socTempLabel.setText(m.socDie.tempText)
+        socTempSubLabel.setText(!m.socDie.available ? "unavailable"
+            : m.socDie.source == MM_TEMP_SOURCE_FALLBACK ? "SMC TPD median"
+            : m.pmu2Die.available ? format("PMU2 die %.0f°", m.pmu2Die.celsius)
+            : "PMU tdie median")
+        ssdTempLabel.setText(m.ssdTemp.tempText)
 
         cpuBar.progress = m.cpuAvailable ? m.cpuUsage / 100.0 : 0
         cpuPctLabel.setText(m.cpuAvailable ? format("%.2f%%", m.cpuUsage) : "N/A")

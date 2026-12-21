@@ -21,8 +21,8 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 | `Theme.swift` | Palet adaptif Dark/Light, helper SF Symbol, diff-guarded setter, helper layout (`pinToEdges`/`constrain`), warna threshold disk bersama |
 | `LoginItem.swift` | Toggle Launch at Login via `SMAppService` |
 | `CInterop.swift` | Konversi tuple C → nilai Swift (bounded NUL-safe), formatter C, `AtomicFlag` |
-| `SystemMonitor.c/.h` | Sampler C (CPU/core, GPU, VM memory, 64-bit `NET_RT_IFLIST2` per-interface, `configd`, IOHID temp, AppleSMC fan, IOReport Energy Model, `libproc`) |
-| `CoreHelpers.c` | Logika C murni lintas-platform (IOReport parser, unit scale, ring buffer, formatter) |
+| `SystemMonitor.c/.h` | Sampler C (CPU/core, GPU, VM memory, 64-bit `NET_RT_IFLIST2` per-interface, `configd`, suhu IOHID/SMC terpetakan, AppleSMC fan/power, IOReport Energy Model, `libproc`) |
+| `CoreHelpers.c` | Logika C murni lintas-platform (IOReport parser, unit scale, ring buffer, formatter, tabel tier sensor suhu + agregasi/filter/smoothing + decoder SMC) |
 | `tests/test_core.c` | Unit test C untuk `CoreHelpers.c` (`./tests/run_tests.sh`) |
 | `build.sh` | `clang -O3 -mcpu=apple-m4` + `swiftc -O -whole-module-optimization`, `strip`, `xattr -cr`, ad-hoc `codesign` |
 
@@ -34,7 +34,7 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 - **Power, Suhu, & Kipas:**
   - Angka power utama adalah **System power** dari AppleSMC (`PSTR`, daya seluruh sistem); bila SMC tidak tersedia, fallback ke daya paket SoC dan labelnya mengikuti sumbernya.
   - Rincian SoC (CPU + GPU + ANE + DRAM) dari `libIOReport.dylib` (*Energy Model*, tanpa `sudo`) dan daya adapter (`PDTR`) tampil di halaman detail Power.
-  - Suhu CPU/GPU dari IOHID (`tdie`/`mtr` sensor); suhu GPU hanya ditampilkan bila sensor GPU yang berbeda benar-benar ditemukan.
+  - Suhu dari pemetaan terukur di Mac mini M4 ini (probe 1369 key SMC + 40 service IOHID, fase idle/gpu/disk/cpu), bukan substring: kartu CPU P/E hotspot dan GPU hotspot = max tier hotspot SMC (`Tp`/`Te`/`Tg`) dengan smoothing trailing-mean (P 10 dtk, E/GPU 5 dtk), sublabel median tier representatif + peak mentah; SoC/PMU die = median IOHID `PMU tdie1..14` (bukan suhu CPU; `PMU2 tdie*` keluarga terpisah, fallback SMC `TPD*`/`TRD*`); SSD = median NAND + `TH*`. Tier tengah duplikat offset tidak pernah dicampur dengan tier lain (hanya fallback berlabel), sentinel GPU power-gated (−4,5/0,8 °C) dan sensor konstan/kalibrasi (`tcal`, `Ta*`/`Tz*`) disaring, dan bacaan tak tersedia tampil `--`, bukan 0. Enumerasi key SMC (`#KEY` + key-by-index) dan service IOHID diulang berkala/retry/wake; koneksi SMC tidak lagi bergantung keberhasilan baca fan. Angka suhu CPU di overview/menu bar = hotspot P/E terpanas, jadi lebih tinggi dari rata-rata die SoC lama. Pemetaan key per-core persis belum terbukti; label kartu adalah hotspot cluster.
   - Kecepatan kipas (RPM tertinggi dari semua kipas `F0Ac..FnAc`) via `AppleSMC`.
   - Kegagalan inisialisasi API privat dicatat sekali ke `os_log`.
 - **Disk & SMART:** Pemakaian volume + ruang purgeable, I/O baca/tulis live (`IOBlockStorageDriver`) dan kesehatan NVMe SMART (`IONVMeSMARTInterface`: TBW/TBR, suhu, siklus, jam nyala) disampling on-demand saat halaman detail Disk dibuka.

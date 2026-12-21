@@ -7,7 +7,8 @@ The popover opens on a compact overview (CPU, GPU, memory, network,
 storage, power/thermal, top processes). Each section is clickable and
 drills down into a detail page:
 
-- **System:** CPU/GPU temperature cards, full-width CPU/GPU/memory charts,
+- **System:** CPU P/E hotspot, GPU hotspot and SoC/PMU die temperature
+  cards (plus SSD temperature), full-width CPU/GPU/memory charts,
   per-core bars, memory breakdown, uptime.
 - **Network:** download/upload chart, session totals, Ethernet + Wi-Fi
   addresses (both shown at once when both are connected), and a built-in
@@ -43,6 +44,15 @@ code signature are gitignored build output.
   to SoC package power and labels it as such.
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
   decimal GB, matching Finder.
-- Temperature and fan speed use private/read-only interfaces (IOHID,
-  AppleSMC) with graceful fallback when unavailable.
+- Temperatures use a sensor mapping measured on this Mac mini M4 by
+  probing all 1369 SMC keys and 40 IOHID temperature services across
+  idle/gpu/disk/cpu phases. CPU P/E and GPU cards show the smoothed
+  hotspot tier (SMC `Tp`/`Te`/`Tg`) with the representative-tier median
+  and raw peak as sublabel; SoC/PMU die is the median of IOHID
+  `PMU tdie*` (not a CPU temperature); SSD is the median of NAND + `TH*`.
+  Power-gated GPU sentinels and constant/calibration sensors are
+  filtered out, and unavailable readings show `--`, never 0. The
+  overview/menu-bar CPU temperature is the hotter P/E hotspot, so it
+  reads higher than the old SoC-die average. Fan speed is AppleSMC;
+  all sensor access is private/read-only with graceful fallback.
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.

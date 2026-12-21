@@ -455,16 +455,23 @@ final class DashboardViewController: NSViewController {
             break
         }
 
-        // CPU
-        let cpuText = !m.cpuAvailable ? "N/A" : (m.hasCpuTemp
-            ? format("%.0f%% · %.0f°C", m.cpuUsage, m.cpuTempC)
-            : format("%.0f%%", m.cpuUsage))
+        // CPU (temperature = hotter P/E cluster hotspot, smoothed)
+        let cpuText: String
+        if !m.cpuAvailable {
+            cpuText = "N/A"
+        } else if let temp = m.cpuHotspotTempC {
+            cpuText = format("%.0f%% · %.0f°C", m.cpuUsage, temp)
+        } else {
+            cpuText = format("%.0f%%", m.cpuUsage)
+        }
         cpuValueLabel.setText(cpuText)
         cpuChart.update(values: m.cpuPoints)
 
         // GPU
         if m.gpuAvailable {
-            gpuValueLabel.setText(format("%.0f%%", m.gpuUsage))
+            gpuValueLabel.setText(m.gpuHotspot.available
+                ? format("%.0f%% · %.0f°C", m.gpuUsage, m.gpuHotspot.celsius)
+                : format("%.0f%%", m.gpuUsage))
             gpuValueLabel.setColor(.labelColor)
             if gpuChart.isHidden { gpuChart.isHidden = false }
             gpuChart.update(values: m.gpuPoints)
