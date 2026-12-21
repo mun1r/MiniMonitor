@@ -483,9 +483,11 @@ final class NetworkDetailView: NSView {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return "Failed"
         }
-        let dlBps = (json["dl_throughput"] as? Double) ?? 0
-        let ulBps = (json["ul_throughput"] as? Double) ?? 0
-        guard dlBps > 0 || ulBps > 0 else { return "Failed" }
+        guard let dlBps = json["dl_throughput"] as? Double,
+              let ulBps = json["ul_throughput"] as? Double,
+              dlBps.isFinite, ulBps.isFinite,
+              dlBps >= 0, ulBps >= 0,
+              dlBps > 0 || ulBps > 0 else { return "Failed" }
         let dlMbps = dlBps / 1_000_000.0
         let ulMbps = ulBps / 1_000_000.0
         return format("↓ %.0f · ↑ %.0f Mbps", dlMbps, ulMbps)
