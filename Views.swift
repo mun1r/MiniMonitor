@@ -389,9 +389,9 @@ final class DualSparklineView: NSView {
         guard p != primaryPoints || s != secondaryPoints else { return }
         primaryPoints = p
         secondaryPoints = s
-        if let lp = p.last, let ls = s.last {
-            setAccessibilityValue("\(primaryLabel) \(formatRate(lp)), \(secondaryLabel) \(formatRate(ls))")
-        }
+        let latestPrimary = p.last.flatMap { $0.isFinite ? formatRate($0) : nil } ?? "N/A"
+        let latestSecondary = s.last.flatMap { $0.isFinite ? formatRate($0) : nil } ?? "N/A"
+        setAccessibilityValue("\(primaryLabel) \(latestPrimary), \(secondaryLabel) \(latestSecondary)")
         needsDisplay = true
     }
 
@@ -415,8 +415,8 @@ final class DualSparklineView: NSView {
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
 
-        let maxP = primaryPoints.max() ?? 0
-        let maxS = secondaryPoints.max() ?? 0
+        let maxP = primaryPoints.filter(\.isFinite).max() ?? 0
+        let maxS = secondaryPoints.filter(\.isFinite).max() ?? 0
         let maxValue = max(autoScaleFloor, max(maxP, maxS)) * 1.12
 
         // Dashed ceiling scale line + scale label (e.g. "20 KB/s").
@@ -461,25 +461,31 @@ final class DualSparklineView: NSView {
                             usableHeight: CGFloat,
                             in context: CGContext) {
         guard !values.isEmpty else { return }
-        let pts: [CGPoint]
-        if values.count == 1 {
-            let y = padBottom + CGFloat(min(max(values[0] / maxValue, 0), 1)) * usableHeight
-            pts = [CGPoint(x: max(width - step, 0), y: y), CGPoint(x: width, y: y)]
-        } else {
-            pts = values.enumerated().map { index, value in
-                let norm = min(max(value / maxValue, 0), 1)
-                return CGPoint(x: width - CGFloat(values.count - 1 - index) * step,
-                               y: padBottom + CGFloat(norm) * usableHeight)
+        let segments = values.enumerated().reduce(into: [[CGPoint]]()) { result, item in
+            let (index, value) = item
+            guard value.isFinite else {
+                if result.last?.isEmpty == false { result.append([]) }
+                return
             }
+            let norm = min(max(value / maxValue, 0), 1)
+            let x = values.count == 1
+                ? width
+                : width - CGFloat(values.count - 1 - index) * step
+            let point = CGPoint(x: x, y: padBottom + CGFloat(norm) * usableHeight)
+            if result.isEmpty { result.append([point]) }
+            else if result[result.count - 1].isEmpty { result[result.count - 1].append(point) }
+            else { result[result.count - 1].append(point) }
         }
-        let path = CGMutablePath()
-        path.move(to: pts[0])
-        for pt in pts.dropFirst() { path.addLine(to: pt) }
-        context.setStrokeColor(color.cgColor)
-        context.setLineWidth(1.6)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        context.addPath(path)
-        context.strokePath()
+        for segment in segments where segment.count >= 2 {
+            let path = CGMutablePath()
+            path.move(to: segment[0])
+            for point in segment.dropFirst() { path.addLine(to: point) }
+            context.setStrokeColor(color.cgColor)
+            context.setLineWidth(1.6)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.addPath(path)
+            context.strokePath()
+        }
     }
 }
