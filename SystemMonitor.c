@@ -790,6 +790,96 @@ static bool mm_smc_read_key(io_connect_t conn, const char key_str[4], MMSMCKeyDa
     return true;
 }
 
+static bool mm_smc_key_from_index(io_connect_t conn, uint32_t index, char out_key[5]) {
+    if (conn == 0 || !out_key) return false;
+    MMSMCKeyData in;
+    MMSMCKeyData out;
+    memset(&in, 0, sizeof(in));
+    memset(&out, 0, sizeof(out));
+    in.data8 = 8; // kSMCGetKeyFromIndex
+    in.data32 = index;
+    size_t out_sz = sizeof(out);
+    if (IOConnectCallStructMethod(conn, 2, &in, sizeof(in), &out, &out_sz) != KERN_SUCCESS ||
+        out.result != 0) {
+        return false;
+    }
+    uint32_t key = out.key;
+    out_key[0] = (char)((key >> 24) & 0xff);
+    out_key[1] = (char)((key >> 16) & 0xff);
+    out_key[2] = (char)((key >> 8) & 0xff);
+    out_key[3] = (char)(key & 0xff);
+    out_key[4] = '\\0';
+    for (int i = 0; i < 4; i++) {
+        if (out_key[i] < 0x20 || out_key[i] > 0x7e) return false;
+    }
+    return true;
+}
+
+static bool mm_smc_read_temperature(io_connect_t conn, const char key[4], double *out_c) {
+    MMSMCKeyData data;
+    if (!mm_smc_read_key(conn, key, &data)) return false;
+    uint32_t type = data.keyInfo.dataType;
+    double value = 0.0;
+    if (type == mm_smc_fourcc("flt ") && data.keyInfo.dataSize == 4) {
+        float f = 0.0f;
+        memcpy(&f, data.bytes, sizeof(f));
+        value = (double)f;
+    } else if (type == mm_smc_fourcc("sp78") && data.keyInfo.dataSize == 2) {
+        int16_t raw = (int16_t)(((uint16_t)data.bytes[0] << 8) | (uint16_t)data.bytes[1]);
+        value = (double)raw / 256.0;
+    } else {
+        return false;
+    }
+    if (!isfinite(value) || value < 10.0 || value > 130.0) return false;
+    *out_c = value;
+    return true;
+}
+
+static void mm_smc_log_temperature_inventory(io_connect_t conn) {
+    MMSMCKeyData count_data;
+    if (!mm_smc_read_key(conn, "#KEY", &count_data) ||
+        count_data.keyInfo.dataType != mm_smc_fourcc("ui32") ||
+        count_data.keyInfo.dataSize != 4) {
+        os_log_info(mm_log(), "Thermal inventory AppleSMC key count unavailable");
+        return;
+    }
+    uint32_t count = ((uint32_t)count_data.bytes[0] << 24) |
+                     ((uint32_t)count_data.bytes[1] << 16) |
+                     ((uint32_t)count_data.bytes[2] << 8) |
+                     (uint32_t)count_data.bytes[3];
+    if (count == 0 || count > 4096) {
+        os_log_info(mm_log(), "Thermal inventory AppleSMC key count rejected: %{public}u", count);
+        return;
+    }
+
+    uint32_t candidates = 0;
+    uint32_t read_failures = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        char key[5];
+        if (!mm_smc_key_from_index(conn, i, key)) continue;
+        MMSMCKeyData info;
+        if (!mm_smc_read_key(conn, key, &info)) continue;
+        uint32_t type = info.keyInfo.dataType;
+        uint32_t size = info.keyInfo.dataSize;
+        if (!((type == mm_smc_fourcc("flt ") && size == 4) ||
+              (type == mm_smc_fourcc("sp78") && size == 2))) continue;
+
+        double temperature = 0.0;
+        if (mm_smc_read_temperature(conn, key, &temperature)) {
+            os_log_info(mm_log(),
+                "Thermal inventory AppleSMC temperature key=%{public}s type=%{public}c%{public}c%{public}c%{public}c size=%{public}u value=%{public}.2f C",
+                key, (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type,
+                size, temperature);
+            candidates++;
+        } else {
+            read_failures++;
+        }
+    }
+    os_log_info(mm_log(),
+        "Thermal inventory AppleSMC enumeration complete: key_count=%{public}u temperature_candidates=%{public}u invalid_or_unreadable=%{public}u",
+        count, candidates, read_failures);
+}
+
 static bool mm_smc_read_float(io_connect_t conn, const char key_str[4], double *out_val) {
     MMSMCKeyData data;
     if (!mm_smc_read_key(conn, key_str, &data)) return false;
@@ -833,9 +923,9 @@ static void mm_setup_smc_fan(MMSystemMonitor *m) {
     }
     m->smc_conn = conn;
     os_log_info(mm_log(),
-        "Thermal inventory AppleSMC connection available; fan_count=%{public}d. "
-        "Temperature-key enumeration is not performed by this diagnostic.",
+        "Thermal inventory AppleSMC connection available; fan_count=%{public}d.",
         (int)fnum);
+    mm_smc_log_temperature_inventory(conn);
     int count = (int)fnum;
     if (count > 10) count = 10;
     m->smc_fan_count = count;
