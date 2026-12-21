@@ -194,11 +194,16 @@ final class CoreBarsView: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
 
     func update(values: [Double]) {
-        guard values != self.values else { return }
-        self.values = values
-        if !values.isEmpty {
-            let avg = values.reduce(0, +) / Double(values.count)
-            setAccessibilityValue(format("%.0f%% average across %d cores", avg, values.count))
+        // Ignore invalid samples rather than allowing NaN/Infinity to poison
+        // the average or produce undefined drawing geometry.
+        let valid = values.filter { $0.isFinite }.map { min(max($0, 0), 100) }
+        guard valid != self.values else { return }
+        self.values = valid
+        if !valid.isEmpty {
+            let avg = valid.reduce(0, +) / Double(valid.count)
+            setAccessibilityValue(format("%.0f%% average across %d valid cores", avg, valid.count))
+        } else {
+            setAccessibilityValue("N/A")
         }
         needsDisplay = true
     }
