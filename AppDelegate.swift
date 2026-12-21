@@ -456,7 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         session: Int,
         checkSleeping: Bool = false,
         sample: @escaping (OpaquePointer) -> (MMMonitorSnapshot, Extra)?,
-        onRefresh: @escaping (MMMonitorSnapshot, Extra) -> Void = { _, _ in }
+        onRefresh: @escaping (MMMonitorSnapshot, Extra) -> Void
     ) {
         samplerQueue.async { [weak self] in
             guard let self, let monitor = self.monitor,
@@ -472,6 +472,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 onRefresh(snapshot, extra)
             }
         }
+    }
+
+    private func sampleAndRefresh(
+        session: Int,
+        checkSleeping: Bool = false,
+        sample: @escaping (OpaquePointer) -> MMMonitorSnapshot?
+    ) {
+        sampleAndRefresh(
+            session: session,
+            checkSleeping: checkSleeping,
+            sample: { monitor -> (MMMonitorSnapshot, Void)? in
+                guard let snap = sample(monitor) else { return nil }
+                return (snap, ())
+            },
+            onRefresh: { _, _ in }
+        )
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -498,12 +514,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.includeDiskDetail.value = (page == .disk)
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
-            self.sampleAndRefresh(session: self.popoverSession, sample: { monitor in
+            self.sampleAndRefresh(session: self.popoverSession) { monitor in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 mm_monitor_sample_disk_detail(monitor, true, &snap)
-                return (snap, ())
-            })
+                return snap
+            }
         }
         viewController.onProcessesToggled = { [weak self] visible in
             guard let self else { return }
@@ -514,12 +530,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let currentSession = self.popoverSession
             let flag = self.includeProcesses
             // Processes only: no chart point, no timer re-phasing.
-            self.sampleAndRefresh(session: currentSession, sample: { monitor in
+            self.sampleAndRefresh(session: currentSession) { monitor in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 mm_monitor_sample_processes(monitor, &snap)
-                return (snap, ())
-            })
+                return snap
+            }
             self.scheduleProcWarmup(session: currentSession)
         }
 
