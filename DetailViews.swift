@@ -257,40 +257,44 @@ final class SystemDetailView: NSView {
             gpuTempLabel.setText("-- °C")
         }
 
-        cpuBar.progress = m.cpuUsage / 100.0
-        cpuPctLabel.setText(format("%.2f%%", m.cpuUsage))
+        cpuBar.progress = m.cpuAvailable ? m.cpuUsage / 100.0 : 0
+        cpuPctLabel.setText(m.cpuAvailable ? format("%.2f%%", m.cpuUsage) : "N/A")
         cpuChart.update(values: m.cpuPoints)
-        let corePoints = m.cpuCorePoints
+        let corePoints = m.cpuAvailable ? m.cpuCorePoints : []
         coreBars.update(values: corePoints)
-        if corePoints.count == 10 {
+        if m.cpuAvailable && corePoints.count == 10 {
             let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
             let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
             cpuClusterLabel.setText(format("E %.1f%% · P %.1f%%", effAvg, perfAvg))
         } else {
-            cpuClusterLabel.setText("\(m.coreCount) cores")
+            cpuClusterLabel.setText(m.cpuAvailable ? "\(m.coreCount) cores" : "N/A")
         }
 
         gpuBar.progress = m.gpuAvailable ? m.gpuUsage / 100.0 : 0
         gpuPctLabel.setText(m.gpuAvailable ? format("%.0f%%", m.gpuUsage) : "N/A")
         gpuChart.update(values: m.gpuPoints)
 
-        let pressure = m.memoryPressureText
-        let pColor: NSColor = pressure == "Critical" ? Theme.hot
+        let pressure = m.memoryAvailable ? m.memoryPressureText : "Unavailable"
+        let pColor: NSColor = !m.memoryAvailable ? Theme.secondaryText
+            : pressure == "Critical" ? Theme.hot
             : pressure == "Warning" ? Theme.warn : Theme.good
         pressureBadge.label.setText("● \(pressure)")
         pressureBadge.label.setColor(pColor)
         pressureBadge.pillColor = pColor.withAlphaComponent(0.16)
 
-        memTotalLabel.setText(format("%.2f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB))
-        memAppLabel.setText(format("%.2f GB", m.memAppGB))
-        memWiredLabel.setText(format("%.2f GB", m.memWiredGB))
-        memCompLabel.setText(m.memCompressedGB < 1.0
-                             ? format("%.0f MB", m.memCompressedGB * 1024.0)
-                             : format("%.2f GB", m.memCompressedGB))
-        memCacheLabel.setText(format("%.2f GB", m.memCachedGB))
-        memSwapLabel.setText(m.swapUsedGB > 0.001
-                             ? format("%.2f / %.1f GB", m.swapUsedGB, m.swapTotalGB)
-                             : "Zero KB")
+        memTotalLabel.setText(m.memoryAvailable
+            ? format("%.2f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB) : "N/A")
+        memAppLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memAppGB) : "N/A")
+        memWiredLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memWiredGB) : "N/A")
+        memCompLabel.setText(m.memoryAvailable
+            ? (m.memCompressedGB < 1.0
+                ? format("%.0f MB", m.memCompressedGB * 1024.0)
+                : format("%.2f GB", m.memCompressedGB)) : "N/A")
+        memCacheLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memCachedGB) : "N/A")
+        memSwapLabel.setText(!m.swapAvailable ? "N/A"
+            : m.swapUsedGB > 0.001
+                ? format("%.2f / %.1f GB", m.swapUsedGB, m.swapTotalGB)
+                : "Zero KB")
         memChart.update(values: m.memPoints)
         uptimeLabel.setText("Up for \(formatUptime(ProcessInfo.processInfo.systemUptime))")
     }
@@ -398,26 +402,36 @@ final class NetworkDetailView: NSView {
     }
 
     func update(with m: MMMonitorSnapshot) {
-        downValueLabel.setText(formatRate(m.netInBps))
-        upValueLabel.setText(formatRate(m.netOutBps))
+        downValueLabel.setText(m.networkAvailable ? formatRate(m.netInBps) : "N/A")
+        upValueLabel.setText(m.networkAvailable ? formatRate(m.netOutBps) : "N/A")
         dualChart.update(primary: m.netInPoints, secondary: m.netOutPoints)
-        sessionLabel.setText("↓ \(formatBytes(m.netSessionInBytes))   ↑ \(formatBytes(m.netSessionOutBytes))")
+        sessionLabel.setText(m.networkAvailable
+            ? "↓ \(formatBytes(m.netSessionInBytes))   ↑ \(formatBytes(m.netSessionOutBytes))"
+            : "Session totals unavailable")
 
-        if m.ethConnected {
-            let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
-            ipEthLabel.setText("\(m.ethIPAddressText) (Ethernet\(speed))")
-            if ipEthLabel.isHidden { ipEthLabel.isHidden = false }
+        if !m.networkIPAvailable {
+            ipEthLabel.setText("IP unavailable")
+            ipWifiLabel.setText("IP unavailable")
+            ipEthLabel.isHidden = false
+            ipWifiLabel.isHidden = false
         } else {
-            if !ipEthLabel.isHidden { ipEthLabel.isHidden = true }
-        }
-        if m.wifiConnected {
-            ipWifiLabel.setText("\(m.wifiIPAddressText) (Wi-Fi · \(m.wifiRSSI) dBm)")
-            if ipWifiLabel.isHidden { ipWifiLabel.isHidden = false }
-        } else if !m.ethConnected {
-            ipWifiLabel.setText("Offline")
-            if ipWifiLabel.isHidden { ipWifiLabel.isHidden = false }
-        } else {
-            if !ipWifiLabel.isHidden { ipWifiLabel.isHidden = true }
+            if m.ethConnected {
+                let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
+                ipEthLabel.setText("\(m.ethIPAddressText) (Ethernet\(speed))")
+                ipEthLabel.isHidden = false
+            } else {
+                ipEthLabel.isHidden = true
+            }
+
+            if m.wifiConnected {
+                ipWifiLabel.setText("\(m.wifiIPAddressText) (Wi-Fi · \(m.wifiRSSI) dBm)")
+                ipWifiLabel.isHidden = false
+            } else if !m.ethConnected {
+                ipWifiLabel.setText("Offline")
+                ipWifiLabel.isHidden = false
+            } else {
+                ipWifiLabel.isHidden = true
+            }
         }
     }
 
@@ -608,17 +622,20 @@ final class DiskDetailView: NSView {
 
     func update(with m: MMMonitorSnapshot) {
         volumeNameLabel.setText(m.diskVolumeName)
-        usageBar.progress = m.diskPercent / 100.0
-        usageBar.fillColor = Theme.diskUsageColor(percent: m.diskPercent)
-        usedPctLabel.setText(format("%.0f%% used", m.diskPercent))
-        availLabel.setText(format("%.0f GB available", m.diskFreeGB))
-        usedTotalLabel.setText(format("%.0f GB / %.0f GB", m.diskUsedGB, m.diskTotalGB))
-        purgeableLabel.setText(format("%.1f GB purgeable", m.diskPurgeableGB))
+        usageBar.progress = m.diskAvailable ? m.diskPercent / 100.0 : 0
+        usageBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
+        usedPctLabel.setText(m.diskAvailable ? format("%.0f%% used", m.diskPercent) : "N/A")
+        availLabel.setText(m.diskAvailable ? format("%.0f GB available", m.diskFreeGB) : "N/A")
+        usedTotalLabel.setText(m.diskAvailable
+            ? format("%.0f GB / %.0f GB", m.diskUsedGB, m.diskTotalGB) : "N/A")
+        purgeableLabel.setText(m.diskAvailable ? format("%.1f GB purgeable", m.diskPurgeableGB) : "N/A")
 
-        readRateLabel.setText(formatRate(m.diskReadBps))
-        writeRateLabel.setText(formatRate(m.diskWriteBps))
+        readRateLabel.setText(m.diskIOAvailable ? formatRate(m.diskReadBps) : "N/A")
+        writeRateLabel.setText(m.diskIOAvailable ? formatRate(m.diskWriteBps) : "N/A")
         ioChart.update(primary: m.diskReadPoints, secondary: m.diskWritePoints)
-        sessionIOLabel.setText("↓ \(formatBytes(m.diskSessionReadBytes))   ↑ \(formatBytes(m.diskSessionWriteBytes))")
+        sessionIOLabel.setText(m.diskIOAvailable
+            ? "↓ \(formatBytes(m.diskSessionReadBytes))   ↑ \(formatBytes(m.diskSessionWriteBytes))"
+            : "Session totals unavailable")
 
         if m.hasSmart {
             smartStatusLabel.setText(m.smartVerified ? "OK" : "Warning")

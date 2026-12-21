@@ -910,7 +910,10 @@ static void mm_setup_ioreport(MMSystemMonitor *m) {
 }
 
 static void mm_update_ioreport_power(MMSystemMonitor *m) {
-    if (!m->ioreport_subscription || !m->ioreport_subbed_channels) return;
+    if (!m->ioreport_subscription || !m->ioreport_subbed_channels) {
+        m->snap.hasSystemPower = false;
+        return;
+    }
     double now = mm_uptime_seconds();
     if (m->ioreport_prev_sample) {
         double elapsed_pre = now - m->ioreport_prev_uptime;
@@ -922,7 +925,10 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     CFDictionaryRef sample =
         m->ioreport_create_samples(m->ioreport_subscription,
                                    m->ioreport_subbed_channels, NULL);
-    if (!sample) return;
+    if (!sample) {
+        m->snap.hasSystemPower = false;
+        return;
+    }
     if (!m->ioreport_prev_sample) {
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
@@ -940,7 +946,10 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     CFRelease(m->ioreport_prev_sample);
     m->ioreport_prev_sample = sample;
     m->ioreport_prev_uptime = now;
-    if (!delta) return;
+    if (!delta) {
+        m->snap.hasSystemPower = false;
+        return;
+    }
 
     double cpu_j = 0.0, gpu_j = 0.0, ane_j = 0.0, dram_j = 0.0;
     bool saw_gpu_energy = false;
@@ -1071,7 +1080,8 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     // Avoid noisy readings on very short sampling windows (< 0.4s)
     if (m->prev_cpu_info && (now_uptime - m->last_cpu_uptime) < 0.4) {
         if (push_history) {
-            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount,
+                            m->snap.cpuAvailable ? m->snap.cpuUsage : NAN);
         }
         return;
     }
@@ -1081,8 +1091,9 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     mach_msg_type_number_t num_info = 0;
 
     if (host_processor_info(m->host_port, PROCESSOR_CPU_LOAD_INFO, &num_cpus, &info, &num_info) != KERN_SUCCESS || !info) {
+        m->snap.cpuAvailable = false;
         if (push_history) {
-            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, NAN);
         }
         return;
     }
@@ -1121,11 +1132,13 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     m->prev_cpu_info = info;
     m->prev_cpu_info_count = num_info;
 
-    if (total_all > 0.0) {
+    m->snap.cpuAvailable = (total_all > 0.0);
+    if (m->snap.cpuAvailable) {
         m->snap.cpuUsage = mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0);
     }
     if (push_history) {
-        mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount, m->snap.cpuUsage);
+        mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount,
+                        m->snap.cpuAvailable ? m->snap.cpuUsage : NAN);
     }
 }
 
@@ -1135,8 +1148,10 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     vm_statistics64_data_t stats;
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     if (host_statistics64(m->host_port, HOST_VM_INFO64, (host_info64_t)&stats, &count) != KERN_SUCCESS) {
+        m->snap.memoryAvailable = false;
+        m->snap.swapAvailable = false;
         if (push_history) {
-            mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, m->snap.memoryPercent);
+            mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, NAN);
         }
         return;
     }
@@ -1148,6 +1163,7 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     if (total_bytes > 0.0 && used_bytes > total_bytes) used_bytes = total_bytes;
 
     const double gb = 1073741824.0;
+    m->snap.memoryAvailable = (total_bytes > 0.0);
     m->snap.memoryTotalGB = total_bytes / gb;
     m->snap.memoryUsedGB  = used_bytes / gb;
     m->snap.memoryPercent = (total_bytes > 0.0) ? mm_clamp((used_bytes / total_bytes) * 100.0, 0.0, 100.0) : 0.0;
@@ -1159,8 +1175,11 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     struct xsw_usage swap;
     size_t swap_sz = sizeof(swap);
     if (sysctlbyname("vm.swapusage", &swap, &swap_sz, NULL, 0) == 0) {
+        m->snap.swapAvailable = true;
         m->snap.swapUsedGB  = (double)swap.xsu_used / gb;
         m->snap.swapTotalGB = (double)swap.xsu_total / gb;
+    } else {
+        m->snap.swapAvailable = false;
     }
 
     int32_t pressure_raw = 1;
@@ -1172,13 +1191,15 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     }
 
     if (push_history) {
-        mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, m->snap.memoryPercent);
+        mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount,
+                        m->snap.memoryAvailable ? m->snap.memoryPercent : NAN);
     }
 }
 
 // MARK: - Disk, live I/O & NVMe SMART
 
 static void mm_update_disk(MMSystemMonitor *m) {
+    m->snap.diskAvailable = false;
     CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, CFSTR("/"), kCFURLPOSIXPathStyle, true);
     if (!url) return;
 
@@ -1223,6 +1244,7 @@ static void mm_update_disk(MMSystemMonitor *m) {
     m->snap.diskPurgeableGB = (ok_imp && ok_reg && imp_val > reg_val)
         ? (double)(imp_val - reg_val) / 1e9 : 0.0;
     m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
+    m->snap.diskAvailable = true;
 }
 
 static bool mm_is_virtual_disk_driver(io_registry_entry_t entry) {
@@ -1287,7 +1309,17 @@ static bool mm_read_disk_io_totals(uint64_t *out_read, uint64_t *out_write) {
 
 static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
     uint64_t total_read = 0, total_write = 0;
-    if (!mm_read_disk_io_totals(&total_read, &total_write)) return;
+    if (!mm_read_disk_io_totals(&total_read, &total_write)) {
+        m->snap.diskIOAvailable = false;
+        m->snap.diskReadBps = m->snap.diskWriteBps = 0.0;
+        int c_r = m->snap.diskIOHistoryCount;
+        int c_w = m->snap.diskIOHistoryCount;
+        mm_history_push(m->snap.diskReadHistory, &c_r, NAN);
+        mm_history_push(m->snap.diskWriteHistory, &c_w, NAN);
+        m->snap.diskIOHistoryCount = c_r;
+        return;
+    }
+    m->snap.diskIOAvailable = true;
 
     if (!m->has_disk_session_base) {
         m->disk_session_base_read = total_read;
@@ -1371,6 +1403,7 @@ static bool mm_try_read_nvme_smart_matching(MMSystemMonitor *m, CFMutableDiction
 }
 
 static void mm_update_disk_smart(MMSystemMonitor *m) {
+    m->snap.hasSmart = false;
     // Apple Silicon (M1-M4) exposes "NVMe SMART Capable" on IONVMeBlockStorageDevice
     // under AppleANS3NVMeController rather than generic IONVMeController.
     CFMutableDictionaryRef prop_match = CFDictionaryCreateMutable(
@@ -1389,7 +1422,8 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
     }
     if (!ok) ok = mm_try_read_nvme_smart_matching(m, IOServiceMatching("IONVMeBlockStorageDevice"));
     if (!ok) ok = mm_try_read_nvme_smart_matching(m, IOServiceMatching("AppleANS3NVMeController"));
-    if (!ok && !m->snap.hasSmart) {
+    if (!ok) {
+        m->snap.hasSmart = false;
         os_log_info(mm_log(), "NVMe SMART data unavailable");
     }
 }
@@ -1534,10 +1568,12 @@ static MMNetInterfaceType mm_interface_type_for_bsd(const char *bsd_name,
 
 static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double now_uptime) {
     m->last_ip_uptime = now_uptime;
+    m->snap.networkIPAvailable = false;
     char primary_iface[32];
     mm_primary_interface_name(primary_iface, sizeof(primary_iface));
     struct ifaddrs *ifaddr = NULL;
     if (getifaddrs(&ifaddr) != 0 || !ifaddr) return;
+    m->snap.networkIPAvailable = true;
 
     char best_iface[32] = "-", best_ip[64] = "-";
     int best_tier = -1;
@@ -1641,6 +1677,7 @@ static void mm_update_network(MMSystemMonitor *m,
                               bool commit_baseline,
                               double now_uptime) {
     double elapsed = (m->last_net_uptime > 0.0) ? (now_uptime - m->last_net_uptime) : 0.0;
+    m->snap.networkAvailable = false;
     // Baseline timestamp advances only after a successful sysctl below;
     // moving it first would inflate the next tick's rate after a failure.
 
@@ -1669,6 +1706,7 @@ static void mm_update_network(MMSystemMonitor *m,
         rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
     }
     if (rc != 0 || len == 0) goto finish_history;
+    m->snap.networkAvailable = true;
     if (commit_baseline) m->last_net_uptime = now_uptime;
 
     for (int i = 0; i < m->net_iface_count; i++) m->net_ifaces[i].seen_this_tick = false;
@@ -1769,16 +1807,21 @@ static void mm_update_network(MMSystemMonitor *m,
     }
 
 finish_history:
+    if (!m->snap.networkAvailable) {
+        m->snap.netInBps = m->snap.netOutBps = 0.0;
+    }
     if (push_history) {
         int c_in = m->snap.netHistoryCount;
         int c_out = m->snap.netHistoryCount;
-        mm_history_push(m->snap.netInHistory, &c_in, m->snap.netInBps);
-        mm_history_push(m->snap.netOutHistory, &c_out, m->snap.netOutBps);
+        double in_sample = m->snap.networkAvailable ? m->snap.netInBps : NAN;
+        double out_sample = m->snap.networkAvailable ? m->snap.netOutBps : NAN;
+        mm_history_push(m->snap.netInHistory, &c_in, in_sample);
+        mm_history_push(m->snap.netOutHistory, &c_out, out_sample);
         m->snap.netHistoryCount = c_in;
     } else if (replace_last && m->snap.netHistoryCount > 0) {
         int idx = m->snap.netHistoryCount - 1;
-        m->snap.netInHistory[idx] = m->snap.netInBps;
-        m->snap.netOutHistory[idx] = m->snap.netOutBps;
+        m->snap.netInHistory[idx] = m->snap.networkAvailable ? m->snap.netInBps : NAN;
+        m->snap.netOutHistory[idx] = m->snap.networkAvailable ? m->snap.netOutBps : NAN;
     }
 }
 
@@ -1843,19 +1886,32 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     uint32_t list_arg  = m->is_root ? 0u : m->current_uid;
 
     int est_bytes = proc_listpids(list_type, list_arg, NULL, 0);
-    if (est_bytes <= 0) return;
+    if (est_bytes <= 0) {
+        m->snap.processesAvailable = false;
+        m->snap.topCPUCount = m->snap.topRAMCount = 0;
+        return;
+    }
 
     size_t needed = ((size_t)est_bytes / sizeof(pid_t)) * 2;
     if (needed < 64) needed = 64;
     if (m->pids_buf_cap < needed) {
         pid_t *nb = (pid_t *)realloc(m->pids_buf, needed * sizeof(pid_t));
-        if (!nb) return;
+        if (!nb) {
+            m->snap.processesAvailable = false;
+            m->snap.topCPUCount = m->snap.topRAMCount = 0;
+            return;
+        }
         m->pids_buf = nb;
         m->pids_buf_cap = needed;
     }
 
     int ret_bytes = proc_listpids(list_type, list_arg, m->pids_buf, (int)(m->pids_buf_cap * sizeof(pid_t)));
-    if (ret_bytes <= 0) return;
+    if (ret_bytes <= 0) {
+        m->snap.processesAvailable = false;
+        m->snap.topCPUCount = m->snap.topRAMCount = 0;
+        return;
+    }
+    m->snap.processesAvailable = true;
     m->last_proc_mach_time = now_mach;
     m->last_proc_uptime = now_uptime;
     size_t actual_count = (size_t)ret_bytes / sizeof(pid_t);
@@ -1932,13 +1988,11 @@ static void mm_push_power_history(MMSystemMonitor *m) {
         }
     }
     if (m->power_history_source == 1) {
-        if (m->snap.hasSmcSystemPower) {
-            mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, m->snap.smcSystemPowerW);
-        }
+        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
+                        m->snap.hasSmcSystemPower ? m->snap.smcSystemPowerW : NAN);
     } else if (m->power_history_source == 2) {
-        if (m->snap.hasSystemPower) {
-            mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount, m->snap.systemPowerW);
-        }
+        mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
+                        m->snap.hasSystemPower ? m->snap.systemPowerW : NAN);
     }
 }
 

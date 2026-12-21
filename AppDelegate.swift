@@ -327,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             menuBarHasPower = hasPower
             if detailedMenuBar { updateStatusItemLength() }
         }
-        var title = format("%.0f%%", snapshot.cpuUsage)
+        var title = snapshot.cpuAvailable ? format("%.0f%%", snapshot.cpuUsage) : "N/A"
         if detailedMenuBar {
             if snapshot.hasCpuTemp {
                 title += format(" %.0f°C", snapshot.cpuTempC)

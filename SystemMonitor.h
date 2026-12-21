@@ -33,6 +33,7 @@ typedef struct {
     int    coreCount;
 
     // CPU
+    bool   cpuAvailable;
     double cpuUsage;
     int    cpuHistoryCount;
     double cpuHistory[MM_HISTORY_LEN];
@@ -47,6 +48,8 @@ typedef struct {
     double gpuHistory[MM_HISTORY_LEN];
 
     // Memory (Activity Monitor formula: App + Wired + Compressed)
+    bool             memoryAvailable;
+    bool             swapAvailable;
     double           memoryUsedGB;
     double           memoryTotalGB;
     double           memoryPercent;
@@ -64,6 +67,8 @@ typedef struct {
     double           memHistory[MM_HISTORY_LEN];
 
     // Network (64-bit NET_RT_IFLIST2)
+    bool   networkAvailable;
+    bool   networkIPAvailable;
     char   netInterface[32];
     char   netIPAddress[64];
     // Best Ethernet interface with an IPv4 address, whether or not it is
@@ -99,6 +104,8 @@ typedef struct {
     double wifiOutBps;
 
     // Storage, live I/O, and NVMe SMART (I/O & SMART sampled on-demand on Disk detail)
+    bool     diskAvailable;
+    bool     diskIOAvailable;
     char     diskName[64];
     double   diskUsedGB;
     double   diskTotalGB;
@@ -145,6 +152,7 @@ typedef struct {
     double fanMaxRPM;
 
     // Optional Top Processes (only sampled when user expands drawer)
+    bool          processesAvailable;
     int           topCPUCount;
     MMProcessItem topCPU[MM_MAX_TOP_PROCS];
     int           topRAMCount;
