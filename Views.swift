@@ -32,7 +32,7 @@ final class SparklineView: NSView {
         points = clamped
         if let latest = clamped.last {
             let text = accessibilityValueFormatter?(latest)
-                ?? (autoScale ? formatRate(latest) : format("%.0f%%", latest))
+                ?? (autoScale ? formatRate(latest) : format("%.1f%%", latest))
             setAccessibilityValue(text)
         }
         needsDisplay = true

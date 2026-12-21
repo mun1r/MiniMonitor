@@ -155,7 +155,7 @@ final class SystemDetailView: NSView {
 
         cpuBar = PillBarView()
         cpuBar.fillColor = Theme.cpu
-        cpuPctLabel = makeLabel("0%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
+        cpuPctLabel = makeLabel("0.00%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
@@ -205,17 +205,17 @@ final class SystemDetailView: NSView {
 
         let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12, weight: .medium))
         cpuLabel.constrain(width: 36)
-        cpuBar.constrain(width: width - 86, height: 6)
+        cpuBar.constrain(width: width - 102, height: 6)
         let cpuBarRow = makeRow([cpuLabel, cpuBar, NSView(), cpuPctLabel], width: width, spacing: 6)
 
         cpuChart.constrain(width: width, height: 36)
 
-        coreBars.constrain(width: 196, height: 26)
+        coreBars.constrain(width: 182, height: 26)
         let coreRow = makeRow([coreBars, NSView(), cpuClusterLabel], width: width)
 
         let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12, weight: .medium))
         gpuLabel.constrain(width: 36)
-        gpuBar.constrain(width: width - 86, height: 6)
+        gpuBar.constrain(width: width - 102, height: 6)
         let gpuBarRow = makeRow([gpuLabel, gpuBar, NSView(), gpuPctLabel], width: width, spacing: 6)
 
         gpuChart.constrain(width: width, height: 36)
@@ -258,14 +258,14 @@ final class SystemDetailView: NSView {
         }
 
         cpuBar.progress = m.cpuUsage / 100.0
-        cpuPctLabel.setText(format("%.0f%%", m.cpuUsage))
+        cpuPctLabel.setText(format("%.2f%%", m.cpuUsage))
         cpuChart.update(values: m.cpuPoints)
         let corePoints = m.cpuCorePoints
         coreBars.update(values: corePoints)
         if corePoints.count == 10 {
             let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
             let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
-            cpuClusterLabel.setText(format("E %.0f%% · P %.0f%%", effAvg, perfAvg))
+            cpuClusterLabel.setText(format("E %.1f%% · P %.1f%%", effAvg, perfAvg))
         } else {
             cpuClusterLabel.setText("\(m.coreCount) cores")
         }
