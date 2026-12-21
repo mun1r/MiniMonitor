@@ -867,16 +867,15 @@ static void mm_smc_log_temperature_inventory(io_connect_t conn) {
         double temperature = 0.0;
         if (mm_smc_read_temperature(conn, key, &temperature)) {
             os_log_info(mm_log(),
-                "Thermal inventory AppleSMC temperature key=%{public}s type=%{public}c%{public}c%{public}c%{public}c size=%{public}u value=%{public}.2f C",
-                key, (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type,
-                size, temperature);
+                "Thermal inventory AppleSMC temperature-range candidate key=%{public}s type=0x%{public}08x size=%{public}u value=%{public}.2f C",
+                key, type, size, temperature);
             candidates++;
         } else {
             read_failures++;
         }
     }
     os_log_info(mm_log(),
-        "Thermal inventory AppleSMC enumeration complete: key_count=%{public}u temperature_candidates=%{public}u invalid_or_unreadable=%{public}u",
+        "Thermal inventory AppleSMC enumeration complete: key_count=%{public}u temperature_range_candidates=%{public}u invalid_or_unreadable=%{public}u",
         count, candidates, read_failures);
 }
 
