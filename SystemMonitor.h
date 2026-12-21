@@ -130,6 +130,7 @@ typedef struct {
     bool     diskAvailable;
     bool     diskIOAvailable;
     bool     diskIORateAvailable;
+    int      diskIOUnavailableReason; // MM_DISK_IO_REASON_*
     char     diskName[64];
     char     diskFormat[64];
     bool     diskVolumeInternalKnown;
@@ -147,6 +148,7 @@ typedef struct {
     uint64_t diskSessionReadBytes;
     uint64_t diskSessionWriteBytes;
     bool     hasSmart;
+    int      smartUnavailableReason; // MM_SMART_REASON_* when !hasSmart
     bool     smartStatusOK;
     char     smartModel[64];
     int      smartCriticalWarning;
@@ -405,6 +407,17 @@ void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
                                    MMNetInterfaceType type,
                                    bool authoritative, double now_uptime);
 
+// UX state timing (pure logic, unit-tested). Timestamps are wall-clock
+// seconds supplied by Swift (Date.timeIntervalSince1970), so a long sleep
+// expires the detail-page restore window instead of looking like a brief
+// popover close. A small negative age (clock adjustment) is treated as
+// just-now rather than expiring state or formatting a negative age.
+bool mm_elapsed_within_window(double start_seconds, double now_seconds,
+                              double window_seconds);
+// "just now" / "2 min ago" / "1 h ago" for a retained speed-test result.
+// Invalid input reads as "just now"; callers separately enforce expiry.
+void mm_format_age(double age_seconds, char *buf, size_t len);
+
 void mm_format_rate(double bps, char *buf, size_t len);
 // networkQuality throughput validation/formatting (pure logic, unit-tested).
 // The man page defines dl_throughput/ul_throughput in bits per second.
@@ -441,6 +454,29 @@ bool mm_smart_status_ok(int critical_warning, int available_spare_percent,
                         int percentage_used, uint64_t media_errors);
 int mm_nvme_kelvin_to_celsius(int kelvin);
 
+// Why live disk I/O or its rate is unavailable. Only distinctions the
+// sampler actually proves are named; wake and a first baseline share
+// BASELINE because the state machine cannot tell them apart after rate
+// continuity is invalidated.
+#define MM_DISK_IO_REASON_NONE             0
+#define MM_DISK_IO_REASON_BASELINE         1
+#define MM_DISK_IO_REASON_DRIVER_SET_CHANGED 2
+#define MM_DISK_IO_REASON_COUNTER_RESET    3
+#define MM_DISK_IO_REASON_INTERVAL_TOO_SHORT 4
+#define MM_DISK_IO_REASON_INTERVAL_TOO_LONG  5
+#define MM_DISK_IO_REASON_ENUMERATION_FAILED 6
+const char *mm_disk_io_unavailable_label(int reason);
+
+// Why internal-SSD SMART is unavailable, as proven by the candidate
+// search/read path. NOT_CHECKED is the pre-first-attempt snapshot state.
+#define MM_SMART_REASON_NONE               0
+#define MM_SMART_REASON_NOT_CHECKED        1
+#define MM_SMART_REASON_SEARCH_FAILED      2
+#define MM_SMART_REASON_NO_INTERNAL_SSD    3
+#define MM_SMART_REASON_AMBIGUOUS_INTERNAL 4
+#define MM_SMART_REASON_READ_FAILED        5
+const char *mm_smart_unavailable_label(int reason);
+
 // Per-driver disk I/O state (pure logic, unit-tested). Identity is the
 // IORegistry entry ID of each IOBlockStorageDriver; counters are never
 // summed across drivers before baselining, so plug/unplug/reset cannot
@@ -468,11 +504,13 @@ typedef struct {
     uint64_t finalized_write_bytes;
     bool     has_rate_baseline;
     double   last_sample_uptime;
+    int      rate_unavailable_reason; // MM_DISK_IO_REASON_*
 } MMDiskIOState;
 
 typedef struct {
     bool     available;
     bool     rate_available;
+    int      unavailable_reason; // MM_DISK_IO_REASON_*
     double   read_bps;
     double   write_bps;
     uint64_t session_read_bytes;

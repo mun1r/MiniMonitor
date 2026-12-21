@@ -15,6 +15,9 @@ final class DashboardViewController: NSViewController {
 
     private var scrollView: NSScrollView!
     private var docView: FlippedView!
+    private var headerStack: NSStackView!
+    private var footerStack: NSStackView!
+    private var accessibilityObserver: NSObjectProtocol?
     private var overviewHeaderLeft: NSStackView!
     private var detailHeaderLeft: NSStackView!
     private var detailTitleLabel: NSTextField!
@@ -66,11 +69,19 @@ final class DashboardViewController: NSViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// Full uncapped height: sticky header + scrollable body + sticky
+    /// footer, with the same 9/10 pt outer padding and 6 pt gaps the
+    /// single-scroll layout used. AppDelegate caps this at the screen's
+    /// visible height; only the body scrolls when capped.
     var preferredContentSizeForPopover: NSSize {
         if !isViewLoaded { _ = view }
-        docView.layoutSubtreeIfNeeded()
-        let size = docView.fittingSize
-        return NSSize(width: ceil(size.width), height: ceil(size.height))
+        view.layoutSubtreeIfNeeded()
+        let headerHeight = ceil(headerStack.fittingSize.height)
+        let bodyHeight = ceil(docView.fittingSize.height)
+        let footerHeight = ceil(footerStack.fittingSize.height)
+        return NSSize(width: innerWidth + 32,
+                      height: 9 + headerHeight + 6 + bodyHeight + 6
+                          + footerHeight + 10)
     }
 
     func setVerticalScrollingEnabled(_ enabled: Bool) {
@@ -95,9 +106,6 @@ final class DashboardViewController: NSViewController {
         root.material = .popover
         root.blendingMode = .behindWindow
         root.state = .followsWindowActiveState
-
-        let outer = makeStack([], orientation: .vertical, alignment: .leading, spacing: 6)
-        outer.translatesAutoresizingMaskIntoConstraints = false
 
         // Header (Overview vs Detail with Back button)
         overviewHeaderLeft = makeStack(
@@ -268,20 +276,36 @@ final class DashboardViewController: NSViewController {
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.isHidden = true
 
-        let sections: [NSView] = [headerRow, makeDivider(), overviewBody, detailContainer, footerDivider, footerRow]
-        for section in sections {
-            outer.addArrangedSubview(section)
-        }
-        outer.setCustomSpacing(8, after: footerDivider)
+        // Sticky chrome: header (Back/title/Processes) and footer
+        // (Activity Monitor/Quit) live outside the scroll view so they
+        // remain visible on short displays; only the page body scrolls.
+        // Spacing/padding match the former single-scroll layout, so the
+        // fitted height is unchanged when everything fits.
+        headerStack = makeStack([headerRow, makeDivider()],
+                                orientation: .vertical, alignment: .leading,
+                                spacing: 6)
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let bodyStack = makeStack([overviewBody, detailContainer],
+                                  orientation: .vertical, alignment: .leading,
+                                  spacing: 0)
+        bodyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        footerStack = makeStack([footerDivider, footerRow],
+                                orientation: .vertical, alignment: .leading,
+                                spacing: 8)
+        footerStack.translatesAutoresizingMaskIntoConstraints = false
 
         let doc = FlippedView()
         doc.translatesAutoresizingMaskIntoConstraints = false
-        doc.addSubview(outer)
+        doc.addSubview(bodyStack)
         NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: doc.topAnchor, constant: 9),
-            outer.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 16),
-            outer.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -16),
-            outer.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -10),
+            bodyStack.topAnchor.constraint(equalTo: doc.topAnchor),
+            bodyStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor,
+                                               constant: 16),
+            bodyStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor,
+                                                constant: -16),
+            bodyStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
         ])
         docView = doc
 
@@ -296,14 +320,38 @@ final class DashboardViewController: NSViewController {
         sv.automaticallyAdjustsContentInsets = false
         sv.translatesAutoresizingMaskIntoConstraints = false
         sv.documentView = doc
+        // The scroll view is the one flexible-height region; header and
+        // footer keep their fitting heights when the popover is capped.
+        sv.setContentCompressionResistancePriority(.defaultLow,
+                                                  for: .vertical)
         scrollView = sv
+        headerStack.setContentCompressionResistancePriority(.required,
+                                                            for: .vertical)
+        footerStack.setContentCompressionResistancePriority(.required,
+                                                            for: .vertical)
 
+        root.addSubview(headerStack)
         root.addSubview(sv)
+        root.addSubview(footerStack)
         NSLayoutConstraint.activate([
-            sv.topAnchor.constraint(equalTo: root.topAnchor),
+            headerStack.topAnchor.constraint(equalTo: root.topAnchor,
+                                             constant: 9),
+            headerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor,
+                                                 constant: 16),
+            headerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor,
+                                                  constant: -16),
+            sv.topAnchor.constraint(equalTo: headerStack.bottomAnchor,
+                                    constant: 6),
             sv.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             sv.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            sv.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            footerStack.topAnchor.constraint(equalTo: sv.bottomAnchor,
+                                             constant: 6),
+            footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor,
+                                                 constant: 16),
+            footerStack.trailingAnchor.constraint(equalTo: root.trailingAnchor,
+                                                  constant: -16),
+            footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor,
+                                                constant: -10),
             doc.widthAnchor.constraint(equalTo: sv.contentView.widthAnchor),
         ])
 
@@ -386,9 +434,14 @@ final class DashboardViewController: NSViewController {
         // the key-view loop at Processes and makes the ring visible.
         KeyboardFocusVisibility.isKeyboard = false
         installFocusModalityMonitor()
+        installAccessibilityObserver()
+        refreshAccessibilityDisplay()
         if let window = view.window {
             window.autorecalculatesKeyViewLoop = true
-            window.initialFirstResponder = listButton
+            // A restored detail page starts Tab at Back, not at the
+            // hidden Processes toggle.
+            window.initialFirstResponder = currentPage == .overview
+                ? listButton : backButton
             window.recalculateKeyViewLoop()
             window.makeFirstResponder(nil)
         }
@@ -399,7 +452,56 @@ final class DashboardViewController: NSViewController {
             NSEvent.removeMonitor(focusModalityMonitor)
             self.focusModalityMonitor = nil
         }
+        if let accessibilityObserver {
+            NSWorkspace.shared.notificationCenter
+                .removeObserver(accessibilityObserver)
+            self.accessibilityObserver = nil
+        }
         super.viewDidDisappear()
+    }
+
+    /// React to Increase Contrast / Differentiate Without Color changes
+    /// while the popover is open. The notification is posted on the
+    /// workspace notification center (Apple NSWorkspace docs); the
+    /// handler only redraws and refreshes pattern-aware chart labels,
+    /// it never changes layout or focus.
+    private func installAccessibilityObserver() {
+        guard accessibilityObserver == nil else { return }
+        accessibilityObserver = NSWorkspace.shared.notificationCenter
+            .addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                         object: nil, queue: .main) { [weak self] _ in
+                self?.refreshAccessibilityDisplay()
+            }
+    }
+
+    private func refreshAccessibilityDisplay() {
+        guard isViewLoaded else { return }
+        func refresh(_ view: NSView) {
+            if let dual = view as? DualSparklineView {
+                dual.refreshAccessibilityDisplay()
+            }
+            if let hairline = view as? HairlineView {
+                hairline.refreshAccessibilityDisplay()
+            }
+            if let pressable = view as? PressableView {
+                pressable.refreshAccessibilityDisplay()
+            }
+            if let hover = view as? HoverButton {
+                hover.refreshAccessibilityDisplay()
+            }
+            view.needsDisplay = true
+            for subview in view.subviews { refresh(subview) }
+        }
+        refresh(view)
+    }
+
+    /// Re-fire the current page callback after the popover is shown, so
+    /// a restored Disk page samples SMART/I/O immediately instead of
+    /// waiting for the next timer tick. No-op for other pages.
+    func requestCurrentPageRefresh() {
+        if currentPage == .disk {
+            onPageChanged?(.disk)
+        }
     }
 
     /// Focus rings are focus-visible only: keyboard input shows them,
@@ -627,7 +729,9 @@ final class DashboardViewController: NSViewController {
             : pressure == "Warning" ? Theme.warn : .labelColor)
         memChart.update(values: m.memPoints)
         systemSection.setAccessibilityValueIfChanged(
-            "CPU \(cpuText), GPU \(gpuText), Memory \(memValueLabel.stringValue)"
+            "CPU \(m.cpuAvailable ? cpuText : "counters unavailable"), "
+                + "GPU \(m.gpuAvailable ? gpuText : "utilization unavailable"), "
+                + "Memory \(m.memoryAvailable ? memValueLabel.stringValue : "unavailable")"
                 + (m.memoryAvailable ? ", pressure \(pressure)" : ""))
 
         // Network
@@ -643,12 +747,14 @@ final class DashboardViewController: NSViewController {
             netParts.append("Wi-Fi \(m.wifiRSSI) dBm")
         }
         netSubLabel.setText(!m.networkIPAvailable
-            ? "Network status unavailable"
-            : netParts.isEmpty ? "Offline" : netParts.joined(separator: " · "))
+            ? "Address lookup failed"
+            : netParts.isEmpty
+                ? (m.wifiPowerOn ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet")
+                : netParts.joined(separator: " · "))
         networkSection.setAccessibilityValueIfChanged(
             m.networkAvailable
                 ? "Download \(formatRate(m.netInBps)), upload \(formatRate(m.netOutBps)), \(netSubLabel.stringValue)"
-                : "Network unavailable, \(netSubLabel.stringValue)")
+                : "Network counters unavailable, \(netSubLabel.stringValue)")
 
         // Storage
         diskValueLabel.setText(m.diskAvailable ? format("%.0f GB free", m.diskFreeGB) : "Disk N/A")
@@ -657,7 +763,7 @@ final class DashboardViewController: NSViewController {
         storageSection.setAccessibilityValueIfChanged(
             m.diskAvailable
                 ? format("%.0f GB free, %.0f%% used", m.diskFreeGB, m.diskPercent)
-                : "Storage unavailable")
+                : "Storage volume unavailable")
 
         // Power & Thermal: shared presentation (SMC whole-system
         // preferred, SoC package fallback) with value-based severity
@@ -677,7 +783,7 @@ final class DashboardViewController: NSViewController {
         powerSection.setAccessibilityValueIfChanged(
             (power.available
                 ? format("%@ %.1f W", power.label, power.watts)
-                : "Power unavailable")
+                : "Power unavailable, SMC System and SoC package readings unavailable")
                 + ", " + powerSubLabel.stringValue)
 
         // Top processes drawer
@@ -839,6 +945,11 @@ private class PressableView: NSView {
         needsDisplay = true
     }
 
+    func refreshAccessibilityDisplay() {
+        updateHoverBackground()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard KeyboardFocusVisibility.isKeyboard,
@@ -913,8 +1024,10 @@ private class PressableView: NSView {
         wantsLayer = true
         layer?.cornerRadius = hoverCornerRadius
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            let alpha = Theme.increaseContrast
+                ? min(hoverAlpha * 2.2, 0.22) : hoverAlpha
             layer?.backgroundColor = isHovering
-                ? NSColor.labelColor.withAlphaComponent(hoverAlpha).cgColor
+                ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
                 : NSColor.clear.cgColor
         }
     }
@@ -1014,6 +1127,11 @@ final class HoverButton: NSButton {
         return resigned
     }
 
+    func refreshAccessibilityDisplay() {
+        updateHoverBackground()
+        refreshFocusRing()
+    }
+
     func refreshFocusRing() {
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -1081,9 +1199,15 @@ final class HoverButton: NSButton {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let color: NSColor
             if isActive {
-                color = Theme.cpu.withAlphaComponent(isHovering ? 0.24 : 0.16)
+                color = Theme.cpu.withAlphaComponent(
+                    isHovering
+                        ? Theme.contrastAlpha(normal: 0.24, increased: 0.38)
+                        : Theme.contrastAlpha(normal: 0.16, increased: 0.28))
             } else {
-                color = NSColor.labelColor.withAlphaComponent(isHovering ? 0.14 : 0.06)
+                color = NSColor.labelColor.withAlphaComponent(
+                    isHovering
+                        ? Theme.contrastAlpha(normal: 0.14, increased: 0.24)
+                        : Theme.contrastAlpha(normal: 0.06, increased: 0.13))
             }
             layer?.backgroundColor = color.cgColor
         }

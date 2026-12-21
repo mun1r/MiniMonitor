@@ -5,7 +5,11 @@ M4 (arm64, macOS 15+). Swift + AppKit UI with a plain C sampler core.
 
 The popover opens on a compact overview (CPU, GPU, memory, network,
 storage, power/thermal, top processes). Each section is clickable and
-drills down into a detail page:
+drills down into a detail page. Reopening within 30 seconds restores
+the last detail page (the process drawer always starts closed; sleep
+clears the restore). The header (Back/title/Processes) and footer
+(Activity Monitor/Quit) stay visible while only the page body scrolls
+on short displays.
 
 - **System:** CPU P/E hotspot, GPU hotspot and SoC/PMU die temperature
   cards (plus SSD temperature), full-width CPU/GPU/memory charts,
@@ -86,7 +90,11 @@ bundle. The binary and code signature are gitignored build output.
   hung child, escalating to SIGKILL after 5 s. Cancelled, timed-out,
   launch-failed, nonzero/signal-exit, `error_code`/`error_domain`, and
   invalid-output runs each show their own state and keep any previous
-  result visible only as "last …", never as the new result.
+  result visible only as "last …", never as the new result. The last
+  successful result is retained in memory across popover sessions for
+  one hour and labeled with its age ("just now", "2 min ago", …), so
+  it cannot be mistaken for a current measurement; it is never written
+  to UserDefaults.
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
   decimal GB, matching Finder.
 - Disk I/O identity is per `IOBlockStorageDriver` registry entry: live
@@ -94,9 +102,15 @@ bundle. The binary and code signature are gitignored build output.
   (external USB/Thunderbolt included, disk images excluded), baselined
   per driver at launch or first sight. Plug/unplug, counter reset, wake,
   and long page-closed gaps show rate `N/A` with a chart gap instead of a
-  fabricated 0 B/s, and unplugging never erases session bytes. SMART is
+  fabricated 0 B/s, and unplugging never erases session bytes. The
+  Disk page names the proven rate reason (new baseline, drive set
+  changed, counter reset, sample too soon/gap too long, drive scan
+  failed). SMART is
   filtered to the internal SSD by protocol location, so an external NVMe
-  cannot be reported as the internal drive; status is OK only with no
+  cannot be reported as the internal drive; when SMART is unavailable
+  the status names the proven reason (not checked yet, SSD search
+  failed, no internal SSD found, multiple internal drives, or SMART
+  read failed); status is OK only with no
   critical warning, no media errors, spare at/above threshold, and
   percentage used below 100, and "wear remaining" is exactly
   100 − percentage used, not a general health score.
@@ -134,5 +148,15 @@ bundle. The binary and code signature are gitignored build output.
   using N/A instead of a stale value when history is empty or a
   reading is unavailable. Opening any detail page closes the process
   drawer and stops process sampling; returning to overview does not
-  reopen it.
+  reopen it. Increase Contrast strengthens secondary text, borders,
+  chart gridlines, and bar tracks; Differentiate Without Color draws
+  the secondary series of dual charts dashed with a live-edge marker
+  (and names the patterns in the VoiceOver label), while status and
+  threshold meaning remains in text/height, not color alone. Both
+  settings are honored live while the popover is open. Unavailable
+  readings name their reason only where the sampler proves it (disk
+  rate/SMART above, too few temperature sensors, address lookup
+  failed, Wi-Fi off vs no Ethernet/Wi-Fi); elsewhere the wording stays
+  honestly generic (for example "CPU counters unavailable") rather
+  than inventing a cause.
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.

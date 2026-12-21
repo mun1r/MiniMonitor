@@ -981,6 +981,8 @@ MMSystemMonitor *mm_monitor_create(void) {
     // since launch for drives present now, even if the Disk page is first
     // opened much later. Rate continuity starts invalidated: the first
     // Disk detail sample is a baseline (N/A), not an average since launch.
+    m->snap.smartUnavailableReason = MM_SMART_REASON_NOT_CHECKED;
+    m->snap.diskIOUnavailableReason = MM_DISK_IO_REASON_ENUMERATION_FAILED;
     mm_disk_io_state_init(&m->disk_io_state);
     MMDiskDriverSample disk_samples[MM_MAX_DISK_DRIVERS];
     int disk_sample_count = 0;
@@ -991,6 +993,7 @@ MMSystemMonitor *mm_monitor_create(void) {
                                     &disk_result)) {
             m->snap.diskIOAvailable = true;
             m->snap.diskIORateAvailable = false;
+            m->snap.diskIOUnavailableReason = MM_DISK_IO_REASON_BASELINE;
             m->snap.diskSessionReadBytes = disk_result.session_read_bytes;
             m->snap.diskSessionWriteBytes = disk_result.session_write_bytes;
         }
@@ -1052,6 +1055,7 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     // Disk session baselines survive sleep; rate continuity does not.
     mm_disk_io_state_invalidate_rate(&m->disk_io_state);
     m->snap.diskIORateAvailable = false;
+    m->snap.diskIOUnavailableReason = MM_DISK_IO_REASON_BASELINE;
     m->last_proc_mach_time = 0;
     m->last_proc_uptime = 0.0;
     m->last_temp_uptime = -1000.0;
@@ -2330,6 +2334,8 @@ static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
         mm_disk_io_state_invalidate_rate(&m->disk_io_state);
         m->snap.diskIOAvailable = false;
         m->snap.diskIORateAvailable = false;
+        m->snap.diskIOUnavailableReason =
+            MM_DISK_IO_REASON_ENUMERATION_FAILED;
         m->snap.diskReadBps = m->snap.diskWriteBps = 0.0;
         int c_r = m->snap.diskIOHistoryCount;
         int c_w = m->snap.diskIOHistoryCount;
@@ -2340,6 +2346,7 @@ static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
     }
     m->snap.diskIOAvailable = true;
     m->snap.diskIORateAvailable = result.rate_available;
+    m->snap.diskIOUnavailableReason = result.unavailable_reason;
     m->snap.diskReadBps = result.read_bps;
     m->snap.diskWriteBps = result.write_bps;
     m->snap.diskSessionReadBytes = result.session_read_bytes;
@@ -2582,6 +2589,7 @@ static bool mm_read_nvme_smart_service(io_service_t svc,
 
 static void mm_clear_smart_snapshot(MMSystemMonitor *m) {
     m->snap.hasSmart = false;
+    m->snap.smartUnavailableReason = MM_SMART_REASON_NOT_CHECKED;
     m->snap.smartStatusOK = false;
     m->snap.smartModel[0] = '\0';
     m->snap.smartCriticalWarning = 0;
@@ -2601,6 +2609,7 @@ static void mm_fill_smart_snapshot(MMSystemMonitor *m,
                                    const MMNVMeSMARTData *raw,
                                    const char *model) {
     m->snap.hasSmart = true;
+    m->snap.smartUnavailableReason = MM_SMART_REASON_NONE;
     m->snap.smartCriticalWarning = (int)raw->CRITICAL_WARNING;
     m->snap.smartPercentageUsed = (int)raw->PERCENTAGE_USED;
     m->snap.smartWearRemainingPercent =
@@ -2675,6 +2684,9 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
     }
 
     bool got_smart = false;
+    int smart_reason = !ok ? MM_SMART_REASON_SEARCH_FAILED
+        : candidate_count == 0 ? MM_SMART_REASON_NO_INTERNAL_SSD
+        : MM_SMART_REASON_READ_FAILED;
     if (ok && candidate_count > 0) {
         // Group candidates that are the same physical drive (ancestor /
         // descendant, e.g. controller + its block device).
@@ -2721,6 +2733,8 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
             selected_group = group[0];
         } else if (apple_fabric_groups == 1) {
             selected_group = apple_fabric_group;
+        } else {
+            smart_reason = MM_SMART_REASON_AMBIGUOUS_INTERNAL;
         }
         if (selected_group >= 0) {
             const char *group_model = "";
@@ -2752,6 +2766,7 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
     }
     if (!got_smart) {
         mm_clear_smart_snapshot(m);
+        m->snap.smartUnavailableReason = smart_reason;
         os_log_info(mm_log(), "NVMe SMART data unavailable");
     }
 }
