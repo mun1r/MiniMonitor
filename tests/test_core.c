@@ -162,6 +162,204 @@ static void test_edge_cases(void) {
     assert_near(mm_nvme_data_units_to_tb(10000000ULL, 0), 5.12, 1e-6);
 }
 
+static void test_disk_io_state(void) {
+    MMDiskIOState state;
+    MMDiskIOResult result;
+    mm_disk_io_state_init(&state);
+
+    // First sample: baselines only, session 0, rate N/A (never fake 0 B/s
+    // as a measurement; rate_available carries that distinction).
+    const MMDiskDriverSample first[] = {
+        { 11, 1000, 2000 },
+        { 22, 5000, 6000 },
+    };
+    assert(mm_disk_io_state_update(&state, first, 2, 100.0, &result));
+    assert(result.available && !result.rate_available);
+    assert(result.session_read_bytes == 0 && result.session_write_bytes == 0);
+
+    // Normal interval, unchanged set: rate + session deltas.
+    const MMDiskDriverSample second[] = {
+        { 11, 3000, 2500 },
+        { 22, 9000, 6500 },
+    };
+    assert(mm_disk_io_state_update(&state, second, 2, 102.0, &result));
+    assert(result.rate_available);
+    assert_near(result.read_bps, 3000.0, 1e-9);
+    assert_near(result.write_bps, 500.0, 1e-9);
+    assert(result.session_read_bytes == 6000);
+    assert(result.session_write_bytes == 1000);
+
+    // Plug-in: new driver baselines at first-seen counters, contributes
+    // nothing yet, and the set change makes this tick's rate unavailable.
+    // Existing drivers' session bytes keep accruing across the gap.
+    const MMDiskDriverSample plugged[] = {
+        { 11, 4000, 3000 },
+        { 22, 10000, 7000 },
+        { 33, 999999, 888888 },
+    };
+    assert(mm_disk_io_state_update(&state, plugged, 3, 104.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 8000);
+    assert(result.session_write_bytes == 2000);
+
+    // Next clean interval rates across all three drivers.
+    const MMDiskDriverSample after_plug[] = {
+        { 11, 5000, 3500 },
+        { 22, 11000, 7500 },
+        { 33, 1000999, 889888 },
+    };
+    assert(mm_disk_io_state_update(&state, after_plug, 3, 106.0, &result));
+    assert(result.rate_available);
+    assert_near(result.read_bps, 1500.0, 1e-9);
+    assert_near(result.write_bps, 1000.0, 1e-9);
+    assert(result.session_read_bytes == 11000);
+    assert(result.session_write_bytes == 4000);
+
+    // Unplug: removed driver's segment is finalized, not erased; rate N/A
+    // for the set-change tick.
+    const MMDiskDriverSample unplugged[] = {
+        { 11, 6000, 4000 },
+        { 22, 12000, 8000 },
+    };
+    assert(mm_disk_io_state_update(&state, unplugged, 2, 108.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 13000);
+    assert(result.session_write_bytes == 5000);
+
+    // Replug with a new registry ID: fresh baseline, prior finalized
+    // session bytes survive, pre-plug counters are not counted.
+    const MMDiskDriverSample replugged[] = {
+        { 11, 7000, 4500 },
+        { 22, 13000, 8500 },
+        { 44, 5000000, 4000000 },
+    };
+    assert(mm_disk_io_state_update(&state, replugged, 3, 110.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 15000);
+    assert(result.session_write_bytes == 6000);
+
+    // Counter reset on one driver/direction: prior segment preserved,
+    // that direction rebases, other direction keeps accruing, rate N/A.
+    const MMDiskDriverSample reset[] = {
+        { 11, 100, 5500 },
+        { 22, 14000, 9000 },
+        { 44, 5001000, 4001000 },
+    };
+    assert(mm_disk_io_state_update(&state, reset, 3, 112.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 17000);
+    assert(result.session_write_bytes == 8500);
+
+    // Wake-style invalidation: session retained, next rate N/A, then clean.
+    mm_disk_io_state_invalidate_rate(&state);
+    const MMDiskDriverSample after_wake[] = {
+        { 11, 1100, 6500 },
+        { 22, 15000, 10000 },
+        { 44, 5002000, 4002000 },
+    };
+    assert(mm_disk_io_state_update(&state, after_wake, 3, 200.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 20000);
+    assert(result.session_write_bytes == 11500);
+    const MMDiskDriverSample clean[] = {
+        { 11, 2100, 7500 },
+        { 22, 16000, 11000 },
+        { 44, 5003000, 4003000 },
+    };
+    assert(mm_disk_io_state_update(&state, clean, 3, 202.0, &result));
+    assert(result.rate_available);
+    assert_near(result.read_bps, 1500.0, 1e-9);
+
+    // Long gap: session still accrues, rate unavailable, next tick clean.
+    const MMDiskDriverSample long_gap[] = {
+        { 11, 12100, 17500 },
+        { 22, 26000, 21000 },
+        { 44, 5013000, 4013000 },
+    };
+    assert(mm_disk_io_state_update(&state, long_gap, 3, 1000.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 53000);
+}
+
+static void test_disk_io_state_invalid(void) {
+    MMDiskIOState state;
+    MMDiskIOResult result;
+    mm_disk_io_state_init(&state);
+    const MMDiskDriverSample good[] = { { 7, 100, 100 } };
+    assert(mm_disk_io_state_update(&state, good, 1, 10.0, &result));
+
+    // No readable driver, zero ID, duplicate IDs, overflow: unavailable,
+    // never partial totals, and session state survives for recovery.
+    assert(!mm_disk_io_state_update(&state, good, 0, 12.0, &result));
+    assert(!result.available && !result.rate_available);
+    const MMDiskDriverSample zero_id[] = { { 0, 100, 100 } };
+    assert(!mm_disk_io_state_update(&state, zero_id, 1, 12.0, &result));
+    const MMDiskDriverSample duplicate[] = {
+        { 7, 200, 200 },
+        { 7, 300, 300 },
+    };
+    assert(!mm_disk_io_state_update(&state, duplicate, 2, 12.0, &result));
+    MMDiskDriverSample overflow[MM_MAX_DISK_DRIVERS + 1];
+    for (int i = 0; i < MM_MAX_DISK_DRIVERS + 1; i++) {
+        overflow[i].registry_id = (uint64_t)(100 + i);
+        overflow[i].read_bytes = 0;
+        overflow[i].write_bytes = 0;
+    }
+    assert(!mm_disk_io_state_update(&state, overflow,
+                                    MM_MAX_DISK_DRIVERS + 1, 12.0, &result));
+    assert(!mm_disk_io_state_update(NULL, good, 1, 12.0, &result));
+    assert(!mm_disk_io_state_update(&state, NULL, 1, 12.0, &result));
+    assert(!mm_disk_io_state_update(&state, good, 1, NAN, &result));
+
+    // Recovery after failures: session delta from the original baseline is
+    // intact; the first recovered rate is N/A (continuity was broken).
+    const MMDiskDriverSample recovered[] = { { 7, 1100, 2100 } };
+    assert(mm_disk_io_state_update(&state, recovered, 1, 14.0, &result));
+    assert(!result.rate_available);
+    assert(result.session_read_bytes == 1000);
+    assert(result.session_write_bytes == 2000);
+
+    // Zero counters are valid readings for a fresh drive.
+    MMDiskIOState fresh;
+    mm_disk_io_state_init(&fresh);
+    const MMDiskDriverSample zeros[] = { { 9, 0, 0 } };
+    assert(mm_disk_io_state_update(&fresh, zeros, 1, 0.0, &result));
+    assert(result.available && !result.rate_available);
+    const MMDiskDriverSample still_zero[] = { { 9, 0, 0 } };
+    assert(mm_disk_io_state_update(&fresh, still_zero, 1, 2.0, &result));
+    assert(result.rate_available);
+    assert_near(result.read_bps, 0.0, 1e-9);
+    assert_near(result.write_bps, 0.0, 1e-9);
+}
+
+static void test_smart_helpers(void) {
+    // Wear remaining, not "health": clamped at both ends.
+    assert(mm_smart_wear_remaining_percent(0) == 100);
+    assert(mm_smart_wear_remaining_percent(2) == 98);
+    assert(mm_smart_wear_remaining_percent(100) == 0);
+    assert(mm_smart_wear_remaining_percent(150) == 0);
+    assert(mm_smart_wear_remaining_percent(-5) == 100);
+
+    // Status OK requires every condition; each failure alone warns.
+    assert(mm_smart_status_ok(0, 100, 10, 2, 0));
+    assert(mm_smart_status_ok(0, 10, 10, 99, 0));
+    assert(!mm_smart_status_ok(0x01, 100, 10, 2, 0));
+    assert(!mm_smart_status_ok(0, 100, 10, 2, 1));
+    assert(!mm_smart_status_ok(0, 9, 10, 2, 0));
+    assert(!mm_smart_status_ok(0, 100, 10, 100, 0));
+    assert(!mm_smart_status_ok(0, 100, 10, 150, 0));
+
+    // 128-bit counters saturate instead of truncating to the low word.
+    assert(mm_u128_saturate_u64(42, 0) == 42);
+    assert(mm_u128_saturate_u64(0, 1) == UINT64_MAX);
+    assert(mm_u128_saturate_u64(UINT64_MAX, 7) == UINT64_MAX);
+
+    // Kelvin conversion rounds with 273.15.
+    assert(mm_nvme_kelvin_to_celsius(273) == 0);
+    assert(mm_nvme_kelvin_to_celsius(308) == 35);
+    assert(mm_nvme_kelvin_to_celsius(309) == 36);
+}
+
 static uint32_t test_fourcc(const char s[4]) {
     return ((uint32_t)(uint8_t)s[0] << 24) | ((uint32_t)(uint8_t)s[1] << 16) |
            ((uint32_t)(uint8_t)s[2] << 8) | (uint32_t)(uint8_t)s[3];
@@ -336,6 +534,9 @@ int main(void) {
     test_formatters_and_labels();
     test_clamp();
     test_edge_cases();
+    test_disk_io_state();
+    test_disk_io_state_invalid();
+    test_smart_helpers();
     test_temp_group_classification();
     test_iohid_temp_kind();
     test_temp_aggregate();

@@ -13,9 +13,12 @@ drills down into a detail page:
 - **Network:** download/upload chart, session totals, Ethernet + Wi-Fi
   addresses (both shown at once when both are connected), and a built-in
   speed test using macOS `networkQuality`.
-- **Disk:** volume usage and purgeable space, live read/write I/O chart
-  with session totals, and NVMe SMART health (written/read TB,
-  temperature, cycles, power-on hours).
+- **Disk:** root-volume usage and purgeable space (format/location badges
+  read from the volume, omitted when unknown), live read/write I/O chart
+  with session totals across all physical non-virtual drives, and NVMe
+  SMART bound to the internal SSD (model, status, written/read TB,
+  temperature, wear remaining, available spare, media errors, cycles,
+  power-on hours).
 - **Power:** System power history, SoC breakdown, adapter power, fan and
   thermal state.
 
@@ -49,6 +52,17 @@ code signature are gitignored build output.
   never a confident 0.00 W.
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
   decimal GB, matching Finder.
+- Disk I/O identity is per `IOBlockStorageDriver` registry entry: live
+  rate and session totals cover all physical non-virtual drives
+  (external USB/Thunderbolt included, disk images excluded), baselined
+  per driver at launch or first sight. Plug/unplug, counter reset, wake,
+  and long page-closed gaps show rate `N/A` with a chart gap instead of a
+  fabricated 0 B/s, and unplugging never erases session bytes. SMART is
+  filtered to the internal SSD by protocol location, so an external NVMe
+  cannot be reported as the internal drive; status is OK only with no
+  critical warning, no media errors, spare at/above threshold, and
+  percentage used below 100, and "wear remaining" is exactly
+  100 − percentage used, not a general health score.
 - Temperatures use a sensor mapping measured on this Mac mini M4 by
   probing all 1369 SMC keys and 40 IOHID temperature services across
   idle/gpu/disk/cpu phases. CPU P/E and GPU cards show the smoothed

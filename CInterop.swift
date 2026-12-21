@@ -16,6 +16,10 @@ extension MMMonitorSnapshot {
         let name = cString(diskName)
         return name.isEmpty ? "Macintosh HD" : name
     }
+    /// Root-volume format description; empty when unknown (badge omitted).
+    var diskFormatText: String { cString(diskFormat) }
+    /// Internal SSD model from SMART candidate metadata; never a serial.
+    var smartModelText: String { cString(smartModel) }
 
     var cpuPoints: [Double] { doubles(cpuHistory, count: cpuHistoryCount) }
     var cpuCorePoints: [Double] { doubles(cpuCorePercent, count: cpuCoreCount) }

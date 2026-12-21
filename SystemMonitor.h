@@ -122,10 +122,18 @@ typedef struct {
     double wifiInBps;
     double wifiOutBps;
 
-    // Storage, live I/O, and NVMe SMART (I/O & SMART sampled on-demand on Disk detail)
+    // Storage, live I/O, and NVMe SMART (I/O & SMART sampled on-demand on
+    // Disk detail). Volume fields describe the root volume only; live I/O
+    // and session totals cover all physical non-virtual drives; SMART is
+    // bound to the internal SSD only. Unknown volume metadata stays empty /
+    // not-known so the UI omits it instead of guessing a badge.
     bool     diskAvailable;
     bool     diskIOAvailable;
+    bool     diskIORateAvailable;
     char     diskName[64];
+    char     diskFormat[64];
+    bool     diskVolumeInternalKnown;
+    bool     diskVolumeIsInternal;
     double   diskUsedGB;
     double   diskTotalGB;
     double   diskFreeGB;
@@ -139,11 +147,17 @@ typedef struct {
     uint64_t diskSessionReadBytes;
     uint64_t diskSessionWriteBytes;
     bool     hasSmart;
-    bool     smartVerified;
+    bool     smartStatusOK;
+    char     smartModel[64];
+    int      smartCriticalWarning;
     double   smartTotalWrittenTB;
     double   smartTotalReadTB;
     int      smartTempC;
-    int      smartHealthPercent;
+    int      smartPercentageUsed;
+    int      smartWearRemainingPercent;
+    int      smartAvailableSparePercent;
+    int      smartAvailableSpareThresholdPercent;
+    uint64_t smartMediaErrors;
     uint64_t smartPowerCycles;
     uint64_t smartPowerOnHours;
 
@@ -217,7 +231,9 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
                             MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
-void mm_monitor_sample_disk_detail(MMSystemMonitor *m, bool force_smart, MMMonitorSnapshot *out_snap);
+// SMART attempts are throttled inside the sampler (60 s by attempt, first
+// attempt immediate); opening the Disk page never bypasses the throttle.
+void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
 double mm_clamp(double v, double lo, double hi);
@@ -241,6 +257,72 @@ void mm_format_rate(double bps, char *buf, size_t len);
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
 void mm_format_proc_mem(double mb, char *buf, size_t len);
 double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi);
+// Saturate a 128-bit NVMe counter (lo/hi words) to uint64_t.
+uint64_t mm_u128_saturate_u64(uint64_t lo, uint64_t hi);
+// Wear remaining is 100 - percentage used, clamped to 0..100. It is not a
+// general "health" score.
+int mm_smart_wear_remaining_percent(int percentage_used);
+// Status OK only when no critical warning, no media errors, spare is at or
+// above its threshold, and percentage used is below 100.
+bool mm_smart_status_ok(int critical_warning, int available_spare_percent,
+                        int available_spare_threshold_percent,
+                        int percentage_used, uint64_t media_errors);
+int mm_nvme_kelvin_to_celsius(int kelvin);
+
+// Per-driver disk I/O state (pure logic, unit-tested). Identity is the
+// IORegistry entry ID of each IOBlockStorageDriver; counters are never
+// summed across drivers before baselining, so plug/unplug/reset cannot
+// erase or invent session bytes.
+#define MM_MAX_DISK_DRIVERS 32
+
+typedef struct {
+    uint64_t registry_id;
+    uint64_t read_bytes;
+    uint64_t write_bytes;
+} MMDiskDriverSample;
+
+typedef struct {
+    uint64_t registry_id;
+    uint64_t session_base_read;
+    uint64_t session_base_write;
+    uint64_t prev_read;
+    uint64_t prev_write;
+} MMDiskDriverState;
+
+typedef struct {
+    MMDiskDriverState drivers[MM_MAX_DISK_DRIVERS];
+    int      driver_count;
+    uint64_t finalized_read_bytes;
+    uint64_t finalized_write_bytes;
+    bool     has_rate_baseline;
+    double   last_sample_uptime;
+} MMDiskIOState;
+
+typedef struct {
+    bool     available;
+    bool     rate_available;
+    double   read_bps;
+    double   write_bps;
+    uint64_t session_read_bytes;
+    uint64_t session_write_bytes;
+} MMDiskIOResult;
+
+void mm_disk_io_state_init(MMDiskIOState *state);
+// Break rate continuity (wake, enumeration failure) without touching the
+// per-driver session baselines or finalized session bytes.
+void mm_disk_io_state_invalidate_rate(MMDiskIOState *state);
+// Fold one enumeration of physical non-virtual drivers into the state.
+// Returns false (result zeroed, session state preserved, rate continuity
+// broken) for an empty/oversized set or zero/duplicate registry IDs: a
+// partial total is never reported. A rate is produced only for an
+// unchanged driver set with no counter reset and an elapsed interval of
+// 0.1..15 s since the previous successful sample; otherwise the session
+// totals are still valid and rate_available is false (show N/A, push a
+// NAN history gap, never a fabricated 0 B/s).
+bool mm_disk_io_state_update(MMDiskIOState *state,
+                             const MMDiskDriverSample *samples, int sample_count,
+                             double now_uptime, MMDiskIOResult *out_result);
+
 const char *mm_memory_pressure_label(MMMemoryPressure p);
 const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi);
 

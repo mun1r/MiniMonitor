@@ -196,6 +196,200 @@ double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi) {
     return (units * 512000.0) / 1e12;
 }
 
+uint64_t mm_u128_saturate_u64(uint64_t lo, uint64_t hi) {
+    return hi != 0 ? UINT64_MAX : lo;
+}
+
+int mm_smart_wear_remaining_percent(int percentage_used) {
+    if (percentage_used < 0) percentage_used = 0;
+    if (percentage_used > 100) percentage_used = 100;
+    return 100 - percentage_used;
+}
+
+bool mm_smart_status_ok(int critical_warning, int available_spare_percent,
+                        int available_spare_threshold_percent,
+                        int percentage_used, uint64_t media_errors) {
+    return critical_warning == 0 && media_errors == 0 &&
+           available_spare_percent >= available_spare_threshold_percent &&
+           percentage_used < 100;
+}
+
+int mm_nvme_kelvin_to_celsius(int kelvin) {
+    return (int)lround((double)kelvin - 273.15);
+}
+
+// MARK: - Per-driver disk I/O state
+
+static uint64_t mm_saturating_add_u64(uint64_t a, uint64_t b) {
+    return (UINT64_MAX - a < b) ? UINT64_MAX : a + b;
+}
+
+void mm_disk_io_state_init(MMDiskIOState *state) {
+    if (!state) return;
+    memset(state, 0, sizeof(*state));
+}
+
+void mm_disk_io_state_invalidate_rate(MMDiskIOState *state) {
+    if (!state) return;
+    state->has_rate_baseline = false;
+}
+
+static MMDiskDriverState *mm_disk_io_find_driver(MMDiskIOState *state,
+                                                 uint64_t registry_id) {
+    for (int i = 0; i < state->driver_count; i++) {
+        if (state->drivers[i].registry_id == registry_id) {
+            return &state->drivers[i];
+        }
+    }
+    return NULL;
+}
+
+bool mm_disk_io_state_update(MMDiskIOState *state,
+                             const MMDiskDriverSample *samples, int sample_count,
+                             double now_uptime, MMDiskIOResult *out_result) {
+    if (out_result) memset(out_result, 0, sizeof(*out_result));
+    if (!state || !samples || !out_result || !isfinite(now_uptime) ||
+        sample_count < 1 || sample_count > MM_MAX_DISK_DRIVERS) {
+        mm_disk_io_state_invalidate_rate(state);
+        return false;
+    }
+    // Validate identity before mutating anything: zero/duplicate IDs mean
+    // the enumeration cannot be trusted as a complete physical set.
+    for (int i = 0; i < sample_count; i++) {
+        if (samples[i].registry_id == 0) {
+            mm_disk_io_state_invalidate_rate(state);
+            return false;
+        }
+        for (int j = i + 1; j < sample_count; j++) {
+            if (samples[i].registry_id == samples[j].registry_id) {
+                mm_disk_io_state_invalidate_rate(state);
+                return false;
+            }
+        }
+    }
+
+    bool set_changed = (sample_count != state->driver_count);
+    bool counter_reset = false;
+    uint64_t rate_delta_read = 0;
+    uint64_t rate_delta_write = 0;
+
+    // Finalize removed drivers at their last known counters so unplugging
+    // a drive never erases the bytes it already contributed this session.
+    int i = 0;
+    while (i < state->driver_count) {
+        MMDiskDriverState *driver = &state->drivers[i];
+        bool still_present = false;
+        for (int s = 0; s < sample_count; s++) {
+            if (samples[s].registry_id == driver->registry_id) {
+                still_present = true;
+                break;
+            }
+        }
+        if (still_present) {
+            i++;
+            continue;
+        }
+        set_changed = true;
+        if (driver->prev_read >= driver->session_base_read) {
+            state->finalized_read_bytes = mm_saturating_add_u64(
+                state->finalized_read_bytes,
+                driver->prev_read - driver->session_base_read);
+        }
+        if (driver->prev_write >= driver->session_base_write) {
+            state->finalized_write_bytes = mm_saturating_add_u64(
+                state->finalized_write_bytes,
+                driver->prev_write - driver->session_base_write);
+        }
+        state->driver_count--;
+        state->drivers[i] = state->drivers[state->driver_count];
+        memset(&state->drivers[state->driver_count], 0,
+               sizeof(state->drivers[state->driver_count]));
+    }
+
+    for (int s = 0; s < sample_count; s++) {
+        const MMDiskDriverSample *sample = &samples[s];
+        MMDiskDriverState *driver =
+            mm_disk_io_find_driver(state, sample->registry_id);
+        if (!driver) {
+            // New driver: baseline at first-seen counters. I/O it did
+            // before first sight is not this session's, and it contributes
+            // no rate delta for the interval in which it appeared.
+            set_changed = true;
+            driver = &state->drivers[state->driver_count++];
+            driver->registry_id = sample->registry_id;
+            driver->session_base_read = sample->read_bytes;
+            driver->session_base_write = sample->write_bytes;
+            driver->prev_read = sample->read_bytes;
+            driver->prev_write = sample->write_bytes;
+            continue;
+        }
+        if (sample->read_bytes < driver->prev_read) {
+            // Counter reset/wrap: preserve the segment up to the last
+            // known value, rebase this direction only, no rate this tick.
+            counter_reset = true;
+            if (driver->prev_read >= driver->session_base_read) {
+                state->finalized_read_bytes = mm_saturating_add_u64(
+                    state->finalized_read_bytes,
+                    driver->prev_read - driver->session_base_read);
+            }
+            driver->session_base_read = sample->read_bytes;
+        } else {
+            rate_delta_read = mm_saturating_add_u64(
+                rate_delta_read, sample->read_bytes - driver->prev_read);
+        }
+        if (sample->write_bytes < driver->prev_write) {
+            counter_reset = true;
+            if (driver->prev_write >= driver->session_base_write) {
+                state->finalized_write_bytes = mm_saturating_add_u64(
+                    state->finalized_write_bytes,
+                    driver->prev_write - driver->session_base_write);
+            }
+            driver->session_base_write = sample->write_bytes;
+        } else {
+            rate_delta_write = mm_saturating_add_u64(
+                rate_delta_write, sample->write_bytes - driver->prev_write);
+        }
+        driver->prev_read = sample->read_bytes;
+        driver->prev_write = sample->write_bytes;
+    }
+
+    uint64_t session_read = state->finalized_read_bytes;
+    uint64_t session_write = state->finalized_write_bytes;
+    for (int d = 0; d < state->driver_count; d++) {
+        const MMDiskDriverState *driver = &state->drivers[d];
+        if (driver->prev_read >= driver->session_base_read) {
+            session_read = mm_saturating_add_u64(
+                session_read, driver->prev_read - driver->session_base_read);
+        }
+        if (driver->prev_write >= driver->session_base_write) {
+            session_write = mm_saturating_add_u64(
+                session_write, driver->prev_write - driver->session_base_write);
+        }
+    }
+
+    double elapsed = state->has_rate_baseline
+        ? (now_uptime - state->last_sample_uptime) : 0.0;
+    bool rate_available = state->has_rate_baseline && !set_changed &&
+                          !counter_reset && isfinite(elapsed) &&
+                          elapsed >= 0.1 && elapsed <= 15.0;
+
+    out_result->available = true;
+    out_result->rate_available = rate_available;
+    out_result->read_bps = rate_available
+        ? (double)rate_delta_read / elapsed : 0.0;
+    out_result->write_bps = rate_available
+        ? (double)rate_delta_write / elapsed : 0.0;
+    out_result->session_read_bytes = session_read;
+    out_result->session_write_bytes = session_write;
+
+    // Every successful enumeration becomes the next rate baseline, even
+    // when this tick's rate was unavailable (first sample, wake, plug /
+    // unplug, reset, long gap): the following interval is clean again.
+    state->has_rate_baseline = true;
+    state->last_sample_uptime = now_uptime;
+    return true;
+}
+
 const char *mm_memory_pressure_label(MMMemoryPressure p) {
     switch (p) {
         case MMMemoryPressureWarning:  return "Warning";

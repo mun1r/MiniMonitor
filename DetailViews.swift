@@ -562,6 +562,8 @@ final class NetworkDetailView: NSView {
 
 final class DiskDetailView: NSView {
     private let volumeNameLabel: NSTextField
+    private let formatBadge: BadgePillView
+    private let locationBadge: BadgePillView
     private let usageBar: PillBarView
     private let usedPctLabel: NSTextField
     private let availLabel: NSTextField
@@ -573,16 +575,23 @@ final class DiskDetailView: NSView {
     private let ioChart: DualSparklineView
     private let sessionIOLabel: NSTextField
 
+    private let smartTitleLabel: NSTextField
     private let smartStatusLabel: NSTextField
     private let smartWrittenLabel: NSTextField
     private let smartReadLabel: NSTextField
     private let smartTempLabel: NSTextField
-    private let smartHealthLabel: NSTextField
+    private let smartWearLabel: NSTextField
+    private let smartSpareLabel: NSTextField
+    private let smartMediaLabel: NSTextField
     private let smartCyclesLabel: NSTextField
     private let smartHoursLabel: NSTextField
 
     init(width: CGFloat) {
         volumeNameLabel = makeLabel("Macintosh HD", font: .systemFont(ofSize: 13, weight: .semibold))
+        formatBadge = BadgePillView(text: "")
+        formatBadge.isHidden = true
+        locationBadge = BadgePillView(text: "")
+        locationBadge.isHidden = true
         usageBar = PillBarView()
         usageBar.fillColor = Theme.storage
         usedPctLabel = makeLabel("0% used", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold))
@@ -592,8 +601,8 @@ final class DiskDetailView: NSView {
         purgeableLabel = makeLabel("0 GB purgeable", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
         purgeableLabel.alignment = .right
 
-        readRateLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
-        writeRateLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
+        readRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
+        writeRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
         ioChart = DualSparklineView()
         ioChart.primaryColor = Theme.cpu
         ioChart.secondaryColor = Theme.gpu
@@ -601,21 +610,27 @@ final class DiskDetailView: NSView {
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
 
-        let (sessRow, sessLbl) = makeKeyValueRow(key: "This session", value: "↓ 0 B  ↑ 0 B", width: width)
+        let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "↓ 0 B  ↑ 0 B", width: width)
         sessionIOLabel = sessLbl
 
+        smartTitleLabel = makeLabel("SMART · Internal SSD", font: .systemFont(ofSize: 11, weight: .semibold),
+                                    color: Theme.secondaryText)
         let (statusRow, statusLbl) = makeKeyValueRow(key: "Status", value: "--", width: width)
         let (writtenRow, writtenLbl) = makeKeyValueRow(key: "Total written", value: "--", width: width)
         let (readRow, readLbl) = makeKeyValueRow(key: "Total read", value: "--", width: width)
         let (tempRow, tempLbl) = makeKeyValueRow(key: "Temperature", value: "--", width: width)
-        let (healthRow, healthLbl) = makeKeyValueRow(key: "Health", value: "--", width: width)
+        let (wearRow, wearLbl) = makeKeyValueRow(key: "Wear remaining", value: "--", width: width)
+        let (spareRow, spareLbl) = makeKeyValueRow(key: "Available spare", value: "--", width: width)
+        let (mediaRow, mediaLbl) = makeKeyValueRow(key: "Media errors", value: "--", width: width)
         let (cyclesRow, cyclesLbl) = makeKeyValueRow(key: "Power cycles", value: "--", width: width)
         let (hoursRow, hoursLbl) = makeKeyValueRow(key: "Power on hours", value: "--", width: width)
         smartStatusLabel = statusLbl
         smartWrittenLabel = writtenLbl
         smartReadLabel = readLbl
         smartTempLabel = tempLbl
-        smartHealthLabel = healthLbl
+        smartWearLabel = wearLbl
+        smartSpareLabel = spareLbl
+        smartMediaLabel = mediaLbl
         smartCyclesLabel = cyclesLbl
         smartHoursLabel = hoursLbl
 
@@ -626,7 +641,7 @@ final class DiskDetailView: NSView {
             [Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13.5), volumeNameLabel],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let badges = makeStack(
-            [BadgePillView(text: "APFS"), BadgePillView(text: "Internal")],
+            [formatBadge, locationBadge],
             orientation: .horizontal, alignment: .centerY, spacing: 4)
         let volHeader = makeRow([volLeft, NSView(), badges], width: width)
 
@@ -634,7 +649,7 @@ final class DiskDetailView: NSView {
         let pctRow = makeRow([usedPctLabel, NSView(), availLabel], width: width)
         let subRow = makeRow([usedTotalLabel, NSView(), purgeableLabel], width: width)
 
-        let ioTitle = makeLabel("Live activity", font: .systemFont(ofSize: 11, weight: .semibold),
+        let ioTitle = makeLabel("Live activity · all physical drives", font: .systemFont(ofSize: 11, weight: .semibold),
                                 color: Theme.secondaryText)
         let readCol = makeStack(
             [Symbol.iconView(name: "arrow.down", color: Theme.cpu, size: 12),
@@ -654,13 +669,11 @@ final class DiskDetailView: NSView {
 
         ioChart.constrain(width: width, height: 50)
 
-        let smartTitle = makeLabel("SMART", font: .systemFont(ofSize: 11, weight: .semibold),
-                                   color: Theme.secondaryText)
-
         let stack = makeStack(
             [volHeader, usageBar, pctRow, subRow, makeDetailDivider(width: width),
              ioTitle, ioRates, ioChart, sessRow, makeDetailDivider(width: width),
-             smartTitle, statusRow, writtenRow, readRow, tempRow, healthRow, cyclesRow, hoursRow],
+             smartTitleLabel, statusRow, writtenRow, readRow, tempRow, wearRow,
+             spareRow, mediaRow, cyclesRow, hoursRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
@@ -672,6 +685,14 @@ final class DiskDetailView: NSView {
 
     func update(with m: MMMonitorSnapshot) {
         volumeNameLabel.setText(m.diskVolumeName)
+        // Badges are root-volume metadata; unknown values are omitted,
+        // never replaced with a hardcoded APFS/Internal guess.
+        let formatText = m.diskFormatText
+        formatBadge.label.setText(formatText.count > 24
+            ? String(formatText.prefix(23)) + "…" : formatText)
+        formatBadge.isHidden = formatText.isEmpty
+        locationBadge.label.setText(m.diskVolumeIsInternal ? "Internal" : "External")
+        locationBadge.isHidden = !m.diskVolumeInternalKnown
         usageBar.progress = m.diskAvailable ? m.diskPercent / 100.0 : 0
         usageBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
         usedPctLabel.setText(m.diskAvailable ? format("%.0f%% used", m.diskPercent) : "N/A")
@@ -680,20 +701,34 @@ final class DiskDetailView: NSView {
             ? format("%.0f GB / %.0f GB", m.diskUsedGB, m.diskTotalGB) : "N/A")
         purgeableLabel.setText(m.diskAvailable ? format("%.1f GB purgeable", m.diskPurgeableGB) : "N/A")
 
-        readRateLabel.setText(m.diskIOAvailable ? formatRate(m.diskReadBps) : "N/A")
-        writeRateLabel.setText(m.diskIOAvailable ? formatRate(m.diskWriteBps) : "N/A")
+        // Rate N/A (first sample, wake, plug/unplug, reset, long gap) is
+        // distinct from a measured 0 B/s; session totals can still be valid.
+        readRateLabel.setText(m.diskIORateAvailable ? formatRate(m.diskReadBps) : "N/A")
+        writeRateLabel.setText(m.diskIORateAvailable ? formatRate(m.diskWriteBps) : "N/A")
         ioChart.update(primary: m.diskReadPoints, secondary: m.diskWritePoints)
         sessionIOLabel.setText(m.diskIOAvailable
             ? "↓ \(formatBytes(m.diskSessionReadBytes))   ↑ \(formatBytes(m.diskSessionWriteBytes))"
             : "Session totals unavailable")
 
+        let model = m.smartModelText
+        smartTitleLabel.setText(model.isEmpty
+            ? "SMART · Internal SSD"
+            : "SMART · Internal SSD · \(model.count > 28 ? String(model.prefix(27)) + "…" : model)")
         if m.hasSmart {
-            smartStatusLabel.setText(m.smartVerified ? "OK" : "Warning")
-            smartStatusLabel.setColor(m.smartVerified ? Theme.good : Theme.hot)
+            if m.smartStatusOK {
+                smartStatusLabel.setText("OK")
+            } else if m.smartCriticalWarning != 0 {
+                smartStatusLabel.setText(format("Warning · critical 0x%02X", UInt32(m.smartCriticalWarning)))
+            } else {
+                smartStatusLabel.setText("Warning")
+            }
+            smartStatusLabel.setColor(m.smartStatusOK ? Theme.good : Theme.hot)
             smartWrittenLabel.setText(format("%.2f TB", m.smartTotalWrittenTB))
             smartReadLabel.setText(format("%.2f TB", m.smartTotalReadTB))
             smartTempLabel.setText(m.smartTempC > 0 ? "\(m.smartTempC) °C" : "--")
-            smartHealthLabel.setText("\(m.smartHealthPercent)%")
+            smartWearLabel.setText("\(m.smartWearRemainingPercent)% · \(m.smartPercentageUsed)% used")
+            smartSpareLabel.setText("\(m.smartAvailableSparePercent)% · threshold \(m.smartAvailableSpareThresholdPercent)%")
+            smartMediaLabel.setText("\(m.smartMediaErrors)")
             smartCyclesLabel.setText("\(m.smartPowerCycles)")
             smartHoursLabel.setText("\(m.smartPowerOnHours)")
         } else {
@@ -702,7 +737,9 @@ final class DiskDetailView: NSView {
             smartWrittenLabel.setText("--")
             smartReadLabel.setText("--")
             smartTempLabel.setText("--")
-            smartHealthLabel.setText("--")
+            smartWearLabel.setText("--")
+            smartSpareLabel.setText("--")
+            smartMediaLabel.setText("--")
             smartCyclesLabel.setText("--")
             smartHoursLabel.setText("--")
         }
