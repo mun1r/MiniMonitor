@@ -29,15 +29,27 @@ on short displays.
 
 ## Build
 
+Quit any running MiniMonitor first (the single-instance guard would
+otherwise just reactivate the old copy), then from the repo folder:
+
 ```sh
-./build.sh
-open MiniMonitor.app
+test -f ./build.sh && ./build.sh && rm -rf /Applications/MiniMonitor.app.new && cp -R MiniMonitor.app /Applications/MiniMonitor.app.new && rm -rf /Applications/MiniMonitor.app && mv /Applications/MiniMonitor.app.new /Applications/MiniMonitor.app && touch /Applications/MiniMonitor.app && open /Applications/MiniMonitor.app
 ```
 
-The build runs the pure-logic unit tests first (ASan/UBSan findings are
-fatal, never a printed report with a passing exit code), probes for the
-newest `-mcpu=apple-m*` target your clang knows, and builds the new
-bundle in a staging directory inside the repo. The staged bundle is
+The build runs the unit tests first (C pure logic under ASan/UBSan,
+findings fatal; Swift pure logic in `PureLogic.swift` via
+`tests/test_pure.swift`, required on macOS), targets
+`-mcpu=apple-m4` exactly (a clang that cannot target it fails the
+build instead of silently falling back; `MINIMONITOR_MCPU=apple-m1`
+through `apple-m4` overrides explicitly with a warning), takes an
+atomic build lock so two builds cannot race the staging swap, and
+builds the new bundle in a staging directory inside the repo. The
+staged `Info.plist` also records the short source commit
+(`MMBuildCommit`, `-dirty` when the tree is dirty); the right-click
+menu shows `MiniMonitor 0.4.0 (11) · <commit>` so the running build
+is identifiable. If the fallback swap cannot prove the previous
+bundle was restored, the backup is preserved and its path plus the
+manual restore command are printed instead of being deleted. The staged bundle is
 stripped, ad-hoc signed, and verified with
 `codesign --verify --deep --strict` before it is swapped into
 `MiniMonitor.app`, so a failed or interrupted build leaves the previous
@@ -68,14 +80,19 @@ bundle. The binary and code signature are gitignored build output.
   power history chart locks to one labeled source (System preferred),
   pushes a point only on actual power updates (about every 5 s with
   the popover open, 6 s in background, so 60 points span roughly
-  5-6 minutes), gaps on locked-source failures, and after 3 consecutive
+  5-6 minutes; each point's color is the thermal state when that
+  point was sampled, so a past amber/red segment stays amber/red),
+  gaps on locked-source failures, and after 3 consecutive
   failed updates relocks to the other source with the old points
   cleared rather than relabeled. On macOS 27 the IOReport Energy Model mJ
   rails stop updating for unentitled readers (CPU/ANE/DRAM freeze at
   0.00 W beside a live GPU rail), so on this M4 the breakdown reads the
   AppleCLPC driver's aggregate energy reports instead (report IDs from
   macmon's CLPC discovery, MIT); frozen or implausible samples show `--`,
-  never a confident 0.00 W.
+  never a confident 0.00 W. A partial IOReport subscription no longer
+  blocks the complete fallback source, missing breakdown components
+  show `--` individually (package-only readings still show the package
+  row), and unknown energy units are rejected instead of guessed.
 - The speed test runs `/usr/bin/networkQuality -c` on the default
   interface (no `-I` binding) and labels the result with the JSON
   `interface_name` it actually used, adding an Ethernet/Wi-Fi name only
@@ -94,11 +111,30 @@ bundle. The binary and code signature are gitignored build output.
   invalid-output runs each show their own state and keep any previous
   result visible only as "last …", never as the new result. The last
   successful result is retained in memory across popover sessions for
-  one hour and labeled with its age ("just now", "2 min ago", …), so
+  one hour and labeled once with its age and interface ("just now",
+  "2 min ago", …), so
   it cannot be mistaken for a current measurement; it is never written
   to UserDefaults.
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
-  decimal GB, matching Finder.
+  decimal GB, matching Finder. Unavailable readings stay honest:
+  unknown memory pressure/thermal state read "Unknown" (never guessed
+  "Normal"), an unknown root volume reads "Unknown volume" (never a
+  hardcoded name), purgeable space shows "Purgeable N/A" unless both
+  capacity readings prove it, and a valid SMART temperature of 0 °C
+  displays as 0 °C. If monitor creation fails at launch, the menu bar
+  shows N/A and creation retries with backoff instead of fake zeros.
+  Network rates use the same honesty as disk I/O: first sample, wake,
+  long/short gaps, interface-set changes, and counter resets show
+  rate `N/A` with a chart gap and a named reason while session totals
+  keep accruing; address-lookup failure is distinguished from "no
+  IPv4", and a connected interface without IPv4 says so instead of
+  showing a blank address. Top processes are labeled "Your processes"
+  (real-UID scope; "All processes" only when running as root), and
+  the first/post-wake CPU ranking shows "collecting" instead of an
+  unmeasured zero ranking. Chart ceiling labels are prefixed `≤`
+  because they are the scale ceiling, not the peak; the memory chart
+  carries an explicit `2m` span badge, and temperature sublabels read
+  `med · peak` (representative-tier median · raw hotspot peak).
 - Disk I/O identity is per `IOBlockStorageDriver` registry entry: live
   rate and session totals cover all physical non-virtual drives
   (external USB/Thunderbolt included, disk images excluded), baselined

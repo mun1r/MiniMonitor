@@ -20,18 +20,24 @@ bool mm_elapsed_within_window(double start_seconds, double now_seconds,
         return false;
     }
     double age = now_seconds - start_seconds;
-    return age <= window_seconds;
+    // A small negative age is a clock adjustment (treat as just-now);
+    // a large one means the timestamps cannot be trusted as recent.
+    return age >= -300.0 && age <= window_seconds;
 }
 
 void mm_format_age(double age_seconds, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(age_seconds) || age_seconds < 45.0) {
+        // Negative/invalid ages read as just-now; expiry is enforced
+        // separately by mm_elapsed_within_window.
         snprintf(buf, len, "just now");
     } else if (age_seconds < 3600.0) {
         long minutes = lround(age_seconds / 60.0);
         if (minutes < 1) minutes = 1;
         snprintf(buf, len, "%ld min ago", minutes);
     } else {
+        // Cap before lround so absurd input cannot overflow long.
+        if (age_seconds > 1.0e12) age_seconds = 1.0e12;
         long hours = lround(age_seconds / 3600.0);
         if (hours < 1) hours = 1;
         snprintf(buf, len, "%ld h ago", hours);
@@ -92,9 +98,10 @@ static bool mm_has_suffix(const char *s, const char *suffix) {
 
 // Joules per unit for an Energy Model channel. Units differ per channel
 // (GPU Energy reports nJ, CPU/ANE/DRAM report mJ), so the channel's own
-// unit label decides; mJ is the documented default on M1-M4 when absent.
+// unit label decides. An absent/unknown label returns -1: guessing mJ
+// could be off by orders of magnitude, so the sample is rejected.
 double mm_energy_unit_scale(const char *unit) {
-    if (!unit || unit[0] == '\0') return 1e-3;
+    if (!unit || unit[0] == '\0') return -1.0;
     if (strcmp(unit, "J") == 0) return 1.0;
     if (strcmp(unit, "mJ") == 0) return 1e-3;
     if (strcmp(unit, "nJ") == 0) return 1e-9;
@@ -102,9 +109,16 @@ double mm_energy_unit_scale(const char *unit) {
         strcmp(unit, "\xCE\xBCJ") == 0) {
         return 1e-6;
     }
-    // Unknown units (e.g. "kJ") fall through to the mJ default below rather
-    // than guessing a scale that could be off by orders of magnitude.
-    return 1e-3;
+    return -1.0;
+}
+
+bool mm_ioreport_breakdown_complete(const bool saw[8]) {
+    if (!saw) return false;
+    return saw[1] && (saw[2] || saw[5]) && saw[3] && saw[4];
+}
+
+bool mm_ioreport_package_available(const bool saw[8]) {
+    return saw != NULL && saw[6];
 }
 
 // 0 = ignore, 1 = CPU, 2 = GPU Energy, 3 = ANE, 4 = DRAM, 5 = GPU fallback,
@@ -165,10 +179,10 @@ bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
     }
     const double rails[4] = { cpu_w, gpu_w, ane_w, dram_w };
     for (int i = 0; i < 4; i++) {
-        // 200 W per rail is far above anything this Mac mini can draw; a
-        // larger value is a frozen counter's catch-up jump divided by one
-        // sample interval, not a reading.
-        if (!isfinite(rails[i]) || rails[i] < 0.0 || rails[i] > 200.0) {
+        // 65 W per rail is already at this Mac mini's published
+        // maximum wall draw; a larger SoC rail is a frozen counter's
+        // catch-up jump divided by one sample interval, not a reading.
+        if (!isfinite(rails[i]) || rails[i] < 0.0 || rails[i] > 65.0) {
             return false;
         }
     }
@@ -178,15 +192,22 @@ bool mm_soc_power_sample_is_plausible(double cpu_w, double gpu_w,
     if (cpu_w <= 0.01 || dram_w <= 0.01) return false;
     double component_sum = cpu_w + gpu_w + ane_w + dram_w;
     if (has_package) {
-        if (!isfinite(package_w) || package_w <= 0.01 || package_w > 250.0) {
+        // Package is bounded by the same wall-draw ceiling (80 W leaves
+        // generous headroom over the published 65 W maximum) and, when
+        // components are known, by a generous multiple of their sum:
+        // DCS/media/fabric explain some excess, not an order of
+        // magnitude.
+        if (!isfinite(package_w) || package_w <= 0.01 || package_w > 80.0) {
             return false;
         }
-        // Package also covers DCS/media/fabric, so it must not fall below
-        // the displayed components (small tolerance for rail rounding).
         double tolerance = component_sum * 0.05;
         if (tolerance < 0.05) tolerance = 0.05;
         if (package_w + tolerance < component_sum) return false;
-    } else if (component_sum <= 0.01 || component_sum > 250.0) {
+        if (component_sum > 0.01 &&
+            package_w > component_sum * 2.0 + 10.0) {
+            return false;
+        }
+    } else if (component_sum <= 0.01 || component_sum > 80.0) {
         return false;
     }
     return true;
@@ -452,9 +473,10 @@ void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
 void mm_format_rate(double bps, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(bps) || bps < 0.0) bps = 0.0;
-    if (bps >= 1048576.0) {
+    // Rounding-aware thresholds: 1023.6 B/s must not print "1024 B/s".
+    if (bps >= 1048576.0 * 0.95) {
         snprintf(buf, len, "%.1f MB/s", bps / 1048576.0);
-    } else if (bps >= 1024.0) {
+    } else if (bps >= 1023.5) {
         snprintf(buf, len, "%.0f KB/s", bps / 1024.0);
     } else {
         snprintf(buf, len, "%.0f B/s", bps);
@@ -494,13 +516,13 @@ void mm_format_mbps_value(double bits_per_second, char *buf, size_t len) {
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len) {
     if (!buf || len == 0) return;
     double b = (double)bytes;
-    if (b >= 1e12) {
+    if (b >= 1e12 * 0.995) {
         snprintf(buf, len, "%.2f TB", b / 1e12);
-    } else if (b >= 1073741824.0) {
+    } else if (b >= 1073741824.0 * 0.995) {
         snprintf(buf, len, "%.2f GB", b / 1073741824.0);
-    } else if (b >= 1048576.0) {
+    } else if (b >= 1048576.0 * 0.95) {
         snprintf(buf, len, "%.1f MB", b / 1048576.0);
-    } else if (b >= 1024.0) {
+    } else if (b >= 1023.5) {
         snprintf(buf, len, "%.0f KB", b / 1024.0);
     } else {
         snprintf(buf, len, "%llu B", (unsigned long long)bytes);
@@ -510,7 +532,7 @@ void mm_format_bytes(uint64_t bytes, char *buf, size_t len) {
 void mm_format_proc_mem(double mb, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(mb) || mb < 0.0) mb = 0.0;
-    if (mb >= 1024.0) {
+    if (mb >= 1024.0 * 0.95) {
         snprintf(buf, len, "%.1fG", mb / 1024.0);
     } else {
         snprintf(buf, len, "%.0fM", mb);
@@ -559,15 +581,15 @@ void mm_format_link_speed(double bits_per_second, char *buf, size_t len) {
 }
 
 // ProcessInfo.ThermalState raw values: nominal 0, fair 1, serious 2,
-// critical 3. Unknown future values read as Normal, matching the Swift
-// default branch this replaces.
+// critical 3. Unknown future values read as Unknown, never a guessed
+// Normal.
 const char *mm_thermal_state_label(int raw_state) {
     switch (raw_state) {
+        case 0:  return "Normal";
         case 1:  return "Fair";
         case 2:  return "Serious";
         case 3:  return "Critical";
-        case 0:
-        default: return "Normal";
+        default: return "Unknown";
     }
 }
 
@@ -593,6 +615,32 @@ bool mm_smart_status_ok(int critical_warning, int available_spare_percent,
     return critical_warning == 0 && media_errors == 0 &&
            available_spare_percent >= available_spare_threshold_percent &&
            percentage_used < 100;
+}
+
+bool mm_smart_temperature_is_valid(int temperature_kelvin) {
+    // NVMe composite temperature in Kelvin; 0 K means "not reported".
+    return temperature_kelvin > 200 && temperature_kelvin < 450;
+}
+
+bool mm_smart_log_is_valid(int available_spare_percent,
+                           int available_spare_threshold_percent,
+                           int percentage_used, int temperature_kelvin,
+                           bool any_counter_nonzero) {
+    if (available_spare_percent < 0 || available_spare_percent > 100 ||
+        available_spare_threshold_percent < 0 ||
+        available_spare_threshold_percent > 100 ||
+        percentage_used < 0 || percentage_used > 100) {
+        return false;
+    }
+    // An all-zero log (no temperature, no counters, spare/threshold/
+    // used all zero) is a failed/empty read, not a healthy drive.
+    if (!any_counter_nonzero &&
+        !mm_smart_temperature_is_valid(temperature_kelvin) &&
+        available_spare_percent == 0 &&
+        available_spare_threshold_percent == 0 && percentage_used == 0) {
+        return false;
+    }
+    return true;
 }
 
 int mm_nvme_kelvin_to_celsius(int kelvin) {
@@ -625,9 +673,235 @@ const char *mm_smart_unavailable_label(int reason) {
         case MM_SMART_REASON_NO_INTERNAL_SSD: return "No internal SSD found";
         case MM_SMART_REASON_AMBIGUOUS_INTERNAL: return "Multiple internal drives";
         case MM_SMART_REASON_READ_FAILED: return "SMART read failed";
+        case MM_SMART_REASON_INVALID_DATA: return "SMART data invalid";
         case MM_SMART_REASON_NONE:
         default: return "Unavailable";
     }
+}
+
+
+// MARK: - Per-interface network counter state
+
+const char *mm_network_unavailable_label(int reason) {
+    switch (reason) {
+        case MM_NETWORK_REASON_BASELINE: return "new baseline";
+        case MM_NETWORK_REASON_INTERFACE_SET_CHANGED:
+            return "interface set changed";
+        case MM_NETWORK_REASON_COUNTER_RESET: return "counter reset";
+        case MM_NETWORK_REASON_INTERVAL_TOO_SHORT: return "sample too soon";
+        case MM_NETWORK_REASON_INTERVAL_TOO_LONG: return "sample gap too long";
+        case MM_NETWORK_REASON_ENUMERATION_FAILED: return "counter scan failed";
+        case MM_NETWORK_REASON_NO_INTERFACE: return "no active interface";
+        case MM_NETWORK_REASON_NONE:
+        default: return "unavailable";
+    }
+}
+
+void mm_network_state_init(MMNetworkState *state) {
+    if (!state) return;
+    memset(state, 0, sizeof(*state));
+    state->rate_unavailable_reason = MM_NETWORK_REASON_BASELINE;
+}
+
+void mm_network_state_invalidate_rate(MMNetworkState *state) {
+    if (!state) return;
+    state->has_rate_baseline = false;
+    state->rate_unavailable_reason = MM_NETWORK_REASON_BASELINE;
+}
+
+static MMNetworkInterfaceState *mm_network_find_interface(
+    MMNetworkState *state, uint64_t identity) {
+    for (int i = 0; i < state->interface_count; i++) {
+        if (state->interfaces[i].identity == identity) {
+            return &state->interfaces[i];
+        }
+    }
+    return NULL;
+}
+
+bool mm_network_state_update(MMNetworkState *state,
+                             const MMNetworkInterfaceSample *samples,
+                             int sample_count, double now_uptime,
+                             bool commit, MMNetworkResult *out_result) {
+    if (out_result) memset(out_result, 0, sizeof(*out_result));
+    if (!state || !samples || !out_result || !isfinite(now_uptime) ||
+        sample_count < 1 || sample_count > MM_MAX_NETWORK_INTERFACES) {
+        if (out_result) {
+            out_result->unavailable_reason =
+                MM_NETWORK_REASON_ENUMERATION_FAILED;
+        }
+        if (commit) mm_network_state_invalidate_rate(state);
+        return false;
+    }
+    for (int i = 0; i < sample_count; i++) {
+        if (samples[i].identity == 0) {
+            out_result->unavailable_reason =
+                MM_NETWORK_REASON_ENUMERATION_FAILED;
+            if (commit) mm_network_state_invalidate_rate(state);
+            return false;
+        }
+        for (int j = i + 1; j < sample_count; j++) {
+            if (samples[i].identity == samples[j].identity) {
+                out_result->unavailable_reason =
+                    MM_NETWORK_REASON_ENUMERATION_FAILED;
+                if (commit) mm_network_state_invalidate_rate(state);
+                return false;
+            }
+        }
+    }
+
+    // Warmup (commit=false) computes against a copy so the baseline
+    // and session totals only advance on the timer sample.
+    MMNetworkState work = *state;
+    bool had_rate_baseline = work.has_rate_baseline;
+    int baseline_reason = work.rate_unavailable_reason;
+    bool set_changed = (sample_count != work.interface_count);
+    bool counter_reset = false;
+    uint64_t rate_delta_in = 0;
+    uint64_t rate_delta_out = 0;
+
+    int i = 0;
+    while (i < work.interface_count) {
+        MMNetworkInterfaceState *iface = &work.interfaces[i];
+        bool still_present = false;
+        for (int s = 0; s < sample_count; s++) {
+            if (samples[s].identity == iface->identity) {
+                still_present = true;
+                break;
+            }
+        }
+        if (still_present) {
+            i++;
+            continue;
+        }
+        set_changed = true;
+        if (iface->prev_in >= iface->session_base_in) {
+            work.finalized_in_bytes = mm_saturating_add_u64(
+                work.finalized_in_bytes,
+                iface->prev_in - iface->session_base_in);
+        }
+        if (iface->prev_out >= iface->session_base_out) {
+            work.finalized_out_bytes = mm_saturating_add_u64(
+                work.finalized_out_bytes,
+                iface->prev_out - iface->session_base_out);
+        }
+        work.interface_count--;
+        work.interfaces[i] = work.interfaces[work.interface_count];
+        memset(&work.interfaces[work.interface_count], 0,
+               sizeof(work.interfaces[work.interface_count]));
+    }
+
+    for (int s = 0; s < sample_count; s++) {
+        const MMNetworkInterfaceSample *sample = &samples[s];
+        MMNetworkInterfaceState *iface =
+            mm_network_find_interface(&work, sample->identity);
+        if (!iface) {
+            set_changed = true;
+            iface = &work.interfaces[work.interface_count++];
+            iface->identity = sample->identity;
+            iface->session_base_in = sample->in_bytes;
+            iface->session_base_out = sample->out_bytes;
+            iface->prev_in = sample->in_bytes;
+            iface->prev_out = sample->out_bytes;
+            continue;
+        }
+        if (sample->in_bytes < iface->prev_in) {
+            counter_reset = true;
+            if (iface->prev_in >= iface->session_base_in) {
+                work.finalized_in_bytes = mm_saturating_add_u64(
+                    work.finalized_in_bytes,
+                    iface->prev_in - iface->session_base_in);
+            }
+            iface->session_base_in = sample->in_bytes;
+        } else {
+            rate_delta_in = mm_saturating_add_u64(
+                rate_delta_in, sample->in_bytes - iface->prev_in);
+        }
+        if (sample->out_bytes < iface->prev_out) {
+            counter_reset = true;
+            if (iface->prev_out >= iface->session_base_out) {
+                work.finalized_out_bytes = mm_saturating_add_u64(
+                    work.finalized_out_bytes,
+                    iface->prev_out - iface->session_base_out);
+            }
+            iface->session_base_out = sample->out_bytes;
+        } else {
+            rate_delta_out = mm_saturating_add_u64(
+                rate_delta_out, sample->out_bytes - iface->prev_out);
+        }
+        iface->prev_in = sample->in_bytes;
+        iface->prev_out = sample->out_bytes;
+    }
+
+    uint64_t session_in = work.finalized_in_bytes;
+    uint64_t session_out = work.finalized_out_bytes;
+    for (int d = 0; d < work.interface_count; d++) {
+        const MMNetworkInterfaceState *iface = &work.interfaces[d];
+        if (iface->prev_in >= iface->session_base_in) {
+            session_in = mm_saturating_add_u64(
+                session_in, iface->prev_in - iface->session_base_in);
+        }
+        if (iface->prev_out >= iface->session_base_out) {
+            session_out = mm_saturating_add_u64(
+                session_out, iface->prev_out - iface->session_base_out);
+        }
+    }
+
+    double elapsed = work.has_rate_baseline
+        ? (now_uptime - work.last_sample_uptime) : 0.0;
+    bool rate_available = work.has_rate_baseline && !set_changed &&
+                          !counter_reset && isfinite(elapsed) &&
+                          elapsed >= 0.1 && elapsed <= 15.0;
+    int unavailable_reason = MM_NETWORK_REASON_NONE;
+    if (!rate_available) {
+        if (!had_rate_baseline) {
+            unavailable_reason = baseline_reason != MM_NETWORK_REASON_NONE
+                ? baseline_reason : MM_NETWORK_REASON_BASELINE;
+        } else if (set_changed) {
+            unavailable_reason = MM_NETWORK_REASON_INTERFACE_SET_CHANGED;
+        } else if (counter_reset) {
+            unavailable_reason = MM_NETWORK_REASON_COUNTER_RESET;
+        } else if (!isfinite(elapsed) || elapsed > 15.0) {
+            unavailable_reason = MM_NETWORK_REASON_INTERVAL_TOO_LONG;
+        } else {
+            unavailable_reason = MM_NETWORK_REASON_INTERVAL_TOO_SHORT;
+        }
+    }
+    out_result->available = true;
+    out_result->rate_available = rate_available;
+    out_result->unavailable_reason = unavailable_reason;
+    out_result->in_bps = rate_available
+        ? (double)rate_delta_in / elapsed : 0.0;
+    out_result->out_bps = rate_available
+        ? (double)rate_delta_out / elapsed : 0.0;
+    // Session totals only advance on commit; a warmup result reports
+    // the committed session so far, not bytes counted twice later.
+    if (commit) {
+        out_result->session_in_bytes = session_in;
+        out_result->session_out_bytes = session_out;
+        work.has_rate_baseline = true;
+        work.last_sample_uptime = now_uptime;
+        work.rate_unavailable_reason = unavailable_reason;
+        *state = work;
+    } else {
+        uint64_t committed_in = state->finalized_in_bytes;
+        uint64_t committed_out = state->finalized_out_bytes;
+        for (int d = 0; d < state->interface_count; d++) {
+            const MMNetworkInterfaceState *iface = &state->interfaces[d];
+            if (iface->prev_in >= iface->session_base_in) {
+                committed_in = mm_saturating_add_u64(
+                    committed_in, iface->prev_in - iface->session_base_in);
+            }
+            if (iface->prev_out >= iface->session_base_out) {
+                committed_out = mm_saturating_add_u64(
+                    committed_out,
+                    iface->prev_out - iface->session_base_out);
+            }
+        }
+        out_result->session_in_bytes = committed_in;
+        out_result->session_out_bytes = committed_out;
+    }
+    return true;
 }
 
 void mm_disk_io_state_init(MMDiskIOState *state) {
@@ -827,11 +1101,34 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
 
 const char *mm_memory_pressure_label(MMMemoryPressure p) {
     switch (p) {
+        case MMMemoryPressureNormal:   return "Normal";
         case MMMemoryPressureWarning:  return "Warning";
         case MMMemoryPressureCritical: return "Critical";
-        case MMMemoryPressureNormal:
-        default:                       return "Normal";
+        case MMMemoryPressureUnknown:
+        default:                       return "Unknown";
     }
+}
+
+MMMemoryPressure mm_memory_pressure_from_raw(int32_t raw) {
+    switch (raw) {
+        case MMMemoryPressureNormal:   return MMMemoryPressureNormal;
+        case MMMemoryPressureWarning:  return MMMemoryPressureWarning;
+        case MMMemoryPressureCritical: return MMMemoryPressureCritical;
+        default:                       return MMMemoryPressureUnknown;
+    }
+}
+
+bool mm_smc_response_ok(bool kern_success, uint8_t result_byte) {
+    return kern_success && result_byte == 0;
+}
+
+bool mm_network_record_is_valid(size_t remaining, size_t msglen,
+                                bool is_ifinfo2, size_t ifinfo2_size) {
+    // Every routing record starts with msglen/version/type (4 bytes);
+    // msglen must at least cover that prefix and stay in the buffer.
+    if (remaining < 4 || msglen < 4 || msglen > remaining) return false;
+    if (is_ifinfo2 && msglen < ifinfo2_size) return false;
+    return true;
 }
 
 const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
@@ -1038,7 +1335,7 @@ bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size
         (char)(data_type >> 8), (char)data_type,
     };
     double value = 0.0;
-    if (memcmp(type, "flt ", 4) == 0 && size >= 4) {
+    if (memcmp(type, "flt ", 4) == 0 && size == 4) {
         // IEEE-754 float32, little-endian on Apple Silicon (explicit byte
         // assembly, not a native-endian memcpy).
         uint32_t bits = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
@@ -1046,7 +1343,7 @@ bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size
         float f = 0.0f;
         memcpy(&f, &bits, sizeof(f));
         value = (double)f;
-    } else if (size >= 2 &&
+    } else if (size == 2 &&
                (memcmp(type, "fp", 2) == 0 || memcmp(type, "sp", 2) == 0)) {
         // fpXY/spXY: 16-bit big-endian fixed point, Y hex digit = fraction
         // bits. Covers fpe2 (BE16/4, fan RPM) and sp78 ((int16)BE16/256).
@@ -1056,7 +1353,7 @@ bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size
         double divisor = (double)(1u << frac);
         value = (type[0] == 's') ? (double)(int16_t)raw / divisor
                                  : (double)raw / divisor;
-    } else if (memcmp(type, "ui8 ", 4) == 0) {
+    } else if (memcmp(type, "ui8 ", 4) == 0 && size == 1) {
         value = (double)bytes[0];
     } else {
         // Unknown type (including ioft/ui16/ui32, whose interpretation is

@@ -29,6 +29,7 @@ final class SparklineView: NSView {
     }
 
     private var points: [Double] = []
+    private var pointColors: [NSColor] = []
     private var lastAccessibilityValue: String?
 
     override init(frame frameRect: NSRect) {
@@ -45,10 +46,14 @@ final class SparklineView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
 
-    func update(values: [Double]) {
+    func update(values: [Double], pointColors newColors: [NSColor] = []) {
         let clamped = Array(values.prefix(Self.historyLength))
-        let changed = clamped != points
+        let colors = Array(newColors.prefix(Self.historyLength))
+        let changed = !historyValuesEqual(clamped, points) ||
+            colors.count != pointColors.count ||
+            zip(colors, pointColors).contains { $0 !== $1 }
         points = clamped
+        pointColors = colors
         // Always refresh: an empty/NaN history must not leave the
         // previous finite value announced as current.
         refreshAccessibilityValue()
@@ -78,18 +83,17 @@ final class SparklineView: NSView {
         guard bounds.width > 2, bounds.height > 2, !points.isEmpty,
               let context = NSGraphicsContext.current?.cgContext else { return }
 
-        var maxValue = 100.0
-        if autoScale {
-            let latestMaximum = points.filter(\.isFinite).max() ?? 0
-            maxValue = max(autoScaleFloor, latestMaximum) * 1.12
-        }
+        let maxValue = autoScale
+            ? chartCeiling(values: points, floor: autoScaleFloor) : 100.0
 
         let drawsScale = showScaleLabel && autoScale && bounds.height >= 36
         let padTop: CGFloat = drawsScale ? 14.0 : 3.0
         let padBottom: CGFloat = 3.0
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
-        let step = width / CGFloat(Self.historyLength - 1)
+        // Right inset so the live-edge line/dot is not clipped.
+        let plotRight = width - 3
+        let step = (plotRight - 3) / CGFloat(Self.historyLength - 1)
 
         // Keep original sample indices for stable time spacing. Non-finite
         // values split the line into segments instead of connecting across gaps.
@@ -105,8 +109,8 @@ final class SparklineView: NSView {
             }
             let norm = min(max(value / maxValue, 0), 1)
             let x = points.count == 1
-                ? width
-                : width - CGFloat(points.count - 1 - index) * step
+                ? plotRight
+                : plotRight - CGFloat(points.count - 1 - index) * step
             currentSegment.append(CGPoint(x: x, y: padBottom + CGFloat(norm) * usableHeight))
         }
         if !currentSegment.isEmpty { segments.append(currentSegment) }
@@ -132,7 +136,8 @@ final class SparklineView: NSView {
             context.strokePath()
             context.restoreGState()
 
-            let scaleString = scaleLabelFormatter?(maxValue) ?? formatRate(maxValue)
+            let scaleString = ceilingLabel(
+                scaleLabelFormatter?(maxValue) ?? formatRate(maxValue))
             let scaleAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
                 .foregroundColor: Theme.secondaryText,
@@ -150,61 +155,109 @@ final class SparklineView: NSView {
         }
         context.strokePath()
 
-        // Dashed placeholder track on the unfilled left side while history collects.
+        // Dashed placeholder track on the unfilled left side while
+        // history collects, at mid-height so it cannot read as zero.
         if let first = firstPoint, first.x > 16 {
             context.saveGState()
             context.setStrokeColor(lineColor.withAlphaComponent(
                 Theme.contrastAlpha(normal: 0.28, increased: 0.55)).cgColor)
             context.setLineWidth(1.0)
             context.setLineDash(phase: 0, lengths: [2.5, 3.0])
-            context.move(to: CGPoint(x: 4, y: padBottom))
-            context.addLine(to: CGPoint(x: first.x, y: padBottom))
+            let placeholderY = padBottom + usableHeight * 0.5
+            context.move(to: CGPoint(x: 4, y: placeholderY))
+            context.addLine(to: CGPoint(x: first.x, y: placeholderY))
             context.strokePath()
             context.restoreGState()
         }
 
         // Draw each contiguous valid segment independently. This leaves a
         // visible gap wherever the sampler recorded an unavailable GPU sample.
-        var locations: [CGFloat] = [0, 1]
-        if let gradient = CGGradient(colorsSpace: Self.sRGB,
-                                     colors: [lineColor.withAlphaComponent(0.28).cgColor,
-                                              lineColor.withAlphaComponent(0).cgColor] as CFArray,
-                                     locations: &locations) {
-            for segment in segments where segment.count >= 2 {
-                let areaPath = CGMutablePath()
-                areaPath.move(to: CGPoint(x: segment[0].x, y: 0))
-                for point in segment { areaPath.addLine(to: point) }
-                areaPath.addLine(to: CGPoint(x: segment[segment.count - 1].x, y: 0))
-                areaPath.closeSubpath()
-                context.saveGState()
-                context.addPath(areaPath)
-                context.clip()
-                context.drawLinearGradient(gradient,
-                                           start: CGPoint(x: 0, y: bounds.height),
-                                           end: .zero,
-                                           options: [])
-                context.restoreGState()
+        // Segments carry their sample indices so per-point colors
+        // (Power history thermal state) split runs at color changes.
+        // Isolated finite points draw as dots, never vanish.
+        var indexedSegments: [[(index: Int, point: CGPoint)]] = []
+        var currentIndexed: [(index: Int, point: CGPoint)] = []
+        for (index, value) in points.enumerated() {
+            guard value.isFinite else {
+                if !currentIndexed.isEmpty {
+                    indexedSegments.append(currentIndexed)
+                    currentIndexed = []
+                }
+                continue
+            }
+            let norm = min(max(value / maxValue, 0), 1)
+            let x = points.count == 1
+                ? plotRight
+                : plotRight - CGFloat(points.count - 1 - index) * step
+            currentIndexed.append((index, CGPoint(
+                x: x, y: padBottom + CGFloat(norm) * usableHeight)))
+        }
+        if !currentIndexed.isEmpty { indexedSegments.append(currentIndexed) }
+        func color(at index: Int) -> NSColor {
+            index < pointColors.count ? pointColors[index] : lineColor
+        }
+        for segment in indexedSegments {
+            if segment.count == 1 {
+                let only = segment[0]
+                let r: CGFloat = 2.2
+                context.setFillColor(color(at: only.index).cgColor)
+                context.fillEllipse(in: CGRect(
+                    x: only.point.x - r, y: only.point.y - r,
+                    width: r * 2, height: r * 2))
+                continue
+            }
+            // Split into same-color runs, sharing boundary points.
+            var runStart = 0
+            while runStart < segment.count - 1 {
+                var runEnd = runStart + 1
+                while runEnd < segment.count - 1 &&
+                        color(at: segment[runEnd].index) ===
+                            color(at: segment[runStart].index) {
+                    runEnd += 1
+                }
+                let run = Array(segment[runStart...runEnd])
+                let runColor = color(at: run[0].index)
+                var locations: [CGFloat] = [0, 1]
+                if let gradient = CGGradient(
+                    colorsSpace: Self.sRGB,
+                    colors: [runColor.withAlphaComponent(0.28).cgColor,
+                             runColor.withAlphaComponent(0).cgColor] as CFArray,
+                    locations: &locations) {
+                    let areaPath = CGMutablePath()
+                    areaPath.move(to: CGPoint(x: run[0].point.x, y: 0))
+                    for item in run { areaPath.addLine(to: item.point) }
+                    areaPath.addLine(to: CGPoint(
+                        x: run[run.count - 1].point.x, y: 0))
+                    areaPath.closeSubpath()
+                    context.saveGState()
+                    context.addPath(areaPath)
+                    context.clip()
+                    context.drawLinearGradient(
+                        gradient, start: CGPoint(x: 0, y: bounds.height),
+                        end: .zero, options: [])
+                    context.restoreGState()
+                }
+                let linePath = CGMutablePath()
+                linePath.move(to: run[0].point)
+                for item in run.dropFirst() { linePath.addLine(to: item.point) }
+                context.setStrokeColor(runColor.cgColor)
+                context.setLineWidth(Theme.increaseContrast ? 2.1 : 1.7)
+                context.setLineCap(.round)
+                context.setLineJoin(.round)
+                context.addPath(linePath)
+                context.strokePath()
+                runStart = runEnd
             }
         }
-
-        let linePath = CGMutablePath()
-        for segment in segments where segment.count >= 2 {
-            linePath.move(to: segment[0])
-            for point in segment.dropFirst() { linePath.addLine(to: point) }
-        }
-        context.setStrokeColor(lineColor.cgColor)
-        context.setLineWidth(Theme.increaseContrast ? 2.1 : 1.7)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        context.addPath(linePath)
-        context.strokePath()
 
         // Only show a live-edge dot when the newest sample is valid.
         if let last = latestPoint {
             let r: CGFloat = 2.6
             let cx = min(max(last.x, r), width - r)
             let cy = min(max(last.y, r), bounds.height - r)
-            context.setFillColor(lineColor.cgColor)
+            let dotColor = pointColors.count == points.count
+                ? pointColors[pointColors.count - 1] : lineColor
+            context.setFillColor(dotColor.cgColor)
             context.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
         }
 
@@ -435,7 +488,8 @@ final class DualSparklineView: NSView {
     func update(primary: [Double], secondary: [Double]) {
         let p = Array(primary.prefix(Self.historyLength))
         let s = Array(secondary.prefix(Self.historyLength))
-        let changed = p != primaryPoints || s != secondaryPoints
+        let changed = !historyValuesEqual(p, primaryPoints) ||
+            !historyValuesEqual(s, secondaryPoints)
         primaryPoints = p
         secondaryPoints = s
         refreshAccessibilityValue()
@@ -476,9 +530,8 @@ final class DualSparklineView: NSView {
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
 
-        let maxP = primaryPoints.filter(\.isFinite).max() ?? 0
-        let maxS = secondaryPoints.filter(\.isFinite).max() ?? 0
-        let maxValue = max(autoScaleFloor, max(maxP, maxS)) * 1.12
+        let maxValue = chartCeiling(
+            values: primaryPoints + secondaryPoints, floor: autoScaleFloor)
 
         // Ceiling scale line + scale label (e.g. "20 KB/s"). It is
         // dashed normally; under Differentiate Without Color the
@@ -503,7 +556,7 @@ final class DualSparklineView: NSView {
         context.addLine(to: CGPoint(x: width - 4, y: padBottom))
         context.strokePath()
 
-        let scaleText = formatRate(maxValue) as NSString
+        let scaleText = ceilingLabel(formatRate(maxValue)) as NSString
         let scaleAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
             .foregroundColor: Theme.secondaryText,
@@ -517,28 +570,40 @@ final class DualSparklineView: NSView {
                         withAttributes: scaleAttrs)
         }
 
-        let step = width / CGFloat(Self.historyLength - 1)
+        let plotRight = width - 3
+        let step = (plotRight - 3) / CGFloat(Self.historyLength - 1)
 
-        // Subtle dashed placeholder on the unfilled left side while history collects.
+        // Dashed placeholder based on the first finite point of either
+        // series, at mid-height: all-gap history shows no fake zero
+        // baseline, and unmeasured samples do not count as filled.
+        let firstFinite = [firstFiniteIndex(primaryPoints),
+                           firstFiniteIndex(secondaryPoints)]
+            .compactMap { $0 }.min()
         let sampleCount = max(primaryPoints.count, secondaryPoints.count)
-        let startX = sampleCount <= 1 ? width : max(4, width - CGFloat(sampleCount - 1) * step)
+        let startX: CGFloat
+        if let firstFinite, sampleCount > 1 {
+            startX = plotRight - CGFloat(sampleCount - 1 - firstFinite) * step
+        } else {
+            startX = 0
+        }
         if startX > 16 {
             context.saveGState()
             context.setStrokeColor(primaryColor.withAlphaComponent(
                 Theme.contrastAlpha(normal: 0.24, increased: 0.48)).cgColor)
             context.setLineWidth(1.0)
             context.setLineDash(phase: 0, lengths: [2.5, 3.0])
-            context.move(to: CGPoint(x: 4, y: padBottom))
-            context.addLine(to: CGPoint(x: startX, y: padBottom))
+            let placeholderY = padBottom + usableHeight * 0.5
+            context.move(to: CGPoint(x: 4, y: placeholderY))
+            context.addLine(to: CGPoint(x: startX, y: placeholderY))
             context.strokePath()
             context.restoreGState()
         }
 
         drawSeries(primaryPoints, color: primaryColor, maxValue: maxValue,
-                   width: width, step: step, padBottom: padBottom,
+                   width: plotRight, step: step, padBottom: padBottom,
                    usableHeight: usableHeight, dashed: false, in: context)
         drawSeries(secondaryPoints, color: secondaryColor, maxValue: maxValue,
-                   width: width, step: step, padBottom: padBottom,
+                   width: plotRight, step: step, padBottom: padBottom,
                    usableHeight: usableHeight,
                    dashed: Theme.differentiateWithoutColor, in: context)
     }
@@ -568,7 +633,16 @@ final class DualSparklineView: NSView {
             else if result[result.count - 1].isEmpty { result[result.count - 1].append(point) }
             else { result[result.count - 1].append(point) }
         }
-        for segment in segments where segment.count >= 2 {
+        for segment in segments {
+            if segment.count == 1 {
+                let only = segment[0]
+                let r: CGFloat = 2.2
+                context.setFillColor(color.cgColor)
+                context.fillEllipse(in: CGRect(x: only.x - r, y: only.y - r,
+                                               width: r * 2, height: r * 2))
+                continue
+            }
+            guard segment.count >= 2 else { continue }
             let path = CGMutablePath()
             path.move(to: segment[0])
             for point in segment.dropFirst() { path.addLine(to: point) }
@@ -583,9 +657,11 @@ final class DualSparklineView: NSView {
             context.addPath(path)
             context.strokePath()
             context.restoreGState()
-            if dashed, let last = segment.last {
-                // A live-edge marker reinforces the dashed series at the
-                // newest sample without relying on its color.
+            if dashed, values.last?.isFinite == true,
+               segment.last?.x == width, let last = segment.last {
+                // Live-edge marker only (not every segment end): it
+                // reinforces the dashed series at the newest sample
+                // without relying on its color.
                 let r: CGFloat = 2.4
                 context.setFillColor(color.cgColor)
                 context.fillEllipse(in: CGRect(x: last.x - r, y: last.y - r,

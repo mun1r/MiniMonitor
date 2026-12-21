@@ -57,9 +57,11 @@ final class DashboardViewController: NSViewController {
     private var powerSubLabel: NSTextField!
 
     private var processDrawer: NSStackView!
+    private var processStatusLabel: NSTextField!
     private var cpuRows: [ProcessRow] = []
     private var ramRows: [ProcessRow] = []
     private var focusModalityMonitor: Any?
+    private var focusTransferGeneration = 0
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -75,9 +77,21 @@ final class DashboardViewController: NSViewController {
     /// visible height; only the body scrolls when capped.
     var preferredContentSizeForPopover: NSSize {
         if !isViewLoaded { _ = view }
+        view.needsLayout = true
         view.layoutSubtreeIfNeeded()
         let headerHeight = ceil(headerStack.fittingSize.height)
-        let bodyHeight = ceil(docView.fittingSize.height)
+        // Measure the visible body stack directly: the scroll view's
+        // document view can retain the previous page's frame height,
+        // which left the short Network page in a tall popover.
+        let visibleBody = currentPage == .overview
+            ? overviewBody : detailContainer
+        visibleBody?.needsLayout = true
+        visibleBody?.layoutSubtreeIfNeeded()
+        let bodyHeight = ceil(visibleBody?.fittingSize.height ?? 0)
+        if docView.frame.height != bodyHeight {
+            docView.setFrameSize(NSSize(width: innerWidth + 32,
+                                        height: bodyHeight))
+        }
         let footerHeight = ceil(footerStack.fittingSize.height)
         return NSSize(width: innerWidth + 32,
                       height: 9 + headerHeight + 6 + bodyHeight + 6
@@ -120,7 +134,6 @@ final class DashboardViewController: NSViewController {
             action: #selector(backClicked))
         backButton.isBordered = false
         backButton.imagePosition = .imageLeading
-        backButton.imageHugsTitle = true
         backButton.font = .systemFont(ofSize: 11.5, weight: .medium)
         backButton.horizontalPadding = 7
         backButton.verticalPadding = 3
@@ -139,7 +152,6 @@ final class DashboardViewController: NSViewController {
             action: #selector(toggleProcessesClicked))
         listButton.isBordered = false
         listButton.imagePosition = .imageLeading
-        listButton.imageHugsTitle = true
         listButton.font = .systemFont(ofSize: 11, weight: .medium)
         listButton.horizontalPadding = 7
         listButton.verticalPadding = 3
@@ -155,13 +167,13 @@ final class DashboardViewController: NSViewController {
         // Matches storageSection's 6 pt gap + 8 pt chevron so right edges align vertically.
         let systemContentWidth = innerWidth - 14
         let cpuLine = compactSparklineLine(icon: "cpu", color: Theme.cpu, title: "CPU",
-                                           value: "0%", width: systemContentWidth,
+                                           value: "N/A", width: systemContentWidth,
                                            valueLabel: &cpuValueLabel, chart: &cpuChart)
         let gpuLine = compactSparklineLine(icon: "cube", color: Theme.gpu, title: "GPU",
-                                           value: "0%", width: systemContentWidth,
+                                           value: "N/A", width: systemContentWidth,
                                            valueLabel: &gpuValueLabel, chart: &gpuChart)
         let memLine = compactSparklineLine(icon: "memorychip", color: Theme.memory, title: "Memory",
-                                           value: "0.0 / 16 GB", width: systemContentWidth,
+                                           value: "N/A", width: systemContentWidth,
                                            valueLabel: &memValueLabel, chart: &memChart)
         let systemLines = makeStack([cpuLine, gpuLine, memLine],
                                     orientation: .vertical, alignment: .leading, spacing: 5)
@@ -170,6 +182,9 @@ final class DashboardViewController: NSViewController {
         ) { [weak self] in
             self?.showPage(.system)
         }
+        // Subtle resting background groups CPU/GPU/Memory as one
+        // clickable section (one chevron, not three).
+        systemSection.showsRestingBackground = true
         systemSection.setAccessibilityLabel("System details")
         systemSection.setAccessibilityHelp("Opens CPU, GPU, memory, and temperature details")
         systemSection.setAccessibilityValue("CPU, GPU, and memory status unavailable")
@@ -179,7 +194,7 @@ final class DashboardViewController: NSViewController {
         let netTitle = makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))
         netTitle.translatesAutoresizingMaskIntoConstraints = false
         netTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        netValueLabel = makeLabel("↓ 0 B/s · ↑ 0 B/s", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        netValueLabel = makeLabel("Network N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         netSubLabel = makeLabel("Checking…", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
                                 color: Theme.secondaryText)
         let netTextCol = makeStack([netValueLabel, netSubLabel],
@@ -198,7 +213,7 @@ final class DashboardViewController: NSViewController {
         let diskTitle = makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))
         diskTitle.translatesAutoresizingMaskIntoConstraints = false
         diskTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        diskValueLabel = makeLabel("0 GB free", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        diskValueLabel = makeLabel("Disk N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         let diskLeft = makeStack([diskIcon, diskTitle, diskValueLabel],
                                  orientation: .horizontal, alignment: .centerY, spacing: 6)
 
@@ -221,7 +236,7 @@ final class DashboardViewController: NSViewController {
         // 4: Compact Power & Thermal row -> Power detail
         powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 12.5)
         powerValueLabel = makeLabel("Power --W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .bold))
-        powerSubLabel = makeLabel("--°C · Normal", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+        powerSubLabel = makeLabel("--°C · Unknown", font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular),
                                   color: Theme.secondaryText)
         let powerLeft = makeStack([powerIcon, powerValueLabel, powerSubLabel],
                                   orientation: .horizontal, alignment: .centerY, spacing: 5)
@@ -241,8 +256,14 @@ final class DashboardViewController: NSViewController {
         processColumns.translatesAutoresizingMaskIntoConstraints = false
         processColumns.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
-        processDrawer = makeStack([makeDivider(), processColumns],
-                                  orientation: .vertical, alignment: .leading, spacing: 5)
+        processStatusLabel = makeLabel(
+            "Your processes · collecting…",
+            font: .systemFont(ofSize: 10, weight: .medium),
+            color: Theme.secondaryText)
+        processStatusLabel.setAccessibilityLabel("Top processes status")
+        processDrawer = makeStack(
+            [makeDivider(), processStatusLabel, processColumns],
+            orientation: .vertical, alignment: .leading, spacing: 5)
         processDrawer.isHidden = true
 
         // Footer
@@ -253,7 +274,6 @@ final class DashboardViewController: NSViewController {
             action: #selector(activityMonitorClicked))
         activityButton.isBordered = false
         activityButton.imagePosition = .imageLeading
-        activityButton.imageHugsTitle = true
         activityButton.font = .systemFont(ofSize: 11.5)
         activityButton.contentTintColor = Theme.secondaryText
         activityButton.toolTip = "Open Activity Monitor"
@@ -524,11 +544,20 @@ final class DashboardViewController: NSViewController {
         ) { [weak self] event in
             guard let self, event.window === self.view.window else { return event }
             KeyboardFocusVisibility.isKeyboard = event.type == .keyDown
+            if event.type == .keyDown, event.keyCode == 48 {
+                // Tab after a programmatic transfer was scheduled:
+                // the user is navigating, do not steal focus back.
+                self.focusTransferGeneration += 1
+            }
             self.refreshFocusRingVisibility()
+            let flags = event.modifierFlags
             if event.type == .keyDown,
                self.currentPage != .overview,
-               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-               event.charactersIgnoringModifiers == "[" {
+               isBackShortcut(command: flags.contains(.command),
+                              shift: flags.contains(.shift),
+                              option: flags.contains(.option),
+                              control: flags.contains(.control),
+                              characters: event.charactersIgnoringModifiers) {
                 self.showPage(.overview)
                 return nil
             }
@@ -672,8 +701,10 @@ final class DashboardViewController: NSViewController {
             } else {
                 target = backButton
             }
+            let generation = focusTransferGeneration
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.currentPage == page,
+                      self.focusTransferGeneration == generation,
                       let window = self.view.window else { return }
                 window.makeFirstResponder(target)
             }
@@ -737,7 +768,8 @@ final class DashboardViewController: NSViewController {
         let pressure = m.memoryPressureText
         memValueLabel.setText(m.memoryAvailable
             ? format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB) : "N/A")
-        memValueLabel.setColor(!m.memoryAvailable ? Theme.secondaryText
+        memValueLabel.setColor(!m.memoryAvailable || pressure == "Unknown"
+            ? Theme.secondaryText
             : pressure == "Critical" ? Theme.hot
             : pressure == "Warning" ? Theme.warn : .labelColor)
         memChart.update(values: m.memPoints)
@@ -748,9 +780,10 @@ final class DashboardViewController: NSViewController {
                 + (m.memoryAvailable ? ", pressure \(pressure)" : ""))
 
         // Network
-        netValueLabel.setText(m.networkAvailable
-            ? "↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))"
-            : "Network N/A")
+        netValueLabel.setText(!m.networkAvailable ? "Network N/A"
+            : m.networkRateAvailable
+                ? "↓ \(formatRate(m.netInBps)) · ↑ \(formatRate(m.netOutBps))"
+                : "Rate N/A · \(networkUnavailableLabel(m.networkUnavailableReason))")
         var netParts: [String] = []
         if m.ethConnected {
             let spd = m.ethLinkSpeedBps > 0 ? " \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
@@ -759,15 +792,19 @@ final class DashboardViewController: NSViewController {
         if m.wifiConnected {
             netParts.append("Wi-Fi \(m.wifiRSSI) dBm")
         }
-        netSubLabel.setText(!m.networkIPAvailable
+        netSubLabel.setText(!m.networkIPLookupAvailable
             ? "Address lookup failed"
+            : !m.networkHasIPv4 && netParts.isEmpty
+                ? "No IPv4 address"
             : netParts.isEmpty
                 ? (m.wifiPowerOn ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet")
                 : netParts.joined(separator: " · "))
         networkSection.setAccessibilityValueIfChanged(
-            m.networkAvailable
-                ? "Download \(formatRate(m.netInBps)), upload \(formatRate(m.netOutBps)), \(netSubLabel.stringValue)"
-                : "Network counters unavailable, \(netSubLabel.stringValue)")
+            !m.networkAvailable
+                ? "Network counters unavailable, \(netSubLabel.stringValue)"
+                : m.networkRateAvailable
+                    ? "Download \(formatRate(m.netInBps)), upload \(formatRate(m.netOutBps)), \(netSubLabel.stringValue)"
+                    : "Network rate unavailable, \(networkUnavailableLabel(m.networkUnavailableReason)), \(netSubLabel.stringValue)")
 
         // Storage
         diskValueLabel.setText(m.diskAvailable ? format("%.0f GB free", m.diskFreeGB) : "Disk N/A")
@@ -801,9 +838,25 @@ final class DashboardViewController: NSViewController {
                 : "Power unavailable, SMC System and SoC package readings unavailable")
                 + ", " + powerSubLabel.stringValue)
 
-        // Top processes drawer
+        // Top processes drawer: scope is honest (real UID unless
+        // root), CPU ranking waits for a valid delta, and an empty
+        // drawer always explains itself visually and to VoiceOver.
         if processesVisible {
-            updateRows(cpuRows, with: m.processesAvailable ? m.topCPUProcesses : []) { item in
+            let scope = m.processesScopeAllUsers
+                ? "All processes" : "Your processes"
+            let status: String
+            if !m.processesAvailable {
+                status = "\(scope) · sampling unavailable"
+            } else if !m.processCPURankingAvailable {
+                status = "\(scope) · CPU ranking collecting…"
+            } else if m.topCPUProcesses.isEmpty && m.topRAMProcesses.isEmpty {
+                status = "\(scope) · no processes found"
+            } else {
+                status = scope
+            }
+            processStatusLabel.setText(status)
+            processStatusLabel.setAccessibilityValue(status)
+            updateRows(cpuRows, with: m.processesAvailable && m.processCPURankingAvailable ? m.topCPUProcesses : []) { item in
                 (format("%.1f%%", item.cpuPercent),
                  item.cpuPercent >= 50 ? Theme.hot : Theme.cpu)
             }
@@ -823,9 +876,12 @@ final class DashboardViewController: NSViewController {
                     let wasFocused = view.window?.firstResponder === row.view
                     row.view.isHidden = true
                     if wasFocused {
+                        let generation = focusTransferGeneration
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.currentPage == .overview,
-                                  self.processesVisible else { return }
+                                  self.processesVisible,
+                                  self.focusTransferGeneration == generation
+                            else { return }
                             self.view.window?.makeFirstResponder(self.listButton)
                         }
                     }
@@ -862,6 +918,9 @@ private class PressableView: NSView {
     var onPress: (() -> Void)?
     var hoverCornerRadius: CGFloat = 6
     var hoverAlpha: CGFloat = 0.06
+    var showsRestingBackground = false {
+        didSet { updateHoverBackground() }
+    }
 
     private var hoverArea: NSTrackingArea?
     private var isHovering = false
@@ -1041,9 +1100,13 @@ private class PressableView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let alpha = Theme.increaseContrast
                 ? min(hoverAlpha * 2.2, 0.22) : hoverAlpha
+            let restingAlpha = Theme.contrastAlpha(normal: 0.035,
+                                                   increased: 0.09)
             layer?.backgroundColor = isHovering
                 ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
-                : NSColor.clear.cgColor
+                : showsRestingBackground
+                    ? NSColor.labelColor.withAlphaComponent(restingAlpha).cgColor
+                    : NSColor.clear.cgColor
         }
     }
 }
@@ -1281,7 +1344,7 @@ private final class ProcessRow {
         view.setAccessibilityValue("Unavailable")
         view.setAccessibilityHelp("Opens Activity Monitor")
 
-        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(rawValue: 1), for: .horizontal)
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1298,7 +1361,7 @@ private final class ProcessRow {
         view.addSubview(valueLabel)
         view.addSubview(chevronLabel)
         NSLayoutConstraint.activate([
-            view.heightAnchor.constraint(equalToConstant: 15),
+            view.heightAnchor.constraint(equalToConstant: 16.5),
             nameLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             nameLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -4),

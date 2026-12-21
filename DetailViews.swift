@@ -159,6 +159,7 @@ private func makeTempCard(icon: String, title: String, width: CGFloat)
         stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
     ])
     card.setAccessibilityLabel(title)
+    subLabel.toolTip = "med = representative-tier median · peak = raw hotspot peak"
     return (card, valueLabel, subLabel)
 }
 
@@ -230,7 +231,7 @@ final class SystemDetailView: NSView {
         cpuBar.fillColor = Theme.cpu
         cpuBar.setAccessibilityLabel("CPU utilization")
         cpuBar.accessibilityValueSuffix = "%"
-        cpuPctLabel = makeLabel("0.00%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
+        cpuPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
@@ -241,22 +242,22 @@ final class SystemDetailView: NSView {
         gpuBar.fillColor = Theme.gpu
         gpuBar.setAccessibilityLabel("GPU utilization")
         gpuBar.accessibilityValueSuffix = "%"
-        gpuPctLabel = makeLabel("0%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
+        gpuPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
         gpuPctLabel.alignment = .right
         gpuChart = SparklineView()
         gpuChart.lineColor = Theme.gpu
         gpuChart.showSpanBadge = false
         gpuChart.setAccessibilityLabel("GPU history")
 
-        pressureBadge = BadgePillView(text: "● Normal", fontSize: 10, textColor: Theme.good)
-        memTotalLabel = makeLabel("0.0 / 16 GB", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        pressureBadge = BadgePillView(text: "● Unknown", fontSize: 10, textColor: Theme.secondaryText)
+        memTotalLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         memTotalLabel.alignment = .right
 
-        let (appRow, appLbl) = makeKeyValueRow(key: "App", value: "0.0 GB", width: width)
-        let (wiredRow, wiredLbl) = makeKeyValueRow(key: "Wired", value: "0.0 GB", width: width)
-        let (compRow, compLbl) = makeKeyValueRow(key: "Compressed", value: "0.0 GB", width: width)
-        let (cacheRow, cacheLbl) = makeKeyValueRow(key: "Cached files", value: "0.0 GB", width: width)
-        let (swapRow, swapLbl) = makeKeyValueRow(key: "Swap used", value: "0 GB", width: width)
+        let (appRow, appLbl) = makeKeyValueRow(key: "App", value: "N/A", width: width)
+        let (wiredRow, wiredLbl) = makeKeyValueRow(key: "Wired", value: "N/A", width: width)
+        let (compRow, compLbl) = makeKeyValueRow(key: "Compressed", value: "N/A", width: width)
+        let (cacheRow, cacheLbl) = makeKeyValueRow(key: "Cached files", value: "N/A", width: width)
+        let (swapRow, swapLbl) = makeKeyValueRow(key: "Swap used", value: "N/A", width: width)
         memAppLabel = appLbl
         memWiredLabel = wiredLbl
         memCompLabel = compLbl
@@ -265,7 +266,7 @@ final class SystemDetailView: NSView {
 
         memChart = SparklineView()
         memChart.lineColor = Theme.memory
-        memChart.showSpanBadge = false
+        memChart.showSpanBadge = true
         memChart.setAccessibilityLabel("Memory history")
 
         uptimeLabel = makeLabel("Up for --", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
@@ -354,10 +355,13 @@ final class SystemDetailView: NSView {
             : m.pmu2Die.available ? format("PMU2 die %.0f°", m.pmu2Die.celsius)
             : "PMU tdie median")
         ssdTempLabel.setText(m.ssdTemp.available
-            ? m.ssdTemp.tempText : "-- °C · too few sensors")
+            ? m.ssdTemp.tempText
+            : m.ssdTemp.expectedCount > 0
+                ? "-- °C · too few sensors (\(m.ssdTemp.validCount)/\(m.ssdTemp.expectedCount))"
+                : "-- °C · unavailable")
 
         cpuBar.update(progress: m.cpuUsage / 100.0, available: m.cpuAvailable)
-        cpuPctLabel.setText(m.cpuAvailable ? format("%.2f%%", m.cpuUsage) : "N/A")
+        cpuPctLabel.setText(m.cpuAvailable ? format("%.1f%%", m.cpuUsage) : "N/A")
         cpuPctLabel.toolTip = m.cpuAvailable ? nil : "CPU counters unavailable"
         cpuChart.update(values: m.cpuPoints)
 
@@ -367,7 +371,8 @@ final class SystemDetailView: NSView {
         gpuChart.update(values: m.gpuPoints)
 
         let pressure = m.memoryAvailable ? m.memoryPressureText : "Unavailable"
-        let pColor: NSColor = !m.memoryAvailable ? Theme.secondaryText
+        let pColor: NSColor = !m.memoryAvailable || pressure == "Unknown"
+            ? Theme.secondaryText
             : pressure == "Critical" ? Theme.hot
             : pressure == "Warning" ? Theme.warn : Theme.good
         pressureBadge.label.setText("● \(pressure)")
@@ -450,6 +455,7 @@ private final class NetworkQualityRun {
     private let process: Process
     private let stdoutPipe: Pipe
     private let stderrPipe: Pipe
+    private let startedAt = Date()
     // NSLock rather than OSAllocatedUnfairLock: the state holds handler
     // closures, which are not Sendable.
     private let stateLock = NSLock()
@@ -469,6 +475,12 @@ private final class NetworkQualityRun {
 
     var currentStopReason: StopReason? {
         withState { $0.stopReason }
+    }
+
+    /// Age since creation, so an adopted run inherits the original
+    /// timeout deadline instead of restarting the 120 s clock.
+    var ageSeconds: TimeInterval {
+        Date().timeIntervalSince(startedAt)
     }
 
     func addFinishHandler(_ handler: @escaping (Outcome) -> Void) {
@@ -692,9 +704,12 @@ final class NetworkDetailView: NSView {
         let completedAt: Date
     }
     private static let retainedSpeedResultMaxAge: TimeInterval = 3600
+    private static let retainedSpeedResultLock = NSLock()
     private static var storedRetainedSpeedResult: RetainedSpeedResult?
     private static var retainedSpeedResult: RetainedSpeedResult? {
         get {
+            retainedSpeedResultLock.lock()
+            defer { retainedSpeedResultLock.unlock() }
             guard let result = storedRetainedSpeedResult else { return nil }
             if !mm_elapsed_within_window(
                 result.completedAt.timeIntervalSince1970,
@@ -705,7 +720,11 @@ final class NetworkDetailView: NSView {
             }
             return result
         }
-        set { storedRetainedSpeedResult = newValue }
+        set {
+            retainedSpeedResultLock.lock()
+            storedRetainedSpeedResult = newValue
+            retainedSpeedResultLock.unlock()
+        }
     }
 
     private var speedPhase: SpeedPhase = .idle
@@ -723,8 +742,8 @@ final class NetworkDetailView: NSView {
     private var lastWifiInterface = ""
 
     init(width: CGFloat) {
-        downValueLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
-        upValueLabel = makeLabel("0 B/s", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
+        downValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
+        upValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
 
         dualChart = DualSparklineView()
         dualChart.primaryColor = Theme.cpu
@@ -732,7 +751,7 @@ final class NetworkDetailView: NSView {
         dualChart.autoScaleFloor = 20_480.0
         dualChart.accessibilityBaseLabel = "Network throughput history"
 
-        let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "↓ 0 B  ↑ 0 B", width: width)
+        let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "N/A", width: width)
         sessionLabel = sessLbl
 
         ipEthLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
@@ -747,7 +766,6 @@ final class NetworkDetailView: NSView {
             action: nil)
         speedButton.isBordered = false
         speedButton.imagePosition = .imageLeading
-        speedButton.imageHugsTitle = true
         speedButton.font = .systemFont(ofSize: 11.5, weight: .medium)
         speedButton.contentTintColor = .labelColor
         speedButton.horizontalPadding = 8
@@ -827,10 +845,13 @@ final class NetworkDetailView: NSView {
     func update(with m: MMMonitorSnapshot) {
         lastEthInterface = m.ethInterfaceText
         lastWifiInterface = m.wifiInterfaceText
-        downValueLabel.setText(m.networkAvailable ? formatRate(m.netInBps) : "N/A")
-        upValueLabel.setText(m.networkAvailable ? formatRate(m.netOutBps) : "N/A")
-        downValueLabel.toolTip = m.networkAvailable
-            ? nil : "Network counters unavailable"
+        let rateOK = m.networkAvailable && m.networkRateAvailable
+        downValueLabel.setText(rateOK ? formatRate(m.netInBps) : "N/A")
+        upValueLabel.setText(rateOK ? formatRate(m.netOutBps) : "N/A")
+        downValueLabel.toolTip = !m.networkAvailable
+            ? "Network counters unavailable"
+            : m.networkRateAvailable ? nil
+            : "Rate unavailable: \(networkUnavailableLabel(m.networkUnavailableReason))"
         upValueLabel.toolTip = downValueLabel.toolTip
         dualChart.update(primary: m.netInPoints, secondary: m.netOutPoints)
         sessionLabel.setText(m.networkAvailable
@@ -842,7 +863,7 @@ final class NetworkDetailView: NSView {
             renderRetainedSpeedResult()
         }
 
-        if !m.networkIPAvailable {
+        if !m.networkIPLookupAvailable {
             // getifaddrs failed: one proven reason, not two duplicate
             // "IP unavailable" rows. Ethernet/Wi-Fi rows return when
             // the lookup succeeds again.
@@ -852,18 +873,26 @@ final class NetworkDetailView: NSView {
         } else {
             if m.ethConnected {
                 let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
-                ipEthLabel.setText("\(m.ethIPAddressText) (Ethernet\(speed))")
+                let ip = m.ethIPAddressText
+                ipEthLabel.setText(ip == "-" || ip.isEmpty
+                    ? "Ethernet · IPv4 unavailable"
+                    : "\(ip) (Ethernet\(speed))")
                 ipEthLabel.isHidden = false
             } else {
                 ipEthLabel.isHidden = true
             }
 
             if m.wifiConnected {
-                ipWifiLabel.setText("\(m.wifiIPAddressText) (Wi-Fi · \(m.wifiRSSI) dBm)")
+                let ip = m.wifiIPAddressText
+                ipWifiLabel.setText(ip == "-" || ip.isEmpty
+                    ? "Wi-Fi · IPv4 unavailable"
+                    : "\(ip) (Wi-Fi · \(m.wifiRSSI) dBm)")
                 ipWifiLabel.isHidden = false
             } else if !m.ethConnected {
-                ipWifiLabel.setText(m.wifiPowerOn
-                    ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet")
+                ipWifiLabel.setText(!m.networkHasIPv4 && m.wifiPowerOn
+                    ? "No IPv4 address"
+                    : m.wifiPowerOn
+                        ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet")
                 ipWifiLabel.isHidden = false
             } else {
                 ipWifiLabel.isHidden = true
@@ -920,7 +949,7 @@ final class NetworkDetailView: NSView {
             speedPhase = .idle
             renderSpeedButton()
             showIdleSpeedState("Launch failed",
-                               tooltip: Self.boundedDetail(error.localizedDescription))
+                               tooltip: boundedDetail(error.localizedDescription))
             return
         }
         scheduleSpeedTimeout(run: run, generation: generation)
@@ -964,6 +993,13 @@ final class NetworkDetailView: NSView {
 
     private func scheduleSpeedTimeout(run: NetworkQualityRun, generation: Int) {
         speedTimeoutWorkItem?.cancel()
+        // Adopted runs keep their original deadline: remaining time is
+        // 120 s minus the run's age, never a fresh 120 s.
+        let remaining = Self.speedTimeoutSeconds - run.ageSeconds
+        if remaining <= 0 {
+            cancelSpeedTest(reason: .timeout)
+            return
+        }
         let workItem = DispatchWorkItem { [weak self, weak run] in
             guard let self, let run, self.speedRun === run,
                   self.speedGeneration == generation,
@@ -971,7 +1007,7 @@ final class NetworkDetailView: NSView {
             self.cancelSpeedTest(reason: .timeout)
         }
         speedTimeoutWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.speedTimeoutSeconds,
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining,
                                       execute: workItem)
     }
 
@@ -1062,7 +1098,7 @@ final class NetworkDetailView: NSView {
 
     private func messageWithLast(_ state: String) -> String {
         guard let retained = Self.retainedSpeedResult else { return state }
-        return "\(state)\nlast \(retained.summary) · \(retainedAgeText(retained))"
+        return "\(state)\nlast \(retained.summary) · \(retainedAgeText(retained)) · \(retained.interfaceLabel)"
     }
 
     /// Idle label after a cancelled/failed run, or on reopen: the
@@ -1091,7 +1127,7 @@ final class NetworkDetailView: NSView {
         let age = retainedAgeText(retained)
         if let prefix = speedIdlePrefix {
             setSpeedMessage(
-                "\(prefix)\nlast \(retained.summary) · \(age)",
+                "\(prefix)\nlast \(retained.summary) · \(age) · \(retained.interfaceLabel)",
                 tooltip: speedIdleTooltip
                     ?? "Last successful speed test via \(retained.interfaceLabel), \(age)")
         } else {
@@ -1145,30 +1181,31 @@ final class NetworkDetailView: NSView {
         // The man page documents error_code/error_domain for a test that
         // could not complete; such a run is a failure even when the
         // process exits 0, and any partial fields are not a result.
-        if Self.jsonValuePresent(json["error_code"]) ||
-            Self.jsonValuePresent(json["error_domain"]) {
+        if jsonErrorFieldsProveFailure(code: json["error_code"],
+                                       domain: json["error_domain"]) {
             var text = "Failed"
-            if let code = Self.jsonNumber(json["error_code"]),
+            if let code = jsonNumber(json["error_code"]),
                code.isFinite, abs(code) <= 1_000_000 {
                 text = "Failed (error \(Int(code)))"
             }
             let domain = (json["error_domain"] as? String)
-                .flatMap(Self.boundedDetail)
+                .flatMap(boundedDetail)
             return SpeedClassification(text: text,
                                        tooltip: domain ?? stderrDetail,
                                        summary: nil)
         }
-        guard let dlBps = Self.jsonNumber(json["dl_throughput"]),
-              let ulBps = Self.jsonNumber(json["ul_throughput"]),
+        guard let dlBps = jsonNumber(json["dl_throughput"]),
+              let ulBps = jsonNumber(json["ul_throughput"]),
               mm_speed_test_throughputs_valid(dlBps, ulBps) else {
             return SpeedClassification(text: "Invalid output",
                                        tooltip: stderrDetail, summary: nil)
         }
-        let interface = Self.sanitizedInterfaceName(json["interface_name"])
+        let interface = sanitizedInterfaceName(json["interface_name"])
         let interfaceLabel = interface.map { friendlyInterfaceLabel($0) }
             ?? "interface unknown"
+        // Summary carries throughput only; the interface label is
+        // stored/rendered separately so retained text never duplicates it.
         let summary = "↓ \(formatMbpsValue(dlBps)) · ↑ \(formatMbpsValue(ulBps)) Mbps"
-            + " · \(interface ?? "unknown")"
         return SpeedClassification(
             text: "↓ \(formatMbpsValue(dlBps)) · ↑ \(formatMbpsValue(ulBps)) Mbps\n\(interfaceLabel)",
             tooltip: "networkQuality via \(interfaceLabel)",
@@ -1189,29 +1226,6 @@ final class NetworkDetailView: NSView {
         return name
     }
 
-    private static func jsonValuePresent(_ value: Any?) -> Bool {
-        guard let value else { return false }
-        return !(value is NSNull)
-    }
-
-    /// A JSON number as Double, rejecting booleans (which bridge to
-    /// NSNumber), strings, null, and missing values.
-    private static func jsonNumber(_ value: Any?) -> Double? {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID() else { return nil }
-        return number.doubleValue
-    }
-
-    private static func sanitizedInterfaceName(_ value: Any?) -> String? {
-        guard let raw = value as? String else { return nil }
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 32,
-              name.allSatisfy({ $0.isLetter || $0.isNumber ||
-                                $0 == "_" || $0 == "-" || $0 == "." })
-        else { return nil }
-        return name
-    }
-
     private static func stderrSnippet(
         _ outcome: NetworkQualityRun.Outcome) -> String? {
         let text = String(decoding: outcome.stderr, as: UTF8.self)
@@ -1224,11 +1238,7 @@ final class NetworkDetailView: NSView {
         return nil
     }
 
-    private static func boundedDetail(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return String(trimmed.prefix(200))
-    }
+
 }
 
 // MARK: - 3. Disk detail view (Usage + purgeable, Live I/O + session, NVMe SMART)
@@ -1261,7 +1271,7 @@ final class DiskDetailView: NSView {
     private let smartHoursLabel: NSTextField
 
     init(width: CGFloat) {
-        volumeNameLabel = makeLabel("Macintosh HD", font: .systemFont(ofSize: 13, weight: .semibold))
+        volumeNameLabel = makeLabel("Unknown volume", font: .systemFont(ofSize: 13, weight: .semibold))
         formatBadge = BadgePillView(text: "")
         formatBadge.isHidden = true
         locationBadge = BadgePillView(text: "")
@@ -1269,11 +1279,11 @@ final class DiskDetailView: NSView {
         usageBar = PillBarView()
         usageBar.fillColor = Theme.storage
         usageBar.setAccessibilityLabel("Storage usage")
-        usedPctLabel = makeLabel("0% used", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold))
-        availLabel = makeLabel("0 GB available", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+        usedPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold))
+        availLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         availLabel.alignment = .right
-        usedTotalLabel = makeLabel("0 GB / 0 GB", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
-        purgeableLabel = makeLabel("0 GB purgeable", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
+        usedTotalLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
+        purgeableLabel = makeLabel("Purgeable N/A", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
         purgeableLabel.alignment = .right
 
         readRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
@@ -1289,7 +1299,7 @@ final class DiskDetailView: NSView {
         ioTitleLabel = makeLabel("Live activity · all physical drives", font: .systemFont(ofSize: 11, weight: .semibold),
                                 color: Theme.secondaryText)
 
-        let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "↓ 0 B  ↑ 0 B", width: width)
+        let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "N/A", width: width)
         sessionIOLabel = sessLbl
 
         smartTitleLabel = makeLabel("SMART · Internal SSD", font: .systemFont(ofSize: 11, weight: .semibold),
@@ -1377,7 +1387,9 @@ final class DiskDetailView: NSView {
         availLabel.setText(m.diskAvailable ? format("%.0f GB available", m.diskFreeGB) : "N/A")
         usedTotalLabel.setText(m.diskAvailable
             ? format("%.0f GB / %.0f GB", m.diskUsedGB, m.diskTotalGB) : "N/A")
-        purgeableLabel.setText(m.diskAvailable ? format("%.1f GB purgeable", m.diskPurgeableGB) : "N/A")
+        purgeableLabel.setText(m.diskAvailable && m.diskPurgeableAvailable
+            ? format("%.1f GB purgeable", m.diskPurgeableGB)
+            : "Purgeable N/A")
 
         // Rate N/A is distinct from a measured 0 B/s; the title names
         // the proven reason (new baseline, drive-set change, counter
@@ -1420,7 +1432,8 @@ final class DiskDetailView: NSView {
             smartStatusLabel.setColor(m.smartStatusOK ? Theme.good : Theme.hot)
             smartWrittenLabel.setText(format("%.2f TB", m.smartTotalWrittenTB))
             smartReadLabel.setText(format("%.2f TB", m.smartTotalReadTB))
-            smartTempLabel.setText(m.smartTempC > 0 ? "\(m.smartTempC) °C" : "--")
+            smartTempLabel.setText(m.smartTempAvailable
+                ? "\(m.smartTempC) °C" : "--")
             smartWearLabel.setText("\(m.smartWearRemainingPercent)% · \(m.smartPercentageUsed)% used")
             smartSpareLabel.setText("\(m.smartAvailableSparePercent)% · threshold \(m.smartAvailableSpareThresholdPercent)%")
             smartMediaLabel.setText("\(m.smartMediaErrors)")
@@ -1505,7 +1518,7 @@ final class PowerDetailView: NSView {
         adapterValueLabel.alignment = .right
 
         let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM", width: width)
-        let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure", value: "Normal", width: width)
+        let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure", value: "Unknown", width: width)
         fanValueLabel = fanLbl
         thermalValueLabel = thermLbl
 
@@ -1560,27 +1573,32 @@ final class PowerDetailView: NSView {
             : "SMC System and SoC package readings unavailable"
         historyLabel.setText(m.powerHistoryLabel)
         powerChart.setAccessibilityLabel(
-            m.powerHistoryLabel + ", thermal pressure "
+            m.powerHistoryLabel + ", color shows thermal pressure "
+                + "when each point was sampled, currently "
                 + Theme.thermalStatus(thermalState).label)
-        powerChart.update(values: m.powerPoints)
+        powerChart.update(
+            values: m.powerPoints,
+            pointColors: m.powerThermalStates.map {
+                Theme.powerHistoryColor(thermalRawValue: $0)
+            })
 
-        breakdownTitleLabel.setText(m.hasSystemPower
-            ? "SoC breakdown" : "SoC breakdown · unavailable")
-        breakdownTitleLabel.toolTip = m.hasSystemPower ? nil
-            : "SoC package reading unavailable or implausible; not shown as 0 W"
-        if m.hasSystemPower {
-            socTotalLabel.setText(format("%.2f W", m.systemPowerW))
-            cpuPowerLabel.setText(format("%.2f W", m.cpuPowerW))
-            gpuPowerLabel.setText(format("%.2f W", m.gpuPowerW))
-            anePowerLabel.setText(format("%.2f W", m.anePowerW))
-            dramPowerLabel.setText(format("%.2f W", m.dramPowerW))
-        } else {
-            socTotalLabel.setText("--")
-            cpuPowerLabel.setText("--")
-            gpuPowerLabel.setText("--")
-            anePowerLabel.setText("--")
-            dramPowerLabel.setText("--")
-        }
+        breakdownTitleLabel.setText(m.hasSoCBreakdown
+            ? "SoC breakdown"
+            : m.hasSoCPackagePower
+                ? "SoC breakdown · partial"
+                : "SoC breakdown · unavailable")
+        breakdownTitleLabel.toolTip = m.hasSoCBreakdown ? nil
+            : "Missing components are unavailable, never shown as 0 W"
+        socTotalLabel.setText(m.hasSoCPackagePower
+            ? format("%.2f W", m.socPackagePowerW) : "--")
+        cpuPowerLabel.setText(m.hasCPUPower
+            ? format("%.2f W", m.cpuPowerW) : "--")
+        gpuPowerLabel.setText(m.hasGPUPower
+            ? format("%.2f W", m.gpuPowerW) : "--")
+        anePowerLabel.setText(m.hasANEPower
+            ? format("%.2f W", m.anePowerW) : "--")
+        dramPowerLabel.setText(m.hasDRAMPower
+            ? format("%.2f W", m.dramPowerW) : "--")
 
         adapterSublabel.setText(m.adapterPowerLabel)
         adapterValueLabel.toolTip = m.hasAdapterPower ? nil

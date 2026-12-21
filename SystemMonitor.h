@@ -15,6 +15,7 @@ extern "C" {
 #define MM_PROC_NAME_MAX  64
 
 typedef enum {
+    MMMemoryPressureUnknown  = 0,
     MMMemoryPressureNormal   = 1,
     MMMemoryPressureWarning  = 2,
     MMMemoryPressureCritical = 4,
@@ -83,7 +84,10 @@ typedef struct {
 
     // Network (64-bit NET_RT_IFLIST2)
     bool   networkAvailable;
-    bool   networkIPAvailable;
+    bool   networkRateAvailable;
+    int    networkUnavailableReason; // MM_NETWORK_REASON_*
+    bool   networkIPLookupAvailable; // getifaddrs succeeded
+    bool   networkHasIPv4;           // a usable IPv4 address exists
     char   netInterface[32];
     char   netIPAddress[64];
     // Best Ethernet interface with an IPv4 address, whether or not it is
@@ -134,6 +138,7 @@ typedef struct {
     double   diskUsedGB;
     double   diskTotalGB;
     double   diskFreeGB;
+    bool     diskPurgeableAvailable;
     double   diskPurgeableGB;
     double   diskPercent;
     double   diskReadBps;
@@ -146,6 +151,7 @@ typedef struct {
     bool     hasSmart;
     int      smartUnavailableReason; // MM_SMART_REASON_* when !hasSmart
     bool     smartStatusOK;
+    bool     smartTempAvailable;
     char     smartModel[64];
     int      smartCriticalWarning;
     double   smartTotalWrittenTB;
@@ -165,8 +171,18 @@ typedef struct {
     // powerHistorySource is MM_POWER_SOURCE_* for the chart points below;
     // it can differ from the current headline source while the locked
     // history source is failing but has not yet reached the relock bound.
-    bool   hasSystemPower;
-    double systemPowerW;
+    // SoC package power (IOReport/CLPC), NOT whole-system power: the
+    // SMC PSTR field below is the whole-system reading. The package
+    // can be available without a complete component breakdown; each
+    // component carries its own availability so a missing rail is
+    // shown as unavailable, never invented as 0 W.
+    bool   hasSoCPackagePower;
+    double socPackagePowerW;
+    bool   hasSoCBreakdown;
+    bool   hasCPUPower;
+    bool   hasGPUPower;
+    bool   hasANEPower;
+    bool   hasDRAMPower;
     double cpuPowerW;
     double gpuPowerW;
     double anePowerW;
@@ -178,6 +194,10 @@ typedef struct {
     int    powerHistorySource;
     int    powerHistoryCount;
     double powerHistory[MM_HISTORY_LEN];
+    // ProcessInfo.ThermalState raw value at each history point, so
+    // chart color describes the state when the point was sampled,
+    // not the state at redraw time. -1 = unknown (gap points).
+    int    powerHistoryThermalStates[MM_HISTORY_LEN];
 
     // Thermal. Sensor mapping measured on this Mac mini M4 (SMC key + IOHID
     // probe, idle/gpu/disk/cpu phases): one representation tier per card,
@@ -197,8 +217,13 @@ typedef struct {
     double fanRPM;
     double fanMaxRPM;
 
-    // Optional Top Processes (only sampled when user expands drawer)
+    // Optional Top Processes (only sampled when user expands drawer).
+    // Scope is the real UID unless running as root; the CPU ranking is
+    // unavailable until a valid delta exists (first sample, wake, or
+    // an out-of-window interval), while the memory ranking can show.
     bool          processesAvailable;
+    bool          processCPURankingAvailable;
+    bool          processesScopeAllUsers;
     int           topCPUCount;
     MMProcessItem topCPU[MM_MAX_TOP_PROCS];
     int           topRAMCount;
@@ -227,11 +252,16 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
                             double tx_rate_mbps,
                             const char *iface_name);
 
-void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSnapshot *out_snap);
+// thermal_state_raw is ProcessInfo.ThermalState.rawValue sampled by
+// Swift at dispatch time; it is recorded with each power-history point.
+void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
+                             int thermal_state_raw,
+                             MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_full(MMSystemMonitor *m,
                             bool force_all,
                             bool include_processes,
                             bool push_history,
+                            int thermal_state_raw,
                             MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
@@ -243,8 +273,17 @@ void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_sn
 double mm_clamp(double v, double lo, double hi);
 void mm_history_push(double *arr, int *count, double value);
 int mm_natural_cmp(const char *a, const char *b);
+// Joules per unit, or -1 for an unknown/absent unit label: an unknown
+// scale is never guessed (it could be off by orders of magnitude).
 double mm_energy_unit_scale(const char *unit);
 int mm_ioreport_channel_kind(const char *name);
+// Required-component validation for one IOReport source. saw[] is
+// indexed by mm_ioreport_channel_kind (1 CPU, 2 GPU, 3 ANE, 4 DRAM,
+// 5 GPU fallback, 6 package, 7 DCS). A breakdown needs CPU, GPU
+// (either rail), ANE, and DRAM; a package-only reading needs the
+// package rail. Missing components are unavailable, never 0 W.
+bool mm_ioreport_breakdown_complete(const bool saw[8]);
+bool mm_ioreport_package_available(const bool saw[8]);
 // AppleCLPC aggregate energy report IDs for the standard M4 (T8132) on
 // macOS 27, in CPU/GPU/ANE/DRAM/DCS/package order. False for any other
 // driver or OS major version: unknown counters are never guessed.
@@ -424,7 +463,8 @@ void mm_format_uptime(double seconds, char *buf, size_t len);
 // input reads as "-".
 void mm_format_link_speed(double bits_per_second, char *buf, size_t len);
 // ProcessInfo.ThermalState raw value (nominal 0, fair 1, serious 2,
-// critical 3) as a label; unknown values read as "Normal".
+// critical 3) as a label; unknown values read as "Unknown", never a
+// guessed "Normal".
 const char *mm_thermal_state_label(int raw_state);
 double mm_nvme_data_units_to_tb(uint64_t lo, uint64_t hi);
 // Saturate a 128-bit NVMe counter (lo/hi words) to uint64_t.
@@ -437,6 +477,15 @@ int mm_smart_wear_remaining_percent(int percentage_used);
 bool mm_smart_status_ok(int critical_warning, int available_spare_percent,
                         int available_spare_threshold_percent,
                         int percentage_used, uint64_t media_errors);
+// Range/plausibility validation for one NVMe SMART log page: percent
+// fields must be 0..100 and an all-zero log is invalid data, not a
+// healthy drive. Temperature validity is separate (0 C is a real
+// reading when the Kelvin value is in range).
+bool mm_smart_log_is_valid(int available_spare_percent,
+                           int available_spare_threshold_percent,
+                           int percentage_used, int temperature_kelvin,
+                           bool any_counter_nonzero);
+bool mm_smart_temperature_is_valid(int temperature_kelvin);
 int mm_nvme_kelvin_to_celsius(int kelvin);
 
 // Why live disk I/O or its rate is unavailable. Only distinctions the
@@ -460,7 +509,74 @@ const char *mm_disk_io_unavailable_label(int reason);
 #define MM_SMART_REASON_NO_INTERNAL_SSD    3
 #define MM_SMART_REASON_AMBIGUOUS_INTERNAL 4
 #define MM_SMART_REASON_READ_FAILED        5
+#define MM_SMART_REASON_INVALID_DATA       6
 const char *mm_smart_unavailable_label(int reason);
+
+// Why the network rate is unavailable. Session totals stay valid
+// whenever the counter enumeration itself succeeded; only the rate
+// (and its chart point) is unavailable, never a fabricated 0 B/s.
+#define MM_NETWORK_REASON_NONE               0
+#define MM_NETWORK_REASON_BASELINE           1
+#define MM_NETWORK_REASON_INTERFACE_SET_CHANGED 2
+#define MM_NETWORK_REASON_COUNTER_RESET      3
+#define MM_NETWORK_REASON_INTERVAL_TOO_SHORT 4
+#define MM_NETWORK_REASON_INTERVAL_TOO_LONG  5
+#define MM_NETWORK_REASON_ENUMERATION_FAILED 6
+#define MM_NETWORK_REASON_NO_INTERFACE       7
+const char *mm_network_unavailable_label(int reason);
+
+// Per-interface network counter state (pure logic, unit-tested),
+// mirroring the disk I/O state machine: identity is interface index +
+// name, session segments finalize on removal/reset per direction, and
+// a rate is produced only for an unchanged selected set with no reset
+// and a 0.1..15 s interval. Wake/long gaps break rate continuity
+// without erasing session bytes.
+#define MM_MAX_NETWORK_INTERFACES 32
+
+typedef struct {
+    uint64_t identity; // index + name hash; 0 is invalid
+    uint64_t in_bytes;
+    uint64_t out_bytes;
+} MMNetworkInterfaceSample;
+
+typedef struct {
+    uint64_t identity;
+    uint64_t session_base_in;
+    uint64_t session_base_out;
+    uint64_t prev_in;
+    uint64_t prev_out;
+} MMNetworkInterfaceState;
+
+typedef struct {
+    MMNetworkInterfaceState interfaces[MM_MAX_NETWORK_INTERFACES];
+    int      interface_count;
+    uint64_t finalized_in_bytes;
+    uint64_t finalized_out_bytes;
+    bool     has_rate_baseline;
+    double   last_sample_uptime;
+    int      rate_unavailable_reason; // MM_NETWORK_REASON_*
+} MMNetworkState;
+
+typedef struct {
+    bool     available;
+    bool     rate_available;
+    int      unavailable_reason; // MM_NETWORK_REASON_*
+    double   in_bps;
+    double   out_bps;
+    uint64_t session_in_bytes;
+    uint64_t session_out_bytes;
+} MMNetworkResult;
+
+void mm_network_state_init(MMNetworkState *state);
+void mm_network_state_invalidate_rate(MMNetworkState *state);
+// Fold one selected-interface enumeration into the state. With
+// commit=false (popover-open warmup) the rate is computed against the
+// existing baseline without advancing it or adding session bytes, so
+// the next timer point still averages over its full interval.
+bool mm_network_state_update(MMNetworkState *state,
+                             const MMNetworkInterfaceSample *samples,
+                             int sample_count, double now_uptime,
+                             bool commit, MMNetworkResult *out_result);
 
 // Per-driver disk I/O state (pure logic, unit-tested). Identity is the
 // IORegistry entry ID of each IOBlockStorageDriver; counters are never
@@ -519,7 +635,26 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
                              double now_uptime, MMDiskIOResult *out_result);
 
 const char *mm_memory_pressure_label(MMMemoryPressure p);
+// kern.memorystatus_vm_pressure_level raw values are the enum values
+// above (1 Normal, 2 Warning, 4 Critical); anything else is Unknown,
+// never a guessed Normal.
+MMMemoryPressure mm_memory_pressure_from_raw(int32_t raw);
 const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi);
+
+// AppleSMC response acceptance (pure logic, unit-tested): the proven
+// contract on the target Mac is KERN_SUCCESS plus a zero SMC result
+// byte. The driver does not guarantee an echoed key or a full-size
+// output struct, so neither may be required.
+bool mm_smc_response_ok(bool kern_success, uint8_t result_byte);
+
+// NET_RT_IFLIST2 record validation (pure logic, unit-tested). The
+// dump interleaves large RTM_IFINFO2 records with much smaller
+// address/multicast records (ifa_msghdr/ifma_msghdr), which are
+// skipped by msglen; only an IFINFO2 record must be large enough to
+// hold if_msghdr2. A record whose msglen cannot advance within the
+// buffer is malformed and fails the whole enumeration.
+bool mm_network_record_is_valid(size_t remaining, size_t msglen,
+                                bool is_ifinfo2, size_t ifinfo2_size);
 
 // Temperature sensor mapping (pure logic, unit-tested). Group ids returned by
 // mm_temp_group_for_smc_key; MM_TEMP_GROUP_NONE means "not a mapped sensor"

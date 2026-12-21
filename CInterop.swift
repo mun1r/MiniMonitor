@@ -26,24 +26,28 @@ extension MMMonitorSnapshot {
     }
     var diskVolumeName: String {
         let name = cString(diskName)
-        return name.isEmpty ? "Macintosh HD" : name
+        return name.isEmpty ? "Unknown volume" : name
     }
     /// Root-volume format description; empty when unknown (badge omitted).
     var diskFormatText: String { cString(diskFormat) }
     /// Internal SSD model from SMART candidate metadata; never a serial.
     var smartModelText: String { cString(smartModel) }
 
-    var cpuPoints: [Double] { doubles(cpuHistory, count: cpuHistoryCount) }
-    var gpuPoints: [Double] { doubles(gpuHistory, count: gpuHistoryCount) }
-    var memPoints: [Double] { doubles(memHistory, count: memHistoryCount) }
-    var netInPoints: [Double] { doubles(netInHistory, count: netHistoryCount) }
-    var netOutPoints: [Double] { doubles(netOutHistory, count: netHistoryCount) }
-    var diskReadPoints: [Double] { doubles(diskReadHistory, count: diskIOHistoryCount) }
-    var diskWritePoints: [Double] { doubles(diskWriteHistory, count: diskIOHistoryCount) }
-    var powerPoints: [Double] { doubles(powerHistory, count: powerHistoryCount) }
+    var cpuPoints: [Double] { tupleElements(cpuHistory, count: cpuHistoryCount) }
+    var gpuPoints: [Double] { tupleElements(gpuHistory, count: gpuHistoryCount) }
+    var memPoints: [Double] { tupleElements(memHistory, count: memHistoryCount) }
+    var netInPoints: [Double] { tupleElements(netInHistory, count: netHistoryCount) }
+    var netOutPoints: [Double] { tupleElements(netOutHistory, count: netHistoryCount) }
+    var diskReadPoints: [Double] { tupleElements(diskReadHistory, count: diskIOHistoryCount) }
+    var diskWritePoints: [Double] { tupleElements(diskWriteHistory, count: diskIOHistoryCount) }
+    var powerPoints: [Double] { tupleElements(powerHistory, count: powerHistoryCount) }
+    /// ThermalState raw value per power-history point (-1 = gap).
+    var powerThermalStates: [Int32] {
+        tupleElements(powerHistoryThermalStates, count: powerHistoryCount)
+    }
 
-    var topCPUProcesses: [MMProcessItem] { processes(topCPU, count: topCPUCount) }
-    var topRAMProcesses: [MMProcessItem] { processes(topRAM, count: topRAMCount) }
+    var topCPUProcesses: [MMProcessItem] { tupleElements(topCPU, count: topCPUCount) }
+    var topRAMProcesses: [MMProcessItem] { tupleElements(topRAM, count: topRAMCount) }
 
     /// Shared headline-power presentation (source selection and label
     /// from the pure C logic in CoreHelpers.c). Menu bar,
@@ -52,8 +56,8 @@ extension MMMonitorSnapshot {
     var powerPresentation: PowerPresentation {
         PowerPresentation(mm_power_presentation(hasSmcSystemPower,
                                                 smcSystemPowerW,
-                                                hasSystemPower,
-                                                systemPowerW))
+                                                hasSoCPackagePower,
+                                                socPackagePowerW))
     }
 
     /// Visible label for the power chart's locked source and span. This
@@ -70,7 +74,9 @@ extension MMMonitorSnapshot {
     }
 
     var memoryPressureText: String {
-        guard let label = mm_memory_pressure_label(memoryPressure) else { return "Normal" }
+        guard let label = mm_memory_pressure_label(memoryPressure) else {
+            return "Unknown"
+        }
         return String(cString: label)
     }
 
@@ -124,42 +130,6 @@ extension MMProcessItem {
     var processName: String { cString(name) }
 }
 
-/// A C `char[N]` field (imported as a tuple of CChar) as a Swift String,
-/// bounded to `MemoryLayout<T>.size` even if the buffer lacks a NUL byte.
-private func cString<T>(_ tuple: T) -> String {
-    var tuple = tuple
-    return withUnsafeBytes(of: &tuple) { raw in
-        let length = raw.firstIndex(of: 0) ?? raw.count
-        return String(decoding: raw[..<length], as: UTF8.self)
-    }
-}
-
-/// A C `double[N]` history field (imported as a tuple) as a Swift array.
-private func doubles<T>(_ tuple: T, count: Int32) -> [Double] {
-    let capacity = MemoryLayout<T>.size / MemoryLayout<Double>.size
-    let count = max(0, min(Int(count), capacity))
-    guard count > 0 else { return [] }
-    var tuple = tuple
-    return withUnsafePointer(to: &tuple) { pointer in
-        pointer.withMemoryRebound(to: Double.self, capacity: count) {
-            Array(UnsafeBufferPointer(start: $0, count: count))
-        }
-    }
-}
-
-/// A C `MMProcessItem[N]` field (imported as a tuple) as a Swift array.
-private func processes<T>(_ tuple: T, count: Int32) -> [MMProcessItem] {
-    let capacity = MemoryLayout<T>.size / MemoryLayout<MMProcessItem>.size
-    let count = max(0, min(Int(count), capacity))
-    guard count > 0 else { return [] }
-    var tuple = tuple
-    return withUnsafePointer(to: &tuple) { pointer in
-        pointer.withMemoryRebound(to: MMProcessItem.self, capacity: count) {
-            Array(UnsafeBufferPointer(start: $0, count: count))
-        }
-    }
-}
-
 // MARK: - C formatters (single source of truth for rate/memory strings)
 
 func formatRate(_ bytesPerSecond: Double) -> String {
@@ -211,38 +181,6 @@ func formatProcessMemory(_ megabytes: Double) -> String {
     return String(cString: buffer)
 }
 
-// MARK: - Formatting helpers
-
-private let posixLocale = Locale(identifier: "en_US_POSIX")
-
-/// printf-style formatting with a fixed decimal separator, matching the
-/// snprintf output of the Objective-C version regardless of user locale.
-func format(_ format: String, _ arguments: CVarArg...) -> String {
-    String(format: format, locale: posixLocale, arguments: arguments)
-}
-
-// MARK: - Thread-safe flag
-
-/// A Bool that is written on the main thread and read on the sampler queue.
-/// Read once per sample tick, so a plain lock costs nothing measurable.
-final class AtomicFlag {
-    private var storage = false
-    private let lock = NSLock()
-
-    var value: Bool {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storage
-        }
-        set {
-            lock.lock()
-            storage = newValue
-            lock.unlock()
-        }
-    }
-}
-
 /// Short proven reason for unavailable disk I/O/rate (pure C label).
 func diskIOUnavailableLabel(_ reason: Int32) -> String {
     cLabel(mm_disk_io_unavailable_label(reason))
@@ -259,4 +197,9 @@ func formatAge(_ ageSeconds: TimeInterval) -> String {
     mm_format_age(ageSeconds, &buffer, buffer.count)
     buffer[buffer.count - 1] = 0
     return String(cString: buffer)
+}
+
+/// Short proven reason for unavailable network rate (pure C label).
+func networkUnavailableLabel(_ reason: Int32) -> String {
+    cLabel(mm_network_unavailable_label(reason))
 }

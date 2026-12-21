@@ -3,3 +3,5 @@ MiniMonitor.app/Contents/MacOS/
 MiniMonitor.app/Contents/_CodeSignature/
 *.o
 *.zip
+.MiniMonitor-build.*/
+.MiniMonitor-build.lock/
