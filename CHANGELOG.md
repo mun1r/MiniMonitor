@@ -29,7 +29,11 @@
   dual-chart secondary series dashed with a live-edge marker plus a
   pattern-aware VoiceOver label (ceiling becomes dotted); both react
   live via the workspace accessibility-display notification. Pure
-  timing/age/reason-label logic is unit-tested in C.
+  timing/age/reason-label logic is unit-tested in C. The menu-bar
+  item is more compact (11 pt icon hugging the title, 11.5 pt
+  monospaced-digit text, thin-space metric separators, tighter
+  reserved width) while keeping the Sys/SoC/Pwr source label and
+  expanding instead of truncating at 100% / 100°C / ≥10 W.
 
 - Atomic build, fatal sanitizers, broader pure-logic tests:
   `build.sh` now preflights tools/sources/skeleton, builds into a
