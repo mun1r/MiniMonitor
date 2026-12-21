@@ -20,9 +20,22 @@ final class SparklineView: NSView {
     var showSpanBadge = true {
         didSet { if showSpanBadge != oldValue { needsDisplay = true } }
     }
-    var accessibilityValueFormatter: ((Double) -> String)?
+    var accessibilityValueFormatter: ((Double) -> String)? {
+        didSet { refreshAccessibilityValue() }
+    }
 
     private var points: [Double] = []
+    private var lastAccessibilityValue: String?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        refreshAccessibilityValue()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        refreshAccessibilityValue()
+    }
 
     override var isOpaque: Bool { false }
     override func isAccessibilityElement() -> Bool { true }
@@ -30,18 +43,25 @@ final class SparklineView: NSView {
 
     func update(values: [Double]) {
         let clamped = Array(values.prefix(Self.historyLength))
-        guard clamped != points else { return }
+        let changed = clamped != points
         points = clamped
-        if let latest = clamped.last {
-            if latest.isFinite {
-                let text = accessibilityValueFormatter?(latest)
-                    ?? (autoScale ? formatRate(latest) : format("%.1f%%", latest))
-                setAccessibilityValue(text)
-            } else {
-                setAccessibilityValue("N/A")
-            }
+        // Always refresh: an empty/NaN history must not leave the
+        // previous finite value announced as current.
+        refreshAccessibilityValue()
+        if changed { needsDisplay = true }
+    }
+
+    private func refreshAccessibilityValue() {
+        let value: String
+        if let latest = points.last, latest.isFinite {
+            value = accessibilityValueFormatter?(latest)
+                ?? (autoScale ? formatRate(latest) : format("%.1f%%", latest))
+        } else {
+            value = "N/A"
         }
-        needsDisplay = true
+        guard value != lastAccessibilityValue else { return }
+        lastAccessibilityValue = value
+        setAccessibilityValue(value)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -191,6 +211,18 @@ final class CoreBarsView: NSView {
 
     private var values: [Double] = []
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityLabel("Per-core CPU utilization")
+        setAccessibilityValue("N/A")
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setAccessibilityLabel("Per-core CPU utilization")
+        setAccessibilityValue("N/A")
+    }
+
     override var isOpaque: Bool { false }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .levelIndicator }
@@ -278,24 +310,60 @@ final class PillBarView: NSView {
         didSet { if fillColor !== oldValue { needsDisplay = true } }
     }
 
-    var progress: Double = 0 {
+    /// Unit wording for VoiceOver, e.g. "% used" for storage and "%"
+    /// for CPU/GPU utilization. The bar itself is only a fraction.
+    var accessibilityValueSuffix = "% used" {
         didSet {
-            let clamped = min(max(progress, 0), 1)
-            if clamped != progress { progress = clamped }
-            let quantized = Int((clamped * 1000).rounded())
-            if quantized != lastQuantized {
-                lastQuantized = quantized
-                setAccessibilityValue(format("%.0f%% used", clamped * 100))
-                needsDisplay = true
-            }
+            lastQuantized = -1
+            refreshAccessibilityValue()
         }
     }
 
+    private(set) var progress: Double = 0
+    private var isValueAvailable = false
     private var lastQuantized = -1
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityValue("N/A")
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setAccessibilityValue("N/A")
+    }
 
     override var isOpaque: Bool { false }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .progressIndicator }
+
+    /// Unavailable is distinct from a measured 0%: the track draws empty
+    /// but VoiceOver announces N/A instead of a fabricated zero.
+    func update(progress newProgress: Double, available: Bool) {
+        let clamped = available && newProgress.isFinite
+            ? min(max(newProgress, 0), 1) : 0
+        let changed = clamped != progress || available != isValueAvailable
+        progress = clamped
+        isValueAvailable = available && newProgress.isFinite
+        refreshAccessibilityValue()
+        if changed { needsDisplay = true }
+    }
+
+    private func refreshAccessibilityValue() {
+        guard isValueAvailable else {
+            if lastQuantized != -1 {
+                lastQuantized = -1
+                setAccessibilityValue("N/A")
+            }
+            return
+        }
+        let quantized = Int((progress * 1000).rounded())
+        if quantized != lastQuantized {
+            lastQuantized = quantized
+            setAccessibilityValue(format("%.0f%@", progress * 100,
+                                         accessibilityValueSuffix))
+        }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -375,11 +443,26 @@ final class DualSparklineView: NSView {
     var autoScaleFloor: Double = 20_480.0 {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
-    var primaryLabel = "Down"
-    var secondaryLabel = "Up"
+    var primaryLabel = "Down" {
+        didSet { refreshAccessibilityValue() }
+    }
+    var secondaryLabel = "Up" {
+        didSet { refreshAccessibilityValue() }
+    }
 
     private var primaryPoints: [Double] = []
     private var secondaryPoints: [Double] = []
+    private var lastAccessibilityValue: String?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        refreshAccessibilityValue()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        refreshAccessibilityValue()
+    }
 
     override var isOpaque: Bool { false }
     override func isAccessibilityElement() -> Bool { true }
@@ -388,13 +471,24 @@ final class DualSparklineView: NSView {
     func update(primary: [Double], secondary: [Double]) {
         let p = Array(primary.prefix(Self.historyLength))
         let s = Array(secondary.prefix(Self.historyLength))
-        guard p != primaryPoints || s != secondaryPoints else { return }
+        let changed = p != primaryPoints || s != secondaryPoints
         primaryPoints = p
         secondaryPoints = s
-        let latestPrimary = p.last.flatMap { $0.isFinite ? formatRate($0) : nil } ?? "N/A"
-        let latestSecondary = s.last.flatMap { $0.isFinite ? formatRate($0) : nil } ?? "N/A"
-        setAccessibilityValue("\(primaryLabel) \(latestPrimary), \(secondaryLabel) \(latestSecondary)")
-        needsDisplay = true
+        refreshAccessibilityValue()
+        if changed { needsDisplay = true }
+    }
+
+    private func refreshAccessibilityValue() {
+        let latestPrimary = primaryPoints.last.flatMap {
+            $0.isFinite ? formatRate($0) : nil
+        } ?? "N/A"
+        let latestSecondary = secondaryPoints.last.flatMap {
+            $0.isFinite ? formatRate($0) : nil
+        } ?? "N/A"
+        let value = "\(primaryLabel) \(latestPrimary), \(secondaryLabel) \(latestSecondary)"
+        guard value != lastAccessibilityValue else { return }
+        lastAccessibilityValue = value
+        setAccessibilityValue(value)
     }
 
     override func viewDidChangeEffectiveAppearance() {

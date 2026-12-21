@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popoverSession = 0
     private var latestSnapshot: MMMonitorSnapshot?
     private var lastMenuTitle = ""
+    private var lastStatusAccessibilityValue = ""
 
     override init() {
         super.init()
@@ -59,6 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
             button.alignment = .center
             button.title = "0%"
+            button.toolTip = "MiniMonitor — click for system status, right-click for options"
+            button.setAccessibilityLabel("MiniMonitor")
+            button.setAccessibilityHelp("Opens the MiniMonitor popover. Right-click for options.")
+            button.setAccessibilityValue("CPU 0 percent")
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -343,6 +348,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 ? format(" %@ %.1fW", power.compactLabel, power.watts)
                 : " \(power.compactLabel) --W"
         }
+        // VoiceOver gets the expanded meaning of the compact title;
+        // the visible title itself is unchanged.
+        var accessibilityValue = snapshot.cpuAvailable
+            ? format("CPU %.0f percent", snapshot.cpuUsage)
+            : "CPU unavailable"
+        if detailedMenuBar {
+            if let cpuTemp {
+                accessibilityValue += format(", CPU hotspot %.0f degrees Celsius", cpuTemp)
+            }
+            accessibilityValue += power.available
+                ? format(", %@ power %.1f watts", power.label, power.watts)
+                : ", power unavailable"
+        }
+        if accessibilityValue != lastStatusAccessibilityValue {
+            lastStatusAccessibilityValue = accessibilityValue
+            statusItem.button?.setAccessibilityValue(accessibilityValue)
+        }
         guard title != lastMenuTitle else { return }
         lastMenuTitle = title
         updateStatusItemLength(for: title)
@@ -521,6 +543,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
+            // Defense in depth: Dashboard already closes the drawer and
+            // reports processes hidden before showing a detail page, but
+            // the sampler flag is forced off here too so no timer or
+            // warmup can request process syscalls for an invisible drawer.
+            if page != .overview {
+                self.includeProcesses.value = false
+                self.procWarmup?.cancel()
+                self.procWarmup = nil
+            }
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
             self.sampleAndRefresh(session: self.popoverSession) { monitor in
@@ -532,10 +563,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         viewController.onProcessesToggled = { [weak self] visible in
             guard let self else { return }
-            self.includeProcesses.value = visible
+            let shouldSample = visible && self.dashboard?.currentPage == .overview
+            self.includeProcesses.value = shouldSample
             self.procWarmup?.cancel()
             self.procWarmup = nil
-            guard self.isPopoverOpen, visible else { return }
+            guard self.isPopoverOpen, shouldSample else { return }
             let currentSession = self.popoverSession
             let flag = self.includeProcesses
             // Processes only: no chart point, no timer re-phasing.

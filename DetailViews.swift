@@ -190,10 +190,13 @@ final class SystemDetailView: NSView {
 
         cpuBar = PillBarView()
         cpuBar.fillColor = Theme.cpu
+        cpuBar.setAccessibilityLabel("CPU utilization")
+        cpuBar.accessibilityValueSuffix = "%"
         cpuPctLabel = makeLabel("0.00%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
+        cpuChart.setAccessibilityLabel("CPU history")
         coreBars = CoreBarsView()
         coreBars.setAccessibilityLabel("Per-core CPU utilization")
         cpuClusterLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
@@ -202,10 +205,13 @@ final class SystemDetailView: NSView {
 
         gpuBar = PillBarView()
         gpuBar.fillColor = Theme.gpu
+        gpuBar.setAccessibilityLabel("GPU utilization")
+        gpuBar.accessibilityValueSuffix = "%"
         gpuPctLabel = makeLabel("0%", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
         gpuPctLabel.alignment = .right
         gpuChart = SparklineView()
         gpuChart.lineColor = Theme.gpu
+        gpuChart.setAccessibilityLabel("GPU history")
 
         pressureBadge = BadgePillView(text: "● Normal", fontSize: 10, textColor: Theme.good)
         memTotalLabel = makeLabel("0.0 / 16 GB", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
@@ -224,6 +230,7 @@ final class SystemDetailView: NSView {
 
         memChart = SparklineView()
         memChart.lineColor = Theme.memory
+        memChart.setAccessibilityLabel("Memory history")
 
         uptimeLabel = makeLabel("Up for --", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
                                 color: Theme.secondaryText)
@@ -307,7 +314,7 @@ final class SystemDetailView: NSView {
             : "PMU tdie median")
         ssdTempLabel.setText(m.ssdTemp.tempText)
 
-        cpuBar.progress = m.cpuAvailable ? m.cpuUsage / 100.0 : 0
+        cpuBar.update(progress: m.cpuUsage / 100.0, available: m.cpuAvailable)
         cpuPctLabel.setText(m.cpuAvailable ? format("%.2f%%", m.cpuUsage) : "N/A")
         cpuChart.update(values: m.cpuPoints)
         let corePoints = m.cpuAvailable ? m.cpuCorePoints : []
@@ -320,7 +327,7 @@ final class SystemDetailView: NSView {
             cpuClusterLabel.setText(m.cpuAvailable ? "\(m.coreCount) cores" : "N/A")
         }
 
-        gpuBar.progress = m.gpuAvailable ? m.gpuUsage / 100.0 : 0
+        gpuBar.update(progress: m.gpuUsage / 100.0, available: m.gpuAvailable)
         gpuPctLabel.setText(m.gpuAvailable ? format("%.0f%%", m.gpuUsage) : "N/A")
         gpuChart.update(values: m.gpuPoints)
 
@@ -655,6 +662,7 @@ final class NetworkDetailView: NSView {
         dualChart.primaryColor = Theme.cpu
         dualChart.secondaryColor = Theme.good
         dualChart.autoScaleFloor = 20_480.0
+        dualChart.setAccessibilityLabel("Network throughput history")
 
         let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "↓ 0 B  ↑ 0 B", width: width)
         sessionLabel = sessLbl
@@ -1113,6 +1121,7 @@ final class DiskDetailView: NSView {
         locationBadge.isHidden = true
         usageBar = PillBarView()
         usageBar.fillColor = Theme.storage
+        usageBar.setAccessibilityLabel("Storage usage")
         usedPctLabel = makeLabel("0% used", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold))
         availLabel = makeLabel("0 GB available", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         availLabel.alignment = .right
@@ -1128,6 +1137,7 @@ final class DiskDetailView: NSView {
         ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
+        ioChart.setAccessibilityLabel("Disk I/O history, all physical drives")
 
         let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "↓ 0 B  ↑ 0 B", width: width)
         sessionIOLabel = sessLbl
@@ -1212,7 +1222,7 @@ final class DiskDetailView: NSView {
         formatBadge.isHidden = formatText.isEmpty
         locationBadge.label.setText(m.diskVolumeIsInternal ? "Internal" : "External")
         locationBadge.isHidden = !m.diskVolumeInternalKnown
-        usageBar.progress = m.diskAvailable ? m.diskPercent / 100.0 : 0
+        usageBar.update(progress: m.diskPercent / 100.0, available: m.diskAvailable)
         usageBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
         usedPctLabel.setText(m.diskAvailable ? format("%.0f%% used", m.diskPercent) : "N/A")
         availLabel.setText(m.diskAvailable ? format("%.0f GB available", m.diskFreeGB) : "N/A")

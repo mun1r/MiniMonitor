@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Accessibility activation and invisible process sampling: overview
+  section rows and top-process rows are now single VoiceOver buttons
+  with current metric labels/values that activate through
+  `accessibilityPerformPress()`, and are reachable by Full Keyboard
+  Access with a keyboard-only focus ring (none on mouse open/click)
+  and Space/Return activation
+  (key repeat does not retrigger). The Processes toggle announces
+  expanded/collapsed, the menu-bar status item has a tooltip, label,
+  help, and an expanded CPU/temperature/power accessibility value,
+  and detail charts/bars announce labeled values with correct units
+  (percent, B/s, source-labeled W, °C where shown), with N/A instead
+  of stale or fabricated-zero values for empty/NaN history and
+  unavailable bars. Entering any detail page closes the process
+  drawer and stops process sampling before the page is shown (the
+  sampler flag is also forced off and the process warmup cancelled
+  in AppDelegate); returning to overview does not reopen the drawer.
+
 - Setup retry and interface-cache expiry: transient setup failure at
   login or wake no longer disables a subsystem until relaunch.
   Sensor enumeration (all mapped IOHID families + SMC key set), the
