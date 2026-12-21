@@ -53,6 +53,13 @@
   output, so checkout after a build is no longer blocked and the
   marker cannot perpetuate its own `-dirty` suffix.
 
+- Overview Network and Power are one-line rows aligned with Storage:
+  the normal Eth/Wi-Fi summary and fan RPM/thermal Normal secondary
+  text moved to the detail pages (and remain in the rows'
+  accessibility values), Power gained the same fixed title column so
+  its value starts at the same x, and abnormal states stay visible in
+  the row (network counter/rate/address/connection reasons,
+  non-nominal thermal label beside the watts).
 - Power color now follows Apple's official `ProcessInfo.ThermalState`
   instead of wattage: nominal is neutral, fair is amber, and
   serious/critical are red for the overview/detail Power icon and the
@@ -60,7 +67,8 @@
   former 18/28 W UI load bands and the watt-derived severity field were
   removed, so a high watt reading alone no longer implies a thermal
   warning. Thermal-pressure text uses the same fair/serious/critical
-  color mapping and remains visible beside the wattage.
+  color mapping; on the overview it appears beside the wattage only
+  when non-nominal, and always on the Power detail page.
 
 - UX sticky chrome, state restore, unavailable reasons, and
   accessibility appearance: the popover header (Back/title/Processes)
