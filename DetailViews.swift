@@ -287,9 +287,8 @@ final class SystemDetailView: NSView {
         cpuTempLabel.setText(m.hasCpuTemp ? format("%.0f °C", m.cpuTempC) : "-- °C")
         if m.hasGpuTemp {
             gpuTempLabel.setText(format("%.0f °C", m.gpuTempC))
-        } else if m.hasCpuTemp {
-            gpuTempLabel.setText(format("%.0f °C", m.cpuTempC))
         } else {
+            // No GPU sensor: say so instead of duplicating the CPU value.
             gpuTempLabel.setText("-- °C")
         }
 
@@ -298,7 +297,7 @@ final class SystemDetailView: NSView {
         cpuChart.update(values: m.cpuPoints)
         let corePoints = m.cpuCorePoints
         coreBars.update(values: corePoints)
-        if corePoints.count >= 10 {
+        if corePoints.count == 10 {
             let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
             let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
             cpuClusterLabel.setText(format("E %.0f%% · P %.0f%%", effAvg, perfAvg))

@@ -194,12 +194,14 @@ final class CoreBarsView: NSView {
         guard bounds.width > 0, bounds.height > 0, !values.isEmpty,
               let context = NSGraphicsContext.current?.cgContext else { return }
 
-        let count = min(values.count, Self.totalCores)
-        let labelBand: CGFloat = 11
+        // 6E+4P layout only on the 10-core M4; other counts draw plain bars.
+        let isM4Layout = values.count == Self.totalCores
+        let count = values.count
+        let labelBand: CGFloat = isM4Layout ? 11 : 0
         let barHeight = max(bounds.height - labelBand, 8)
         let gap: CGFloat = 3
-        let clusterGap: CGFloat = 8
-        let barWidth = (bounds.width - gap * CGFloat(Self.totalCores - 1) - clusterGap) / CGFloat(Self.totalCores)
+        let clusterGap: CGFloat = isM4Layout ? 8 : 0
+        let barWidth = (bounds.width - gap * CGFloat(count - 1) - clusterGap) / CGFloat(count)
         guard barWidth > 0.5 else { return }
 
         let cornerX = min(2, barWidth * 0.5)
@@ -209,14 +211,16 @@ final class CoreBarsView: NSView {
             .font: NSFont.systemFont(ofSize: 8.5, weight: .semibold),
             .foregroundColor: Theme.secondaryText,
         ]
-        let pStartX = CGFloat(Self.effCount) * (barWidth + gap) + clusterGap
-        let labelY = barHeight + 1
-        ("E" as NSString).draw(at: CGPoint(x: 0, y: labelY), withAttributes: attrs)
-        ("P" as NSString).draw(at: CGPoint(x: pStartX, y: labelY), withAttributes: attrs)
+        if isM4Layout {
+            let pStartX = CGFloat(Self.effCount) * (barWidth + gap) + clusterGap
+            let labelY = barHeight + 1
+            ("E" as NSString).draw(at: CGPoint(x: 0, y: labelY), withAttributes: attrs)
+            ("P" as NSString).draw(at: CGPoint(x: pStartX, y: labelY), withAttributes: attrs)
+        }
 
         var x: CGFloat = 0
         for index in 0..<count {
-            if index == Self.effCount { x += clusterGap }
+            if isM4Layout && index == Self.effCount { x += clusterGap }
             let value = values[index]
             let track = CGRect(x: x, y: 0, width: barWidth, height: barHeight)
             context.setFillColor(NSColor.labelColor.withAlphaComponent(0.14).cgColor)

@@ -71,13 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
 
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.screensDidSleepNotification,
-                     NSWorkspace.willSleepNotification,
+        // Display sleep is NOT system sleep: sampling/history keep going.
+        for name in [NSWorkspace.willSleepNotification,
                      NSWorkspace.sessionDidResignActiveNotification] {
             workspaceCenter.addObserver(self, selector: #selector(handleSleep(_:)), name: name, object: nil)
         }
-        for name in [NSWorkspace.screensDidWakeNotification,
-                     NSWorkspace.didWakeNotification,
+        for name in [NSWorkspace.didWakeNotification,
                      NSWorkspace.sessionDidBecomeActiveNotification] {
             workspaceCenter.addObserver(self, selector: #selector(handleWake(_:)), name: name, object: nil)
         }
@@ -371,6 +370,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = menu.addItem(withTitle: "Open Activity Monitor",
                      action: #selector(openActivityMonitor), keyEquivalent: "")
         menu.addItem(.separator())
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let versionItem = menu.addItem(withTitle: "MiniMonitor \(version)",
+                                       action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
         _ = menu.addItem(withTitle: "Quit MiniMonitor",
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
