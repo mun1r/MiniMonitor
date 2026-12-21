@@ -635,7 +635,26 @@ bool mm_disk_io_state_update(MMDiskIOState *state,
                              double now_uptime, MMDiskIOResult *out_result);
 
 const char *mm_memory_pressure_label(MMMemoryPressure p);
+// kern.memorystatus_vm_pressure_level raw values are the enum values
+// above (1 Normal, 2 Warning, 4 Critical); anything else is Unknown,
+// never a guessed Normal.
+MMMemoryPressure mm_memory_pressure_from_raw(int32_t raw);
 const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi);
+
+// AppleSMC response acceptance (pure logic, unit-tested): the proven
+// contract on the target Mac is KERN_SUCCESS plus a zero SMC result
+// byte. The driver does not guarantee an echoed key or a full-size
+// output struct, so neither may be required.
+bool mm_smc_response_ok(bool kern_success, uint8_t result_byte);
+
+// NET_RT_IFLIST2 record validation (pure logic, unit-tested). The
+// dump interleaves large RTM_IFINFO2 records with much smaller
+// address/multicast records (ifa_msghdr/ifma_msghdr), which are
+// skipped by msglen; only an IFINFO2 record must be large enough to
+// hold if_msghdr2. A record whose msglen cannot advance within the
+// buffer is malformed and fails the whole enumeration.
+bool mm_network_record_is_valid(size_t remaining, size_t msglen,
+                                bool is_ifinfo2, size_t ifinfo2_size);
 
 // Temperature sensor mapping (pure logic, unit-tested). Group ids returned by
 // mm_temp_group_for_smc_key; MM_TEMP_GROUP_NONE means "not a mapped sensor"

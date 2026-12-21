@@ -1512,16 +1512,15 @@ static bool mm_smc_call(io_connect_t conn, MMSMCKeyData *in, MMSMCKeyData *out) 
     if (conn == 0 || !in || !out) return false;
     size_t out_sz = sizeof(*out);
     memset(out, 0, sizeof(*out));
-    if (IOConnectCallStructMethod(conn, 2, in, sizeof(*in), out, &out_sz) !=
-            KERN_SUCCESS ||
-        out_sz != sizeof(*out) || out->result != 0) {
-        return false;
-    }
-    // ReadKey/GetKeyInfo echo the requested key; a mismatched echo is a
-    // garbled response, not a reading. Key-by-index (8) returns the
-    // key itself, so it is exempt.
-    if (in->data8 != 8 && out->key != in->key) return false;
-    return true;
+    kern_return_t kr = IOConnectCallStructMethod(
+        conn, 2, in, sizeof(*in), out, &out_sz);
+    // Do not require out_sz == sizeof(*out) or an echoed key: the
+    // AppleSMC user client does not guarantee either, and requiring
+    // them rejected every temperature/fan/power read on the target
+    // Mac (PR #25 regression). KERN_SUCCESS + result byte is the
+    // contract the pre-PR code and the sensor probe both proved.
+    (void)out_sz;
+    return mm_smc_response_ok(kr == KERN_SUCCESS, out->result);
 }
 
 static bool mm_smc_get_key_info(io_connect_t conn, const char key_str[4],
@@ -2554,12 +2553,13 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
         m->snap.swapAvailable = false;
     }
 
-    int32_t pressure_raw = 1;
+    int32_t pressure_raw = 0;
     size_t pressure_sz = sizeof(pressure_raw);
-    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure_raw, &pressure_sz, NULL, 0) == 0) {
-        if (pressure_raw == MMMemoryPressureCritical)      m->snap.memoryPressure = MMMemoryPressureCritical;
-        else if (pressure_raw == MMMemoryPressureWarning)  m->snap.memoryPressure = MMMemoryPressureWarning;
-        else                                               m->snap.memoryPressure = MMMemoryPressureUnknown;
+    if (sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure_raw, &pressure_sz, NULL, 0) == 0 &&
+        pressure_sz == sizeof(pressure_raw)) {
+        m->snap.memoryPressure = mm_memory_pressure_from_raw(pressure_raw);
+    } else {
+        m->snap.memoryPressure = MMMemoryPressureUnknown;
     }
 
     if (push_history) {
@@ -3484,6 +3484,7 @@ static void mm_update_network(MMSystemMonitor *m,
     int mib[6] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
     size_t len = 0;
     bool parse_ok = true;
+    bool ip_refreshed = false;
 
     if (!m->net_sysctl_buf) {
         if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) {
@@ -3530,24 +3531,30 @@ static void mm_update_network(MMSystemMonitor *m,
     bool has_physical = false;
     size_t offset = 0;
     while (offset < len) {
-        if (offset + sizeof(struct if_msghdr) > len) {
+        // NET_RT_IFLIST2 interleaves RTM_IFINFO2 records with much
+        // smaller address/multicast records (ifa_msghdr is 20 bytes,
+        // if_msghdr 112): read only the common msglen/type prefix
+        // first and skip non-IFINFO2 records by msglen. Requiring
+        // every record to hold a full if_msghdr rejected the first
+        // address record and failed the whole enumeration (PR #25
+        // regression: counters unavailable, IP refresh never ran).
+        if (len - offset < 4) {
             parse_ok = false;
             break;
         }
-        struct if_msghdr ifm;
-        memcpy(&ifm, m->net_sysctl_buf + offset, sizeof(ifm));
-        if (ifm.ifm_msglen < sizeof(struct if_msghdr) ||
-            offset + ifm.ifm_msglen > len) {
+        uint16_t msglen = 0;
+        uint8_t msgtype = 0;
+        memcpy(&msglen, m->net_sysctl_buf + offset, sizeof(msglen));
+        memcpy(&msgtype, m->net_sysctl_buf + offset + 3, sizeof(msgtype));
+        if (!mm_network_record_is_valid(len - offset, msglen,
+                                        msgtype == RTM_IFINFO2,
+                                        sizeof(struct if_msghdr2))) {
             // A truncated/malformed record means the enumeration is
             // partial; never present it as a complete counter set.
             parse_ok = false;
             break;
         }
-        if (ifm.ifm_type == RTM_IFINFO2) {
-            if (ifm.ifm_msglen < sizeof(struct if_msghdr2)) {
-                parse_ok = false;
-                break;
-            }
+        if (msgtype == RTM_IFINFO2) {
             struct if_msghdr2 if2m;
             memcpy(&if2m, m->net_sysctl_buf + offset, sizeof(if2m));
             uint32_t flags = (uint32_t)if2m.ifm_flags;
@@ -3586,12 +3593,13 @@ static void mm_update_network(MMSystemMonitor *m,
                 if (e->is_physical) has_physical = true;
             }
         }
-        offset += ifm.ifm_msglen;
+        offset += msglen;
     }
     if (!parse_ok) goto finish_history;
 
     if (refresh_ip) {
         mm_refresh_network_ip(m, has_physical, now_uptime);
+        ip_refreshed = true;
     }
 
     MMNetworkInterfaceSample samples[MM_MAX_NETWORK_INTERFACES];
@@ -3685,6 +3693,17 @@ static void mm_update_network(MMSystemMonitor *m,
 
 finish_history:
     if (!parse_ok) {
+        // Address lookup is independent of counter enumeration: a
+        // counter failure must not masquerade as "Address lookup
+        // failed" when getifaddrs was never attempted. Partial
+        // counter data is cleared first so it cannot steer the
+        // traffic/link-speed heuristics.
+        if (refresh_ip && !ip_refreshed) {
+            for (int i = 0; i < m->net_iface_count; i++) {
+                m->net_ifaces[i].seen_this_tick = false;
+            }
+            mm_refresh_network_ip(m, false, now_uptime);
+        }
         m->snap.networkAvailable = false;
         m->snap.networkRateAvailable = false;
         m->snap.networkUnavailableReason =

@@ -1109,6 +1109,28 @@ const char *mm_memory_pressure_label(MMMemoryPressure p) {
     }
 }
 
+MMMemoryPressure mm_memory_pressure_from_raw(int32_t raw) {
+    switch (raw) {
+        case MMMemoryPressureNormal:   return MMMemoryPressureNormal;
+        case MMMemoryPressureWarning:  return MMMemoryPressureWarning;
+        case MMMemoryPressureCritical: return MMMemoryPressureCritical;
+        default:                       return MMMemoryPressureUnknown;
+    }
+}
+
+bool mm_smc_response_ok(bool kern_success, uint8_t result_byte) {
+    return kern_success && result_byte == 0;
+}
+
+bool mm_network_record_is_valid(size_t remaining, size_t msglen,
+                                bool is_ifinfo2, size_t ifinfo2_size) {
+    // Every routing record starts with msglen/version/type (4 bytes);
+    // msglen must at least cover that prefix and stay in the buffer.
+    if (remaining < 4 || msglen < 4 || msglen > remaining) return false;
+    if (is_ifinfo2 && msglen < ifinfo2_size) return false;
+    return true;
+}
+
 const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
     if (!power_on)  return "Off";
     if (!connected || rssi >= 0) return "Disconnected";

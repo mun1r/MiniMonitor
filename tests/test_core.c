@@ -417,6 +417,20 @@ static void test_formatters_and_labels(void) {
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureNormal), "Normal") == 0);
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureWarning), "Warning") == 0);
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureCritical), "Critical") == 0);
+    // Raw sysctl values map explicitly; Normal (1) must not fall into
+    // the unknown branch (PR #25 regression).
+    assert(mm_memory_pressure_from_raw(1) == MMMemoryPressureNormal);
+    assert(mm_memory_pressure_from_raw(2) == MMMemoryPressureWarning);
+    assert(mm_memory_pressure_from_raw(4) == MMMemoryPressureCritical);
+    assert(mm_memory_pressure_from_raw(0) == MMMemoryPressureUnknown);
+    assert(mm_memory_pressure_from_raw(3) == MMMemoryPressureUnknown);
+    assert(mm_memory_pressure_from_raw(-1) == MMMemoryPressureUnknown);
+
+    // SMC acceptance is KERN_SUCCESS + zero result byte only; no
+    // echoed-key/full-size-output requirement may creep back in.
+    assert(mm_smc_response_ok(true, 0));
+    assert(!mm_smc_response_ok(true, 0x84));
+    assert(!mm_smc_response_ok(false, 0));
 
     assert(strcmp(mm_wifi_quality_label(false, false, 0), "Off") == 0);
     assert(strcmp(mm_wifi_quality_label(true, false, 0), "Disconnected") == 0);
@@ -1056,6 +1070,22 @@ static void test_ioreport_component_validation(void) {
 }
 
 static void test_network_state(void) {
+    // NET_RT_IFLIST2 wire format: large IFINFO2 records interleaved
+    // with small address/multicast records. Small non-IFINFO2
+    // records are valid and skipped by msglen (PR #25 regression:
+    // requiring if_msghdr size for every record failed the whole
+    // enumeration). if_msghdr2 is 160 bytes on Darwin.
+    assert(mm_network_record_is_valid(468, 180, true, 160));
+    assert(mm_network_record_is_valid(288, 68, false, 160));
+    assert(mm_network_record_is_valid(220, 40, false, 160));
+    assert(mm_network_record_is_valid(180, 180, true, 160));
+    assert(mm_network_record_is_valid(20, 20, false, 160));
+    assert(!mm_network_record_is_valid(100, 0, false, 160));
+    assert(!mm_network_record_is_valid(100, 3, false, 160));
+    assert(!mm_network_record_is_valid(100, 101, false, 160));
+    assert(!mm_network_record_is_valid(3, 3, false, 160));
+    assert(!mm_network_record_is_valid(200, 112, true, 160));
+
     MMNetworkState state;
     MMNetworkResult result;
     mm_network_state_init(&state);
