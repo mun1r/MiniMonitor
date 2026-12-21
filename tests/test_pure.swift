@@ -100,9 +100,9 @@ enum PureTests {
         check(historyValuesEqual([.nan, 1], [.nan, 1]), "NaN arrays equal")
         check(!historyValuesEqual([.nan], [0]), "NaN != zero")
         check(!historyValuesEqual([1], [1, 2]), "count mismatch unequal")
-        check(chartCeiling(values: [.nan], floor: 10) == 11.2,
+        check(abs(chartCeiling(values: [.nan], floor: 10) - 11.2) < 0.000001,
               "ceiling floor with headroom")
-        check(chartCeiling(values: [100], floor: 10) == 112,
+        check(abs(chartCeiling(values: [100], floor: 10) - 112) < 0.000001,
               "ceiling above peak")
         check(ceilingLabel("5.6 W") == "≤5.6 W", "ceiling label prefix")
 
