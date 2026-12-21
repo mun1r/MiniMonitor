@@ -119,4 +119,15 @@ code signature are gitignored build output.
   5 minutes; fallback/`Other` 15 s, invalidated on wake), so a
   USB/Thunderbolt Ethernet registered late by SystemConfiguration
   still appears, with Ethernet primary and Wi-Fi shown alongside.
+- Overview sections and top-process rows are single VoiceOver buttons
+  with current metric values, and are reachable with Full Keyboard
+  Access (Tab focus with a visible focus ring, Space/Return to
+  activate). The Processes toggle announces expanded/collapsed, the
+  menu-bar item announces the expanded CPU/temperature/power meaning
+  of its compact title, and charts/bars announce labeled values with
+  units (percent, B/s rates, W with power source, °C where shown),
+  using N/A instead of a stale value when history is empty or a
+  reading is unavailable. Opening any detail page closes the process
+  drawer and stops process sampling; returning to overview does not
+  reopen it.
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.
