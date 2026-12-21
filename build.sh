@@ -11,7 +11,11 @@ cd "$(dirname "$0")"
 # Only after every step succeeds is it swapped into MiniMonitor.app, so a
 # failed or interrupted build leaves the previous bundle untouched.
 APP_DIR="MiniMonitor.app"
-SKELETON_PLIST="$APP_DIR/Contents/Info.plist"
+# The Info.plist template lives outside the bundle: the final bundle's
+# plist carries the MMBuildCommit marker, so it is gitignored build
+# output, not a tracked file the swap would dirty. The icon stays
+# tracked in place and is copied byte-identical, so it never dirties.
+SKELETON_PLIST="AppSkeleton/Info.plist"
 SKELETON_ICON="$APP_DIR/Contents/Resources/AppIcon.icns"
 
 SWIFT_SOURCES=(
@@ -45,7 +49,7 @@ for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h tests/run_tes
     [[ -f "$src" && ! -L "$src" ]] || fail "required source missing or symlinked: $src"
 done
 [[ ! -L "$APP_DIR" ]] || fail "$APP_DIR is a symlink; refusing to replace through it"
-[[ -d "$APP_DIR" ]] || fail "$APP_DIR skeleton missing; restore the tracked Info.plist/AppIcon.icns skeleton first"
+[[ -d "$APP_DIR" ]] || fail "$APP_DIR skeleton missing; restore the tracked AppIcon.icns skeleton first (git checkout -- $SKELETON_ICON)"
 for dir in "$APP_DIR/Contents" "$APP_DIR/Contents/Resources"; do
     [[ -d "$dir" && ! -L "$dir" ]] || fail "app skeleton directory missing or symlinked: $dir"
 done
@@ -141,9 +145,11 @@ plutil -lint "$STAGE_APP/Contents/Info.plist" >/dev/null
 [[ "$(plutil -extract CFBundleExecutable raw -o - "$STAGE_APP/Contents/Info.plist")" == "MiniMonitor" ]] ||
     fail "Info.plist CFBundleExecutable is not MiniMonitor"
 
-# Provenance marker in the staged plist only (tracked skeleton stays
-# clean): short commit, plus -dirty for uncommitted work. Absence of git
-# must not fail a personal build. Injected before signing.
+# Provenance marker in the staged plist only: short commit, plus
+# -dirty for uncommitted work. The template stays clean and the final
+# bundle plist is gitignored, so a build never dirties the tree (and
+# the marker cannot perpetuate its own -dirty). Absence of git must
+# not fail a personal build. Injected before signing.
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     MARKER="$(git rev-parse --short HEAD 2>/dev/null || true)"
     if [[ -n "$MARKER" && -n "$(git status --porcelain 2>/dev/null)" ]]; then
