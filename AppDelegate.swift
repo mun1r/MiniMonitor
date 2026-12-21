@@ -184,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.sampleWiFi()
                 mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, &snap)
                 if self.includeDiskDetail.value {
-                    mm_monitor_sample_disk_detail(monitor, false, &snap)
+                    mm_monitor_sample_disk_detail(monitor, &snap)
                 }
             } else {
                 mm_monitor_sample_light(monitor, false, &snap)
@@ -523,7 +523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self.sampleAndRefresh(session: self.popoverSession) { monitor in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
-                mm_monitor_sample_disk_detail(monitor, true, &snap)
+                mm_monitor_sample_disk_detail(monitor, &snap)
                 return snap
             }
         }

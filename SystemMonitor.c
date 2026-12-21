@@ -5,6 +5,8 @@
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/storage/IOBlockStorageDriver.h>
+#include <IOKit/storage/IOStorageDeviceCharacteristics.h>
+#include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <SystemConfiguration/SystemConfiguration.h>
 #include <ctype.h>
 #include <dlfcn.h>
@@ -235,14 +237,9 @@ struct MMSystemMonitor {
     double   last_fan_setup_uptime;
     double   last_gpu_retry_uptime;
 
-    // Disk live I/O baseline (session baseline captured once at launch)
-    bool     has_disk_session_base;
-    uint64_t disk_session_base_read;
-    uint64_t disk_session_base_write;
-    bool     has_prev_disk_io;
-    uint64_t disk_prev_read;
-    uint64_t disk_prev_write;
-    double   last_disk_io_uptime;
+    // Disk live I/O per-driver state (session baselines captured at launch
+    // for drives present then; later drives baseline at first sight).
+    MMDiskIOState disk_io_state;
 
     // Locked power history source (0 = unset, 1 = SMC PSTR, 2 = IOReport SoC)
     int      power_history_source;
@@ -342,6 +339,38 @@ static bool mm_cfnumber_to_double(CFTypeRef ref, double *out) {
 static bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out) {
     if (!ref || CFGetTypeID(ref) != CFNumberGetTypeID()) return false;
     return CFNumberGetValue((CFNumberRef)ref, kCFNumberSInt64Type, out);
+}
+
+// Copy a CFString into a fixed buffer, truncating on a UTF-8 boundary and
+// trimming surrounding spaces (registry model strings are space-padded).
+// False (buffer emptied) for non-strings and empty/blank values.
+static bool mm_copy_cfstring(CFTypeRef ref, char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = '\0';
+    if (!ref || CFGetTypeID(ref) != CFStringGetTypeID()) return false;
+    CFStringRef str = (CFStringRef)ref;
+    CFIndex used = 0;
+    CFIndex converted = CFStringGetBytes(
+        str, CFRangeMake(0, CFStringGetLength(str)), kCFStringEncodingUTF8,
+        0, false, (UInt8 *)out, (CFIndex)cap - 1, &used);
+    if (converted <= 0 || used <= 0) {
+        out[0] = '\0';
+        return false;
+    }
+    out[used] = '\0';
+    char *start = out;
+    while (*start == ' ') start++;
+    char *end = start + strlen(start);
+    while (end > start && end[-1] == ' ') end--;
+    *end = '\0';
+    if (start != out) memmove(out, start, strlen(start) + 1);
+    return out[0] != '\0';
+}
+
+static bool mm_cfstring_equals(CFTypeRef ref, CFStringRef expected) {
+    return ref && CFGetTypeID(ref) == CFStringGetTypeID() &&
+           CFStringCompare((CFStringRef)ref, expected, 0) ==
+               kCFCompareEqualTo;
 }
 
 static bool mm_read_gpu_usage(io_service_t service, double *out_usage) {
@@ -744,7 +773,8 @@ static MMProcEntry *mm_proc_table_upsert(MMSystemMonitor *m, pid_t pid, uint32_t
 
 // MARK: - Lifecycle
 
-static bool mm_read_disk_io_totals(uint64_t *out_read, uint64_t *out_write);
+static bool mm_read_disk_driver_samples(MMDiskDriverSample *samples,
+                                        int *out_count);
 
 MMSystemMonitor *mm_monitor_create(void) {
     MMSystemMonitor *m = (MMSystemMonitor *)calloc(1, sizeof(MMSystemMonitor));
@@ -795,9 +825,25 @@ MMSystemMonitor *mm_monitor_create(void) {
     mm_setup_smc(m);
     m->last_sensor_setup_uptime = mm_uptime_seconds();
     mm_setup_ioreport(m);
-    if (mm_read_disk_io_totals(&m->disk_session_base_read, &m->disk_session_base_write)) {
-        m->has_disk_session_base = true;
+    // Capture per-driver session baselines at launch so session totals are
+    // since launch for drives present now, even if the Disk page is first
+    // opened much later. Rate continuity starts invalidated: the first
+    // Disk detail sample is a baseline (N/A), not an average since launch.
+    mm_disk_io_state_init(&m->disk_io_state);
+    MMDiskDriverSample disk_samples[MM_MAX_DISK_DRIVERS];
+    int disk_sample_count = 0;
+    if (mm_read_disk_driver_samples(disk_samples, &disk_sample_count)) {
+        MMDiskIOResult disk_result;
+        if (mm_disk_io_state_update(&m->disk_io_state, disk_samples,
+                                    disk_sample_count, mm_uptime_seconds(),
+                                    &disk_result)) {
+            m->snap.diskIOAvailable = true;
+            m->snap.diskIORateAvailable = false;
+            m->snap.diskSessionReadBytes = disk_result.session_read_bytes;
+            m->snap.diskSessionWriteBytes = disk_result.session_write_bytes;
+        }
     }
+    mm_disk_io_state_invalidate_rate(&m->disk_io_state);
     return m;
 }
 
@@ -855,8 +901,9 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->last_gpu_retry_uptime = 0.0;
     m->last_cpu_uptime = -1000.0;
     m->last_net_uptime = 0.0;
-    m->last_disk_io_uptime = 0.0;
-    m->has_prev_disk_io = false;
+    // Disk session baselines survive sleep; rate continuity does not.
+    mm_disk_io_state_invalidate_rate(&m->disk_io_state);
+    m->snap.diskIORateAvailable = false;
     m->last_proc_mach_time = 0;
     m->last_proc_uptime = 0.0;
     m->last_temp_uptime = -1000.0;
@@ -1726,16 +1773,35 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
 
 static void mm_update_disk(MMSystemMonitor *m) {
     m->snap.diskAvailable = false;
+    // Badges come from the root volume itself, never hardcoded: unknown
+    // format/location stays empty/not-known and the UI omits the badge.
+    m->snap.diskFormat[0] = '\0';
+    m->snap.diskVolumeInternalKnown = false;
+    m->snap.diskVolumeIsInternal = false;
     CFURLRef url = CFURLCreateWithFileSystemPath(kCFAllocatorDefault, CFSTR("/"), kCFURLPOSIXPathStyle, true);
     if (!url) return;
 
     CFTypeRef name_ref = NULL;
     if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeNameKey, &name_ref, NULL) && name_ref) {
-        if (CFGetTypeID(name_ref) == CFStringGetTypeID()) {
-            CFStringGetCString((CFStringRef)name_ref, m->snap.diskName,
-                               (CFIndex)sizeof(m->snap.diskName), kCFStringEncodingUTF8);
-        }
+        mm_copy_cfstring(name_ref, m->snap.diskName, sizeof(m->snap.diskName));
         CFRelease(name_ref);
+    }
+    CFTypeRef format_ref = NULL;
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeLocalizedFormatDescriptionKey,
+                                        &format_ref, NULL) && format_ref) {
+        mm_copy_cfstring(format_ref, m->snap.diskFormat,
+                         sizeof(m->snap.diskFormat));
+        CFRelease(format_ref);
+    }
+    CFTypeRef internal_ref = NULL;
+    if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeIsInternalKey,
+                                        &internal_ref, NULL) && internal_ref) {
+        if (CFGetTypeID(internal_ref) == CFBooleanGetTypeID()) {
+            m->snap.diskVolumeInternalKnown = true;
+            m->snap.diskVolumeIsInternal =
+                CFBooleanGetValue((CFBooleanRef)internal_ref);
+        }
+        CFRelease(internal_ref);
     }
 
     CFTypeRef total_ref = NULL, imp_ref = NULL, reg_ref = NULL;
@@ -1784,15 +1850,16 @@ static bool mm_is_virtual_disk_driver(io_registry_entry_t entry) {
         if (is_img) return true;
     }
     CFTypeRef proto = IORegistryEntrySearchCFProperty(
-        entry, kIOServicePlane, CFSTR("Protocol Characteristics"),
+        entry, kIOServicePlane, CFSTR(kIOPropertyProtocolCharacteristicsKey),
         kCFAllocatorDefault, kIORegistryIterateRecursively | kIORegistryIterateParents);
     if (proto) {
         bool is_virtual = false;
         if (CFGetTypeID(proto) == CFDictionaryGetTypeID()) {
-            CFTypeRef interconnect = CFDictionaryGetValue((CFDictionaryRef)proto, CFSTR("Physical Interconnect"));
-            if (interconnect && CFGetTypeID(interconnect) == CFStringGetTypeID()) {
-                is_virtual = (CFStringCompare((CFStringRef)interconnect, CFSTR("Virtual Interface"), 0) == kCFCompareEqualTo);
-            }
+            CFTypeRef interconnect = CFDictionaryGetValue(
+                (CFDictionaryRef)proto,
+                CFSTR(kIOPropertyPhysicalInterconnectTypeKey));
+            is_virtual = mm_cfstring_equals(
+                interconnect, CFSTR(kIOPropertyPhysicalInterconnectTypeVirtual));
         }
         CFRelease(proto);
         if (is_virtual) return true;
@@ -1800,43 +1867,86 @@ static bool mm_is_virtual_disk_driver(io_registry_entry_t entry) {
     return false;
 }
 
-static bool mm_read_disk_io_totals(uint64_t *out_read, uint64_t *out_write) {
+// Enumerate physical non-virtual IOBlockStorageDrivers with per-driver
+// identity (registry entry ID) and both byte counters. Any physical driver
+// that cannot be identified or read completely fails the whole sample:
+// reporting a partial sum as "all physical drives" would be a fabrication.
+// Zero counters are valid readings.
+static bool mm_read_disk_driver_samples(MMDiskDriverSample *samples,
+                                        int *out_count) {
+    if (!samples || !out_count) return false;
+    *out_count = 0;
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOBlockStorageDriver"), &iter) != KERN_SUCCESS) {
         return false;
     }
-    uint64_t total_read = 0, total_write = 0;
+    bool ok = true;
+    int count = 0;
     io_registry_entry_t entry = 0;
     while ((entry = IOIteratorNext(iter)) != 0) {
-        if (!mm_is_virtual_disk_driver(entry)) {
-            CFTypeRef stats_ref = IORegistryEntryCreateCFProperty(entry, CFSTR(kIOBlockStorageDriverStatisticsKey),
-                                                                  kCFAllocatorDefault, 0);
-            if (stats_ref) {
-                if (CFGetTypeID(stats_ref) == CFDictionaryGetTypeID()) {
-                    CFDictionaryRef dict = (CFDictionaryRef)stats_ref;
-                    int64_t r = 0, w = 0;
-                    if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesReadKey)), &r) && r > 0) {
-                        total_read += (uint64_t)r;
-                    }
-                    if (mm_cfnumber_to_int64(CFDictionaryGetValue(dict, CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey)), &w) && w > 0) {
-                        total_write += (uint64_t)w;
-                    }
-                }
-                CFRelease(stats_ref);
+        if (ok && !mm_is_virtual_disk_driver(entry)) {
+            uint64_t registry_id = 0;
+            int64_t read_bytes = 0, write_bytes = 0;
+            bool readable =
+                IORegistryEntryGetRegistryEntryID(entry, &registry_id) ==
+                    KERN_SUCCESS &&
+                registry_id != 0;
+            CFTypeRef stats_ref = readable
+                ? IORegistryEntryCreateCFProperty(
+                      entry, CFSTR(kIOBlockStorageDriverStatisticsKey),
+                      kCFAllocatorDefault, 0)
+                : NULL;
+            if (stats_ref && CFGetTypeID(stats_ref) == CFDictionaryGetTypeID()) {
+                CFDictionaryRef dict = (CFDictionaryRef)stats_ref;
+                readable =
+                    mm_cfnumber_to_int64(
+                        CFDictionaryGetValue(
+                            dict,
+                            CFSTR(kIOBlockStorageDriverStatisticsBytesReadKey)),
+                        &read_bytes) &&
+                    read_bytes >= 0 &&
+                    mm_cfnumber_to_int64(
+                        CFDictionaryGetValue(
+                            dict,
+                            CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey)),
+                        &write_bytes) &&
+                    write_bytes >= 0;
+            } else {
+                readable = false;
+            }
+            if (stats_ref) CFRelease(stats_ref);
+            if (!readable || count >= MM_MAX_DISK_DRIVERS) {
+                ok = false;
+            } else {
+                samples[count].registry_id = registry_id;
+                samples[count].read_bytes = (uint64_t)read_bytes;
+                samples[count].write_bytes = (uint64_t)write_bytes;
+                count++;
             }
         }
         IOObjectRelease(entry);
     }
     IOObjectRelease(iter);
-    if (out_read) *out_read = total_read;
-    if (out_write) *out_write = total_write;
+    if (!ok || count == 0) return false;
+    *out_count = count;
     return true;
 }
 
 static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
-    uint64_t total_read = 0, total_write = 0;
-    if (!mm_read_disk_io_totals(&total_read, &total_write)) {
+    MMDiskDriverSample samples[MM_MAX_DISK_DRIVERS];
+    int sample_count = 0;
+    MMDiskIOResult result;
+    bool ok = mm_read_disk_driver_samples(samples, &sample_count) &&
+              mm_disk_io_state_update(&m->disk_io_state, samples,
+                                      sample_count, now_uptime, &result);
+    if (!ok) {
+        // Enumeration/state failure: unavailable + history gap. Per-driver
+        // session state is retained for recovery; rate continuity is not,
+        // so the next successful sample is a fresh baseline, not an
+        // average across the failure.
+        mm_disk_io_state_invalidate_rate(&m->disk_io_state);
         m->snap.diskIOAvailable = false;
+        m->snap.diskIORateAvailable = false;
         m->snap.diskReadBps = m->snap.diskWriteBps = 0.0;
         int c_r = m->snap.diskIOHistoryCount;
         int c_w = m->snap.diskIOHistoryCount;
@@ -1846,110 +1956,419 @@ static void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
         return;
     }
     m->snap.diskIOAvailable = true;
-
-    if (!m->has_disk_session_base) {
-        m->disk_session_base_read = total_read;
-        m->disk_session_base_write = total_write;
-        m->has_disk_session_base = true;
-    }
-    // True session total since launch (current - launch baseline), accurate even
-    // across long gaps when the Disk detail page was closed.
-    m->snap.diskSessionReadBytes = (total_read >= m->disk_session_base_read)
-        ? (total_read - m->disk_session_base_read) : 0;
-    m->snap.diskSessionWriteBytes = (total_write >= m->disk_session_base_write)
-        ? (total_write - m->disk_session_base_write) : 0;
-
-    double elapsed = (m->last_disk_io_uptime > 0.0) ? (now_uptime - m->last_disk_io_uptime) : 0.0;
-    if (m->has_prev_disk_io && elapsed >= 0.1 && elapsed <= 15.0) {
-        uint64_t dr = (total_read >= m->disk_prev_read) ? (total_read - m->disk_prev_read) : 0;
-        uint64_t dw = (total_write >= m->disk_prev_write) ? (total_write - m->disk_prev_write) : 0;
-        m->snap.diskReadBps = (double)dr / elapsed;
-        m->snap.diskWriteBps = (double)dw / elapsed;
-    } else {
-        m->snap.diskReadBps = 0.0;
-        m->snap.diskWriteBps = 0.0;
-    }
-    m->disk_prev_read = total_read;
-    m->disk_prev_write = total_write;
-    m->has_prev_disk_io = true;
-    m->last_disk_io_uptime = now_uptime;
+    m->snap.diskIORateAvailable = result.rate_available;
+    m->snap.diskReadBps = result.read_bps;
+    m->snap.diskWriteBps = result.write_bps;
+    m->snap.diskSessionReadBytes = result.session_read_bytes;
+    m->snap.diskSessionWriteBytes = result.session_write_bytes;
 
     int c_r = m->snap.diskIOHistoryCount;
     int c_w = m->snap.diskIOHistoryCount;
-    mm_history_push(m->snap.diskReadHistory, &c_r, m->snap.diskReadBps);
-    mm_history_push(m->snap.diskWriteHistory, &c_w, m->snap.diskWriteBps);
+    mm_history_push(m->snap.diskReadHistory, &c_r,
+                    result.rate_available ? result.read_bps : NAN);
+    mm_history_push(m->snap.diskWriteHistory, &c_w,
+                    result.rate_available ? result.write_bps : NAN);
     m->snap.diskIOHistoryCount = c_r;
 }
 
-static bool mm_try_read_nvme_smart_matching(MMSystemMonitor *m, CFMutableDictionaryRef matching) {
-    if (!matching) return false;
-    io_iterator_t iter = 0;
-    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iter) != KERN_SUCCESS) {
-        return false;
+// SMART is bound to the internal SSD only. Candidates from every match
+// source are filtered by Protocol Characteristics location (searched
+// through registry parents, with the top-level location/interconnect
+// properties AppleANS3NVMeController publishes as fallback), deduplicated
+// by registry entry ID, and grouped by ancestor/descendant relationship
+// so the block device and its controller count as one physical drive.
+// An external Thunderbolt/USB NVMe can therefore never win by enumeration
+// order. If several distinct internal drives remain, only a unique
+// Apple Fabric (internal Apple SSD interconnect) group is accepted;
+// anything else is unavailable rather than a guess.
+#define MM_MAX_SMART_CANDIDATES 16
+
+typedef struct {
+    io_service_t service;
+    uint64_t     registry_id;
+    int          priority; // 0 SMART-capable, 1 block device, 2 controller
+    bool         is_apple_fabric;
+    char         model[64];
+} MMSmartCandidate;
+
+static CFTypeRef mm_search_registry_property(io_registry_entry_t entry,
+                                             CFStringRef key) {
+    return IORegistryEntrySearchCFProperty(
+        entry, kIOServicePlane, key, kCFAllocatorDefault,
+        kIORegistryIterateRecursively | kIORegistryIterateParents);
+}
+
+static void mm_smart_candidate_metadata(io_service_t svc, bool *out_internal,
+                                        bool *out_apple_fabric,
+                                        char model[64]) {
+    *out_internal = false;
+    *out_apple_fabric = false;
+    model[0] = '\0';
+    bool location_found = false;
+    bool interconnect_found = false;
+
+    CFTypeRef proto = mm_search_registry_property(
+        svc, CFSTR(kIOPropertyProtocolCharacteristicsKey));
+    if (proto) {
+        if (CFGetTypeID(proto) == CFDictionaryGetTypeID()) {
+            CFDictionaryRef dict = (CFDictionaryRef)proto;
+            CFTypeRef location = CFDictionaryGetValue(
+                dict, CFSTR(kIOPropertyPhysicalInterconnectLocationKey));
+            if (location && CFGetTypeID(location) == CFStringGetTypeID()) {
+                location_found = true;
+                *out_internal = mm_cfstring_equals(
+                    location, CFSTR(kIOPropertyInternalKey));
+            }
+            CFTypeRef interconnect = CFDictionaryGetValue(
+                dict, CFSTR(kIOPropertyPhysicalInterconnectTypeKey));
+            if (interconnect &&
+                CFGetTypeID(interconnect) == CFStringGetTypeID()) {
+                interconnect_found = true;
+                *out_apple_fabric =
+                    mm_cfstring_equals(interconnect, CFSTR("Apple Fabric"));
+            }
+        }
+        CFRelease(proto);
+    }
+    // AppleANS3NVMeController also publishes location/interconnect as
+    // top-level properties. Only consult them when the protocol
+    // dictionary said nothing, so a nearer External verdict stands.
+    if (!location_found) {
+        CFTypeRef location = mm_search_registry_property(
+            svc, CFSTR(kIOPropertyPhysicalInterconnectLocationKey));
+        if (location) {
+            *out_internal =
+                mm_cfstring_equals(location, CFSTR(kIOPropertyInternalKey));
+            CFRelease(location);
+        }
+    }
+    if (!interconnect_found) {
+        CFTypeRef interconnect = mm_search_registry_property(
+            svc, CFSTR(kIOPropertyPhysicalInterconnectTypeKey));
+        if (interconnect) {
+            *out_apple_fabric =
+                mm_cfstring_equals(interconnect, CFSTR("Apple Fabric"));
+            CFRelease(interconnect);
+        }
     }
 
-    bool got_smart = false;
-    io_service_t svc = 0;
-    while (!got_smart && (svc = IOIteratorNext(iter)) != 0) {
-        IOCFPlugInInterface **plug = NULL;
-        SInt32 score = 0;
-        kern_return_t kr = IOCreatePlugInInterfaceForService(
-            svc, MM_NVME_SMART_USER_CLIENT_TYPE_ID, kIOCFPlugInInterfaceID, &plug, &score);
-        if (kr == KERN_SUCCESS && plug) {
-            MMIONVMeSMARTInterface **smart_iface = NULL;
-            HRESULT hr = (*plug)->QueryInterface(
-                plug, CFUUIDGetUUIDBytes(MM_NVME_SMART_INTERFACE_ID), (LPVOID *)&smart_iface);
-            if (hr == S_OK && smart_iface) {
-                MMNVMeSMARTData raw;
-                memset(&raw, 0, sizeof(raw));
-                IOReturn sr = (*smart_iface)->SMARTReadData(smart_iface, &raw);
-                if (sr == kIOReturnSuccess) {
-                    m->snap.hasSmart = true;
-                    m->snap.smartVerified = (raw.CRITICAL_WARNING == 0);
-                    m->snap.smartTotalReadTB = mm_nvme_data_units_to_tb(raw.DATA_UNITS_READ[0], raw.DATA_UNITS_READ[1]);
-                    m->snap.smartTotalWrittenTB = mm_nvme_data_units_to_tb(raw.DATA_UNITS_WRITTEN[0], raw.DATA_UNITS_WRITTEN[1]);
-                    int temp_k = (int)raw.TEMPERATURE;
-                    m->snap.smartTempC = (temp_k > 200 && temp_k < 450) ? (temp_k - 273) : 0;
-                    int used = (int)raw.PERCENTAGE_USED;
-                    m->snap.smartHealthPercent = (int)mm_clamp((double)(100 - used), 0.0, 100.0);
-                    m->snap.smartPowerCycles = raw.POWER_CYCLES[0];
-                    m->snap.smartPowerOnHours = raw.POWER_ON_HOURS[0];
-                    got_smart = true;
-                } else {
-                    os_log_info(mm_log(), "NVMe SMARTReadData failed: 0x%x", sr);
-                }
-                (*smart_iface)->Release(smart_iface);
-            }
-            IODestroyPlugInInterface(plug);
+    CFTypeRef device = mm_search_registry_property(
+        svc, CFSTR(kIOPropertyDeviceCharacteristicsKey));
+    if (device) {
+        if (CFGetTypeID(device) == CFDictionaryGetTypeID()) {
+            mm_copy_cfstring(
+                CFDictionaryGetValue((CFDictionaryRef)device,
+                                     CFSTR(kIOPropertyProductNameKey)),
+                model, 64);
         }
-        IOObjectRelease(svc);
+        CFRelease(device);
+    }
+    if (model[0] == '\0') {
+        // Controller-published model (e.g. "APPLE SSD AP0512Q"). The serial
+        // number property beside it is deliberately never read.
+        CFTypeRef model_ref =
+            mm_search_registry_property(svc, CFSTR("Model Number"));
+        if (model_ref) {
+            mm_copy_cfstring(model_ref, model, 64);
+            CFRelease(model_ref);
+        }
+    }
+}
+
+static bool mm_registry_entry_has_ancestor(io_registry_entry_t entry,
+                                           uint64_t ancestor_id) {
+    io_registry_entry_t current = entry;
+    bool release_current = false;
+    bool found = false;
+    for (int depth = 0; depth < 64; depth++) {
+        io_registry_entry_t parent = 0;
+        if (IORegistryEntryGetParentEntry(current, kIOServicePlane,
+                                          &parent) != KERN_SUCCESS ||
+            parent == 0) {
+            break;
+        }
+        if (release_current) IOObjectRelease(current);
+        current = parent;
+        release_current = true;
+        uint64_t id = 0;
+        if (IORegistryEntryGetRegistryEntryID(current, &id) == KERN_SUCCESS &&
+            id == ancestor_id) {
+            found = true;
+            break;
+        }
+    }
+    if (release_current) IOObjectRelease(current);
+    return found;
+}
+
+// Collect internal candidates from one matching source. The matching
+// dictionary is consumed. False means identity/overflow trouble: the
+// caller must report unavailable instead of using a partial candidate set.
+static bool mm_collect_smart_candidates(CFMutableDictionaryRef matching,
+                                        int priority,
+                                        MMSmartCandidate *candidates,
+                                        int *count) {
+    if (!matching) return false;
+    io_iterator_t iter = 0;
+    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, matching, &iter) !=
+        KERN_SUCCESS) {
+        return false;
+    }
+    bool ok = true;
+    io_service_t svc = 0;
+    while ((svc = IOIteratorNext(iter)) != 0) {
+        if (!ok) {
+            IOObjectRelease(svc);
+            continue;
+        }
+        bool is_internal = false;
+        bool is_apple_fabric = false;
+        char model[64];
+        mm_smart_candidate_metadata(svc, &is_internal, &is_apple_fabric,
+                                    model);
+        if (!is_internal) {
+            IOObjectRelease(svc);
+            continue;
+        }
+        uint64_t registry_id = 0;
+        if (IORegistryEntryGetRegistryEntryID(svc, &registry_id) !=
+                KERN_SUCCESS ||
+            registry_id == 0) {
+            ok = false;
+            IOObjectRelease(svc);
+            continue;
+        }
+        MMSmartCandidate *existing = NULL;
+        for (int i = 0; i < *count; i++) {
+            if (candidates[i].registry_id == registry_id) {
+                existing = &candidates[i];
+                break;
+            }
+        }
+        if (existing) {
+            existing->is_apple_fabric =
+                existing->is_apple_fabric || is_apple_fabric;
+            if (existing->model[0] == '\0' && model[0] != '\0') {
+                strncpy(existing->model, model, sizeof(existing->model) - 1);
+            }
+            IOObjectRelease(svc);
+            continue;
+        }
+        if (*count >= MM_MAX_SMART_CANDIDATES) {
+            ok = false;
+            IOObjectRelease(svc);
+            continue;
+        }
+        MMSmartCandidate *candidate = &candidates[(*count)++];
+        candidate->service = svc; // ownership transferred
+        candidate->registry_id = registry_id;
+        candidate->priority = priority;
+        candidate->is_apple_fabric = is_apple_fabric;
+        strncpy(candidate->model, model, sizeof(candidate->model) - 1);
+        candidate->model[sizeof(candidate->model) - 1] = '\0';
     }
     IOObjectRelease(iter);
-    return got_smart;
+    return ok;
+}
+
+static bool mm_read_nvme_smart_service(io_service_t svc,
+                                       MMNVMeSMARTData *raw) {
+    IOCFPlugInInterface **plug = NULL;
+    SInt32 score = 0;
+    kern_return_t kr = IOCreatePlugInInterfaceForService(
+        svc, MM_NVME_SMART_USER_CLIENT_TYPE_ID, kIOCFPlugInInterfaceID,
+        &plug, &score);
+    if (kr != KERN_SUCCESS || !plug) return false;
+    bool ok = false;
+    MMIONVMeSMARTInterface **smart_iface = NULL;
+    HRESULT hr = (*plug)->QueryInterface(
+        plug, CFUUIDGetUUIDBytes(MM_NVME_SMART_INTERFACE_ID),
+        (LPVOID *)&smart_iface);
+    if (hr == S_OK && smart_iface) {
+        memset(raw, 0, sizeof(*raw));
+        IOReturn sr = (*smart_iface)->SMARTReadData(smart_iface, raw);
+        ok = (sr == kIOReturnSuccess);
+        if (!ok) {
+            os_log_info(mm_log(), "NVMe SMARTReadData failed: 0x%x", sr);
+        }
+        (*smart_iface)->Release(smart_iface);
+    }
+    IODestroyPlugInInterface(plug);
+    return ok;
+}
+
+static void mm_clear_smart_snapshot(MMSystemMonitor *m) {
+    m->snap.hasSmart = false;
+    m->snap.smartStatusOK = false;
+    m->snap.smartModel[0] = '\0';
+    m->snap.smartCriticalWarning = 0;
+    m->snap.smartTotalWrittenTB = 0.0;
+    m->snap.smartTotalReadTB = 0.0;
+    m->snap.smartTempC = 0;
+    m->snap.smartPercentageUsed = 0;
+    m->snap.smartWearRemainingPercent = 0;
+    m->snap.smartAvailableSparePercent = 0;
+    m->snap.smartAvailableSpareThresholdPercent = 0;
+    m->snap.smartMediaErrors = 0;
+    m->snap.smartPowerCycles = 0;
+    m->snap.smartPowerOnHours = 0;
+}
+
+static void mm_fill_smart_snapshot(MMSystemMonitor *m,
+                                   const MMNVMeSMARTData *raw,
+                                   const char *model) {
+    m->snap.hasSmart = true;
+    m->snap.smartCriticalWarning = (int)raw->CRITICAL_WARNING;
+    m->snap.smartPercentageUsed = (int)raw->PERCENTAGE_USED;
+    m->snap.smartWearRemainingPercent =
+        mm_smart_wear_remaining_percent(m->snap.smartPercentageUsed);
+    m->snap.smartAvailableSparePercent = (int)raw->AVAILABLE_SPARE;
+    m->snap.smartAvailableSpareThresholdPercent =
+        (int)raw->AVAILABLE_SPARE_THRESHOLD;
+    m->snap.smartMediaErrors =
+        mm_u128_saturate_u64(raw->MEDIA_ERRORS[0], raw->MEDIA_ERRORS[1]);
+    m->snap.smartStatusOK = mm_smart_status_ok(
+        m->snap.smartCriticalWarning, m->snap.smartAvailableSparePercent,
+        m->snap.smartAvailableSpareThresholdPercent,
+        m->snap.smartPercentageUsed, m->snap.smartMediaErrors);
+    if (model && model[0] != '\0') {
+        strncpy(m->snap.smartModel, model, sizeof(m->snap.smartModel) - 1);
+        m->snap.smartModel[sizeof(m->snap.smartModel) - 1] = '\0';
+    }
+    m->snap.smartTotalReadTB =
+        mm_nvme_data_units_to_tb(raw->DATA_UNITS_READ[0],
+                                 raw->DATA_UNITS_READ[1]);
+    m->snap.smartTotalWrittenTB =
+        mm_nvme_data_units_to_tb(raw->DATA_UNITS_WRITTEN[0],
+                                 raw->DATA_UNITS_WRITTEN[1]);
+    int temp_k = (int)raw->TEMPERATURE;
+    m->snap.smartTempC = (temp_k > 200 && temp_k < 450)
+        ? mm_nvme_kelvin_to_celsius(temp_k) : 0;
+    m->snap.smartPowerCycles =
+        mm_u128_saturate_u64(raw->POWER_CYCLES[0], raw->POWER_CYCLES[1]);
+    m->snap.smartPowerOnHours =
+        mm_u128_saturate_u64(raw->POWER_ON_HOURS[0], raw->POWER_ON_HOURS[1]);
 }
 
 static void mm_update_disk_smart(MMSystemMonitor *m) {
-    m->snap.hasSmart = false;
-    // Apple Silicon (M1-M4) exposes "NVMe SMART Capable" on IONVMeBlockStorageDevice
-    // under AppleANS3NVMeController rather than generic IONVMeController.
+    mm_clear_smart_snapshot(m);
+    MMSmartCandidate candidates[MM_MAX_SMART_CANDIDATES];
+    memset(candidates, 0, sizeof(candidates));
+    int candidate_count = 0;
+    bool ok = true;
+
+    // Apple Silicon (M1-M4) exposes "NVMe SMART Capable" on
+    // IONVMeBlockStorageDevice under AppleANS3NVMeController rather than
+    // generic IONVMeController. All three sources are internal-filtered;
+    // source order is only a read preference within one physical drive.
     CFMutableDictionaryRef prop_match = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
     CFMutableDictionaryRef matching = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    bool ok = false;
+        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
     if (prop_match && matching) {
-        CFDictionarySetValue(prop_match, CFSTR("NVMe SMART Capable"), kCFBooleanTrue);
-        CFDictionarySetValue(matching, CFSTR(kIOPropertyMatchKey), prop_match);
+        CFDictionarySetValue(prop_match, CFSTR("NVMe SMART Capable"),
+                             kCFBooleanTrue);
+        CFDictionarySetValue(matching, CFSTR(kIOPropertyMatchKey),
+                             prop_match);
         CFRelease(prop_match);
-        ok = mm_try_read_nvme_smart_matching(m, matching);
+        ok = mm_collect_smart_candidates(matching, 0, candidates,
+                                         &candidate_count);
     } else {
         if (prop_match) CFRelease(prop_match);
         if (matching) CFRelease(matching);
+        ok = false;
     }
-    if (!ok) ok = mm_try_read_nvme_smart_matching(m, IOServiceMatching("IONVMeBlockStorageDevice"));
-    if (!ok) ok = mm_try_read_nvme_smart_matching(m, IOServiceMatching("AppleANS3NVMeController"));
-    if (!ok) {
-        m->snap.hasSmart = false;
+    if (ok) {
+        ok = mm_collect_smart_candidates(
+            IOServiceMatching("IONVMeBlockStorageDevice"), 1, candidates,
+            &candidate_count);
+    }
+    if (ok) {
+        ok = mm_collect_smart_candidates(
+            IOServiceMatching("AppleANS3NVMeController"), 2, candidates,
+            &candidate_count);
+    }
+
+    bool got_smart = false;
+    if (ok && candidate_count > 0) {
+        // Group candidates that are the same physical drive (ancestor /
+        // descendant, e.g. controller + its block device).
+        int group[MM_MAX_SMART_CANDIDATES];
+        for (int i = 0; i < candidate_count; i++) group[i] = i;
+        for (int i = 0; i < candidate_count; i++) {
+            for (int j = i + 1; j < candidate_count; j++) {
+                if (group[i] == group[j]) continue;
+                bool related =
+                    mm_registry_entry_has_ancestor(
+                        candidates[i].service, candidates[j].registry_id) ||
+                    mm_registry_entry_has_ancestor(
+                        candidates[j].service, candidates[i].registry_id);
+                if (!related) continue;
+                int from = group[j];
+                int to = group[i];
+                for (int k = 0; k < candidate_count; k++) {
+                    if (group[k] == from) group[k] = to;
+                }
+            }
+        }
+        int group_count = 0;
+        int apple_fabric_groups = 0;
+        int apple_fabric_group = -1;
+        for (int i = 0; i < candidate_count; i++) {
+            bool first_of_group = true;
+            bool group_is_apple_fabric = false;
+            for (int j = 0; j < candidate_count; j++) {
+                if (group[j] != group[i]) continue;
+                if (j < i) first_of_group = false;
+                if (candidates[j].is_apple_fabric) {
+                    group_is_apple_fabric = true;
+                }
+            }
+            if (!first_of_group) continue;
+            group_count++;
+            if (group_is_apple_fabric) {
+                apple_fabric_groups++;
+                apple_fabric_group = group[i];
+            }
+        }
+        int selected_group = -1;
+        if (group_count == 1) {
+            selected_group = group[0];
+        } else if (apple_fabric_groups == 1) {
+            selected_group = apple_fabric_group;
+        }
+        if (selected_group >= 0) {
+            const char *group_model = "";
+            for (int i = 0; i < candidate_count; i++) {
+                if (group[i] == selected_group &&
+                    candidates[i].model[0] != '\0') {
+                    group_model = candidates[i].model;
+                    break;
+                }
+            }
+            // Candidates were collected in source-priority order; trying
+            // each service of the same physical drive is safe, trying a
+            // different drive would not be.
+            for (int i = 0; i < candidate_count && !got_smart; i++) {
+                if (group[i] != selected_group) continue;
+                MMNVMeSMARTData raw;
+                if (mm_read_nvme_smart_service(candidates[i].service,
+                                               &raw)) {
+                    const char *model = candidates[i].model[0] != '\0'
+                        ? candidates[i].model : group_model;
+                    mm_fill_smart_snapshot(m, &raw, model);
+                    got_smart = true;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < candidate_count; i++) {
+        IOObjectRelease(candidates[i].service);
+    }
+    if (!got_smart) {
+        mm_clear_smart_snapshot(m);
         os_log_info(mm_log(), "NVMe SMART data unavailable");
     }
 }
@@ -2607,14 +3026,15 @@ void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap
     if (out_snap) *out_snap = m->snap;
 }
 
-void mm_monitor_sample_disk_detail(MMSystemMonitor *m, bool force_smart, MMMonitorSnapshot *out_snap) {
+void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
     if (!m) return;
     double now = mm_uptime_seconds();
     mm_update_disk_io(m, now);
     // Throttle by last attempt, not success: a failing match must not
-    // rerun the IOKit search every tick. last_smart_uptime starts at
-    // -1000, so the first attempt still runs immediately.
-    if (force_smart || (now - m->last_smart_uptime) >= 60.0) {
+    // rerun the IOKit search every tick, and reopening the Disk page must
+    // not bypass the throttle. last_smart_uptime starts at -1000, so the
+    // first attempt still runs immediately.
+    if ((now - m->last_smart_uptime) >= 60.0) {
         mm_update_disk_smart(m);
         m->last_smart_uptime = now;
     }

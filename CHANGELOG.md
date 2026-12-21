@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Disk I/O identity and internal SMART binding: live I/O and session
+  totals are now explicitly all physical non-virtual drives, tracked
+  per `IOBlockStorageDriver` registry entry with per-driver session
+  baselines, so plugging/unplugging an external drive or a counter
+  reset no longer erases or invents session bytes, and first-sample /
+  wake / plug-unplug / reset / long-gap rates show `N/A` with a chart
+  gap instead of a fabricated 0 B/s. NVMe SMART is filtered to the
+  internal SSD by protocol location (an external NVMe can no longer win
+  by enumeration order), shows the drive model, available spare +
+  threshold, and media errors, renames "Health" to wear remaining
+  (100 − percentage used), and reports OK only with no critical
+  warning, no media errors, spare at/above threshold, and percentage
+  used below 100. Root-volume format/location badges are read from the
+  volume and omitted when unknown instead of hardcoded APFS/Internal,
+  and reopening the Disk page no longer bypasses the 60 s SMART
+  attempt throttle.
+
 - Fix SoC power breakdown on macOS 27: the IOReport Energy Model mJ
   rails (CPU/ANE/DRAM) no longer update for unentitled readers, so the
   breakdown showed CPU 0.00 W under full load beside a live GPU rail.
