@@ -60,6 +60,13 @@
   its value starts at the same x, and abnormal states stay visible in
   the row (network counter/rate/address/connection reasons,
   non-nominal thermal label beside the watts).
+- Detailed menu bar now shows CPU % plus compact download/upload
+  rates (`8% ↓542B ↑0B`, `8% ↓45.2M ↑340K`, per-second unit
+  implicit; `↓-- ↑--` when the rate is unavailable) instead of
+  temperature and wattage, which remain in the overview/detail
+  pages. The existing `detailedMenuBar` preference carries over,
+  the right-click item reads "Detailed Menu Bar (Network)", and the
+  now-unused compact `Sys`/`SoC`/`Pwr` power label was removed.
 - Power color now follows Apple's official `ProcessInfo.ThermalState`
   instead of wattage: nominal is neutral, fair is amber, and
   serious/critical are red for the overview/detail Power icon and the

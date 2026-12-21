@@ -91,7 +91,6 @@ static void test_power_presentation(void) {
     assert(p.available && p.source == MM_POWER_SOURCE_SYSTEM_SMC);
     assert_near(p.watts, 13.3, 1e-9);
     assert(strcmp(mm_power_source_label(p.source), "System") == 0);
-    assert(strcmp(mm_power_source_compact_label(p.source), "Sys") == 0);
 
     // SoC package is the labeled fallback when SMC is unavailable or
     // carries an invalid value despite its availability flag.
@@ -99,7 +98,6 @@ static void test_power_presentation(void) {
     assert(p.available && p.source == MM_POWER_SOURCE_SOC_IOREPORT);
     assert_near(p.watts, 7.7, 1e-9);
     assert(strcmp(mm_power_source_label(p.source), "SoC") == 0);
-    assert(strcmp(mm_power_source_compact_label(p.source), "SoC") == 0);
     p = mm_power_presentation(true, NAN, true, 7.7);
     assert(p.available && p.source == MM_POWER_SOURCE_SOC_IOREPORT);
     p = mm_power_presentation(true, 0.0, true, 7.7);
@@ -111,9 +109,7 @@ static void test_power_presentation(void) {
     p = mm_power_presentation(false, 0.0, false, 0.0);
     assert(!p.available && p.source == MM_POWER_SOURCE_NONE);
     assert(strcmp(mm_power_source_label(p.source), "Power") == 0);
-    assert(strcmp(mm_power_source_compact_label(p.source), "Pwr") == 0);
     assert(strcmp(mm_power_source_label(99), "Power") == 0);
-    assert(strcmp(mm_power_source_compact_label(-1), "Pwr") == 0);
 
     // High wattage is still just a labeled reading: presentation has
     // no watt-derived severity (UI color comes from thermal state).
