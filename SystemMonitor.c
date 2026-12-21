@@ -1017,9 +1017,10 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
     m->snap.gpuAvailable = found;
     mm_log_availability(&m->logged_gpu_ok, found, "GPU utilization");
     if (!found) m->snap.gpuUsage = 0.0;
-    // Always push when asked, even with no GPU service, so the GPU count
-    // can never diverge from the other series.
-    if (push_history) {
+    // Do not record the fallback 0.0 as a real GPU sample. The live value
+    // remains unavailable (gpuAvailable=false); retaining the last valid
+    // history points is preferable to drawing a fabricated idle reading.
+    if (push_history && found) {
         mm_history_push(m->snap.gpuHistory, &m->snap.gpuHistoryCount, m->snap.gpuUsage);
     }
 }
