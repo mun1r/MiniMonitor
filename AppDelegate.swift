@@ -48,6 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastClosedAt: Date?
     private var lastMenuTitle = ""
     private var lastStatusAccessibilityValue = ""
+    // Monitor-create retry state (sampler queue only for the attempt;
+    // counters are touched there and in the launch block below).
+    private var monitorCreateFailures = 0
+    private var monitorCreateNextAttempt: Date?
+    // Set when sleep begins with the popover open: closing it after
+    // wake must not restore the pre-sleep page.
+    private var suppressRestoreOnClose = false
 
     override init() {
         super.init()
@@ -74,11 +81,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             button.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
             button.alignment = .center
-            button.title = "0%"
+            button.title = "N/A"
             button.toolTip = "MiniMonitor — click for system status, right-click for options"
             button.setAccessibilityLabel("MiniMonitor")
             button.setAccessibilityHelp("Opens the MiniMonitor popover. Right-click for options.")
-            button.setAccessibilityValue("CPU 0 percent")
+            button.setAccessibilityValue("CPU unavailable")
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -101,18 +108,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         samplerQueue.async { [weak self] in
             guard let self else { return }
-            let monitor = mm_monitor_create()
-            self.monitor = monitor
-            guard let monitor else { return }
-            var snap = MMMonitorSnapshot()
-            mm_monitor_sample_light(monitor, true, &snap)
-            let snapshot = snap
+            let snapshot = self.ensureMonitorAndSampleLight(force: true)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.latestSnapshot = snapshot
-                self.updateMenuBarTitle(with: snapshot)
-                // Popover opened before this first sample landed: its
-                // full-mode timer is already running, don't replace it.
+                if let snapshot {
+                    self.latestSnapshot = snapshot
+                    self.updateMenuBarTitle(with: snapshot)
+                }
+                // Timer runs even when create failed: it retries
+                // creation with backoff instead of leaving fake
+                // placeholders up forever. Popover opened before this
+                // first sample landed keeps its full-mode timer.
                 if !self.isPopoverOpen {
                     self.startTimer(interval: 2, leeway: 0.5, fullMode: false)
                 }
@@ -131,6 +137,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Sampler-queue only: create the monitor if needed (bounded
+    /// backoff 2/4/8/16/30 s), then take a light sample. Nil means
+    /// unavailable; UI keeps honest N/A placeholders and retries.
+    private func ensureMonitorAndSampleLight(force: Bool)
+        -> MMMonitorSnapshot? {
+        if monitor == nil {
+            if let next = monitorCreateNextAttempt, Date() < next {
+                return nil
+            }
+            monitor = mm_monitor_create()
+            if monitor == nil {
+                monitorCreateFailures += 1
+                let delay = min(30.0,
+                                pow(2.0, Double(monitorCreateFailures)))
+                monitorCreateNextAttempt = Date().addingTimeInterval(delay)
+                return nil
+            }
+            monitorCreateFailures = 0
+            monitorCreateNextAttempt = nil
+        }
+        guard let monitor else { return nil }
+        var snap = MMMonitorSnapshot()
+        mm_monitor_sample_light(
+            monitor, force,
+            Int32(ProcessInfo.processInfo.thermalState.rawValue), &snap)
+        return snap
+    }
+
     private func cleanup() {
         cancelWarmups()
         stopTimer()
@@ -146,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // short the sleep was.
         lastClosedPage = .overview
         lastClosedAt = nil
+        suppressRestoreOnClose = isPopoverOpen
         popoverSession += 1
         // A speed test must not saturate the link across sleep or
         // present a pre-sleep run as fresh after wake.
@@ -162,14 +197,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let session = popoverSession
 
         samplerQueue.async { [weak self] in
-            guard let self, let monitor = self.monitor else { return }
+            guard let self else { return }
+            if self.monitor == nil {
+                self.monitorCreateNextAttempt = nil
+                _ = self.ensureMonitorAndSampleLight(force: true)
+            }
+            guard let monitor = self.monitor else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isSleeping else { return }
+                    self.startTimer(interval: 2, leeway: 0.5,
+                                    fullMode: self.isPopoverOpen)
+                }
+                return
+            }
             mm_monitor_handle_wake(monitor)
             var snap = MMMonitorSnapshot()
+            let thermal = Int32(
+                ProcessInfo.processInfo.thermalState.rawValue)
             if open {
                 self.sampleWiFi()
-                mm_monitor_sample_full(monitor, true, self.includeProcesses.value, true, &snap)
+                mm_monitor_sample_full(monitor, true, self.includeProcesses.value, true, thermal, &snap)
             } else {
-                mm_monitor_sample_light(monitor, true, &snap)
+                mm_monitor_sample_light(monitor, true, thermal, &snap)
             }
             let snapshot = snap
             DispatchQueue.main.async { [weak self] in
@@ -179,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if self.isPopoverOpen, let dashboard = self.dashboard,
                    self.popoverSession == session {
                     dashboard.update(with: snapshot)
+                    self.resizePopoverToFit()
                     self.startTimer(interval: 2, leeway: 0.25, fullMode: true)
                     self.scheduleNetWarmup(session: session)
                 } else if !self.isPopoverOpen {
@@ -205,16 +255,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                        repeating: max(interval, 0.25),
                        leeway: .milliseconds(Int(max(leeway, 0.05) * 1000)))
         timer.setEventHandler { [weak self] in
-            guard let self, let monitor = self.monitor else { return }
+            guard let self else { return }
+            if self.monitor == nil {
+                guard let snapshot =
+                    self.ensureMonitorAndSampleLight(force: true)
+                else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isSleeping else { return }
+                    self.latestSnapshot = snapshot
+                    self.updateMenuBarTitle(with: snapshot)
+                    if fullMode, self.isPopoverOpen,
+                       let dashboard = self.dashboard,
+                       self.popoverSession == session {
+                        dashboard.update(with: snapshot)
+                        self.resizePopoverToFit()
+                    }
+                }
+                return
+            }
+            guard let monitor = self.monitor else { return }
             var snap = MMMonitorSnapshot()
+            let thermal = Int32(
+                ProcessInfo.processInfo.thermalState.rawValue)
             if fullMode {
                 self.sampleWiFi()
-                mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, &snap)
+                mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, thermal, &snap)
                 if self.includeDiskDetail.value {
                     mm_monitor_sample_disk_detail(monitor, &snap)
                 }
             } else {
-                mm_monitor_sample_light(monitor, false, &snap)
+                mm_monitor_sample_light(monitor, false, thermal, &snap)
             }
             let snapshot = snap
             DispatchQueue.main.async { [weak self] in
@@ -224,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if fullMode, self.isPopoverOpen, let dashboard = self.dashboard,
                    self.popoverSession == session {
                     dashboard.update(with: snapshot)
+                    self.resizePopoverToFit()
                 }
             }
         }
@@ -246,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                       self.popoverSession == session, let dashboard = self.dashboard else { return }
                 self.latestSnapshot = snapshot
                 dashboard.update(with: snapshot)
+                self.resizePopoverToFit()
             }
         }
         netWarmup = work
@@ -427,8 +499,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = menu.addItem(withTitle: "Open Activity Monitor",
                      action: #selector(openActivityMonitor), keyEquivalent: "")
         menu.addItem(.separator())
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        let versionItem = menu.addItem(withTitle: "MiniMonitor \(version)",
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        var versionTitle = "MiniMonitor \(version) (\(build))"
+        if let marker = info?["MMBuildCommit"] as? String, !marker.isEmpty {
+            versionTitle += " · \(marker)"
+        }
+        let versionItem = menu.addItem(withTitle: versionTitle,
                                        action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         _ = menu.addItem(withTitle: "Quit MiniMonitor",
@@ -499,7 +577,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func resizePopoverToFit() {
         guard let dashboard = dashboard, popover.isShown else { return }
-        popover.contentSize = fittedPopoverSize(for: dashboard)
+        let fitted = fittedPopoverSize(for: dashboard)
+        if abs(fitted.width - popover.contentSize.width) > 0.5 ||
+            abs(fitted.height - popover.contentSize.height) > 0.5 {
+            popover.contentSize = fitted
+        }
     }
 
     // MARK: Popover
@@ -516,7 +598,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         onRefresh: @escaping (MMMonitorSnapshot, Extra) -> Void
     ) {
         samplerQueue.async { [weak self] in
-            guard let self, let monitor = self.monitor,
+            guard let self else { return }
+            if self.monitor == nil {
+                _ = self.ensureMonitorAndSampleLight(force: true)
+            }
+            guard let monitor = self.monitor,
                   let (snapshot, extra) = sample(monitor) else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPopoverOpen,
@@ -650,7 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
             self?.sampleWiFi()
             var snap = MMMonitorSnapshot()
-            mm_monitor_sample_full(monitor, true, procFlag.value, false, &snap)
+            mm_monitor_sample_full(monitor, true, procFlag.value, false, Int32(ProcessInfo.processInfo.thermalState.rawValue), &snap)
             return (snap, needsNetWarmup)
         }, onRefresh: { [weak self] snapshot, needsNetWarmup in
             guard let self else { return }
@@ -671,8 +757,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
         popoverSession += 1
-        lastClosedPage = dashboard?.currentPage ?? .overview
-        lastClosedAt = lastClosedPage == .overview ? nil : Date()
+        if suppressRestoreOnClose || isSleeping {
+            lastClosedPage = .overview
+            lastClosedAt = nil
+            suppressRestoreOnClose = false
+        } else {
+            lastClosedPage = dashboard?.currentPage ?? .overview
+            lastClosedAt = lastClosedPage == .overview ? nil : Date()
+        }
         // Closing the popover cancels the speed test; reopening before
         // the child exits adopts the cancelling run (no overlap, no
         // stale Running state).

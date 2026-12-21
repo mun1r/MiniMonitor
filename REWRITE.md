@@ -20,17 +20,18 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 | `Views.swift` | Sparkline (60 titik = 2 menit pada cadence 2 dtk, rata kanan; chart power tanpa badge 2m karena titiknya ~5–6 dtk), pill bar, hairline, label/value VoiceOver berunit dengan N/A untuk history kosong/unavailable, seri sekunder chart ganda dashed + marker saat Differentiate Without Color |
 | `Theme.swift` | Palet adaptif Dark/Light, opsi aksesibilitas Increase Contrast/Differentiate Without Color dari `NSWorkspace`, helper SF Symbol, diff-guarded setter, helper layout (`pinToEdges`/`constrain`), warna threshold disk bersama |
 | `LoginItem.swift` | Toggle Launch at Login via `SMAppService` |
-| `CInterop.swift` | Konversi tuple C → nilai Swift (bounded NUL-safe), formatter C, `AtomicFlag` |
+| `CInterop.swift` | Konversi tuple C → nilai Swift (bounded NUL-safe), formatter C |
+| `PureLogic.swift` | Logika Swift murni Foundation-only (formatter POSIX, `AtomicFlag`, validasi JSON speed test, ceiling/placeholder chart, predikat Cmd+[) — teruji di `tests/test_pure.swift` |
 | `SystemMonitor.c/.h` | Sampler C (CPU total, GPU, VM memory, 64-bit `NET_RT_IFLIST2` per-interface, `configd`, suhu IOHID/SMC terpetakan, AppleSMC fan/power, IOReport Energy Model + AppleCLPC aggregate reports, `libproc`) |
 | `CoreHelpers.c` | Logika C murni lintas-platform (IOReport parser, unit scale, ring buffer, formatter termasuk validasi/format throughput speed test, uptime/link-speed, label thermal state, presentasi power bersama + state lock/relock history power, tabel tier sensor suhu + agregasi/filter/smoothing + decoder SMC, state I/O disk per-driver + alasan unavailable rate/SMART + helper status/wear SMART, timing restore/umur hasil speed test, backoff retry setup + cache tipe interface ber-TTL) |
-| `tests/test_core.c` | Unit test C untuk `CoreHelpers.c` (`./tests/run_tests.sh`; ASan/UBSan dengan `-fno-sanitize-recover=all -g`, jadi temuan sanitizer menggagalkan test, dan `NDEBUG` ditolak agar `assert` tidak jadi no-op) |
+| `tests/test_core.c` + `tests/test_pure.swift` | Unit test C untuk `CoreHelpers.c` dan Swift murni untuk `PureLogic.swift` (`./tests/run_tests.sh`; ASan/UBSan fatal, `NDEBUG` ditolak; di macOS `swiftc` wajib ada, di Linux tanpa `swiftc` bagian Swift dilewati dengan catatan) |
 | `build.sh` | Preflight tool/sumber/skeleton, test, lalu `clang -O3 -mcpu=apple-m4` + `swiftc -O -whole-module-optimization` (daftar sumber Swift eksplisit) ke bundle staging di dalam repo; `strip`, `xattr -cr`, ad-hoc `codesign` tanpa `--deep` signing, verify `--deep --strict`, baru swap atomik (`renamex_np`/`RENAME_SWAP`, fallback move-aside + restore) ke `MiniMonitor.app` — build gagal/interupsi sebelum swap tidak menyentuh bundle sebelumnya |
 
 ## Fitur & Definisi Metrik
 
 - **CPU:** Delta tick `host_processor_info` dijumlahkan dari semua processor untuk total CPU; tidak ada bar/persentase per-core atau cluster E/P di UI/snapshot.
 - **Memory:** Rumus Activity Monitor (`App + Wired + Compressed`), `Cache` = `external_page_count + purgeable_count`, `Free`, dan `Swap` (`vm.swapusage`). Satuan memori memakai **GiB (1024³)** dengan label `GB` mengikuti konvensi Activity Monitor macOS, sedangkan Storage memakai **GB desimal (1000³)**.
-- **Network + Ethernet & Wi-Fi:** 64-bit `NET_RT_IFLIST2`; baris Ethernet dan Wi-Fi tampil sejajar (keduanya ditampilkan saat dua-duanya terhubung) tanpa grafik duplikat. Klasifikasi tipe interface dari SystemConfiguration di-cache ber-TTL (Ethernet/Wi-Fi/cellular otoritatif 5 menit; fallback/`Other` hanya 15 detik; wake menginvalidasi seluruh cache), jadi Ethernet USB/Thunderbolt yang muncul sebelum entri SystemConfiguration-nya siap tetap terklasifikasi kemudian tanpa relaunch, dan nama BSD yang dipakai ulang adapter lain divalidasi ulang. Rate per-interface (`ethInBps`/`ethOutBps`, `wifiInBps`/`wifiOutBps`) dan kualitas link Wi-Fi (`wifiNoise`, `wifiTxRateMbps`) sudah disampling tapi belum ditampilkan — ditandai *reserved* di `SystemMonitor.h` untuk halaman Network berikutnya.
+- **Network + Ethernet & Wi-Fi:** 64-bit `NET_RT_IFLIST2`; baris Ethernet dan Wi-Fi tampil sejajar (keduanya ditampilkan saat dua-duanya terhubung) tanpa grafik duplikat. Klasifikasi tipe interface dari SystemConfiguration di-cache ber-TTL (Ethernet/Wi-Fi/cellular otoritatif 5 menit; fallback/`Other` hanya 15 detik; wake menginvalidasi seluruh cache), jadi Ethernet USB/Thunderbolt yang muncul sebelum entri SystemConfiguration-nya siap tetap terklasifikasi kemudian tanpa relaunch, dan nama BSD yang dipakai ulang adapter lain divalidasi ulang. Rate per-interface (`ethInBps`/`ethOutBps`, `wifiInBps`/`wifiOutBps`) dan kualitas link Wi-Fi (`wifiNoise`, `wifiTxRateMbps`) sudah disampling tapi belum ditampilkan — ditandai *reserved* di `SystemMonitor.h`. Rate agregat memakai state machine murni yang sama jujurnya dengan I/O disk: sampel pertama/wake/gap panjang-pendek/perubahan set interface/counter reset menampilkan rate `N/A` + gap chart + alasan bernama, total sesi tetap terakumulasi dan tidak terhapus; kegagalan enumerasi parsial tidak ditampilkan sebagai lengkap, kegagalan lookup alamat dibedakan dari tidak ada IPv4, dan interface terhubung tanpa IPv4 dinyatakan eksplisit. Proses teratas berlabel "Your processes" (scope real-UID; "All processes" hanya saat root) dan ranking CPU pertama/setelah wake menampilkan status collecting, bukan ranking nol tak terukur. Label ceiling chart berawalan `≤` (ceiling skala, bukan peak), chart memory ber-badge `2m`, sublabel suhu `med · peak` = median tier representatif · raw hotspot peak, dan Cmd+[ menerima Caps Lock/Function.
 - **Power, Suhu, & Kipas:**
   - Angka power utama adalah **System power** dari AppleSMC (`PSTR`, daya seluruh sistem); bila SMC tidak tersedia, fallback ke daya paket SoC dan labelnya mengikuti sumbernya. Pemilihan sumber dan label berasal dari satu presentasi bersama (`mm_power_presentation` di `CoreHelpers.c`) yang dipakai menu bar (label ringkas `Sys`/`SoC`), overview, dan halaman Power, jadi watt tidak pernah berganti sumber diam-diam; bila kedua sumber tak menjawab, ketiganya menampilkan unavailable (`Pwr --W`/`Power --W`/`-- W`), bukan nilai basi/0. Watt tidak menentukan warna: ikon Power overview/detail dan chart history mengikuti `ProcessInfo.ThermalState` resmi Apple (nominal netral, fair kuning/amber, serious/critical merah; unavailable netral sekunder), karena Apple tidak menerbitkan ambang watt peringatan/panas untuk mesin ini.
   - History power terkunci ke satu sumber berlabel di UI (System lebih dulu; label chart bisa berbeda dari headline saat sumber terkunci sedang gagal), titik hanya didorong saat power benar-benar diperbarui (~5 dtk popover terbuka, ~6 dtk background; 60 titik ≈ 5–6 menit, bukan 2 menit), kegagalan sumber terkunci menjadi gap `NAN`, dan setelah 3 update gagal berturut-turut dengan sumber lain hidup, history relock ke sumber itu dengan titik lama dibersihkan (tidak dilabel ulang). Tick UI 2 dtk dan force-refresh saat popover dibuka tidak mendorong titik/menghitung kegagalan. Wake/reset membersihkan history + kunci, jadi titik pertama setelah wake adalah sampel segar tunggal.
@@ -49,11 +50,18 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 
 ## Build, Test & Instalasi ke `/Applications`
 
+Keluar dulu dari MiniMonitor yang sedang berjalan (single-instance
+guard hanya akan mengaktifkan salinan lama), lalu dari folder repo:
+
 ```sh
-./tests/run_tests.sh
-./build.sh
-rm -rf /Applications/MiniMonitor.app
-cp -R MiniMonitor.app /Applications/MiniMonitor.app
-touch /Applications/MiniMonitor.app
-open /Applications/MiniMonitor.app
+test -f ./build.sh && ./tests/run_tests.sh && ./build.sh && rm -rf /Applications/MiniMonitor.app.new && cp -R MiniMonitor.app /Applications/MiniMonitor.app.new && rm -rf /Applications/MiniMonitor.app && mv /Applications/MiniMonitor.app.new /Applications/MiniMonitor.app && touch /Applications/MiniMonitor.app && open /Applications/MiniMonitor.app
 ```
+
+Menu klik kanan menampilkan `MiniMonitor 0.4.0 (11) · <commit>`
+(commit pendek sumber build, `-dirty` bila tree kotor) sebagai
+penanda versi yang sedang berjalan. Build mengunci direktori
+staging dengan lock atomik, menargetkan `-mcpu=apple-m4` secara
+eksplisit (gagal keras bila clang tidak bisa; override
+`MINIMONITOR_MCPU=apple-m1`..`apple-m4` dengan peringatan), dan
+tidak pernah menghapus backup bundle sebelumnya bila restore tidak
+terbukti — path backup + perintah restore manual dicetak.

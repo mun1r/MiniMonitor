@@ -20,6 +20,7 @@ SWIFT_SOURCES=(
     Dashboard.swift
     DetailViews.swift
     LoginItem.swift
+    PureLogic.swift
     Theme.swift
     Views.swift
     main.swift
@@ -40,7 +41,7 @@ fail() {
 for tool in bash clang swiftc strip xattr codesign plutil mktemp cp mv rm mkdir du cut; do
     command -v "$tool" >/dev/null 2>&1 || fail "required tool not found: $tool"
 done
-for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h tests/run_tests.sh; do
+for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h tests/run_tests.sh tests/test_pure.swift; do
     [[ -f "$src" && ! -L "$src" ]] || fail "required source missing or symlinked: $src"
 done
 [[ ! -L "$APP_DIR" ]] || fail "$APP_DIR is a symlink; refusing to replace through it"
@@ -55,24 +56,55 @@ done
 plutil -lint "$SKELETON_PLIST" >/dev/null ||
     fail "app skeleton Info.plist is not a valid property list: $SKELETON_PLIST"
 
-BUILD_TMP="$(mktemp -d "./.MiniMonitor-build.XXXXXX")"
-STAGE_APP="$BUILD_TMP/MiniMonitor.app"
-STAGE_BIN="$STAGE_APP/Contents/MacOS/MiniMonitor"
-BACKUP_APP="$BUILD_TMP/previous-MiniMonitor.app"
+# This is a personal M4 build: never silently fall back to an older CPU
+# target. An explicit override is allowlisted and warned about loudly.
+MCPU="${MINIMONITOR_MCPU:-apple-m4}"
+case "$MCPU" in
+    apple-m1|apple-m2|apple-m3|apple-m4) ;;
+    *) fail "MINIMONITOR_MCPU must be apple-m1..apple-m4 (got: $MCPU)" ;;
+esac
+if ! echo 'int main(void){return 0;}' | clang -arch arm64 -mcpu="$MCPU" -fsyntax-only -x c - 2>/dev/null; then
+    fail "clang does not accept -mcpu=$MCPU; update Xcode Command Line Tools, or override explicitly: MINIMONITOR_MCPU=apple-m3 ./build.sh"
+fi
+if [[ "$MCPU" != "apple-m4" ]]; then
+    echo "warning: building with -mcpu=$MCPU instead of apple-m4 (MINIMONITOR_MCPU override)." >&2
+fi
+
+BUILD_TMP=""
+STAGE_APP=""
+STAGE_BIN=""
+BACKUP_APP=""
 SWAP_COMPLETE=0
+PRESERVE_STAGING=0
+LOCK_DIR=".MiniMonitor-build.lock"
+LOCK_HELD=0
 
 cleanup() {
     local status=$?
     # Fallback swap only: if the previous bundle was moved aside and the
-    # new one never landed, put the previous bundle back before cleanup.
-    if [[ $SWAP_COMPLETE -eq 0 && -d "$BACKUP_APP" && ! -e "$APP_DIR" && ! -L "$APP_DIR" ]]; then
-        mv "$BACKUP_APP" "$APP_DIR" 2>/dev/null || true
+    # new one never landed, restore it. If restore cannot be proven,
+    # preserve the whole staging directory instead of deleting the only
+    # copy of the previous bundle.
+    if [[ -n "$BUILD_TMP" && -n "$BACKUP_APP" && -d "$BACKUP_APP" && $SWAP_COMPLETE -eq 0 ]]; then
+        if [[ ! -e "$APP_DIR" && ! -L "$APP_DIR" ]]; then
+            if ! mv "$BACKUP_APP" "$APP_DIR" 2>/dev/null; then
+                PRESERVE_STAGING=1
+            fi
+        else
+            PRESERVE_STAGING=1
+        fi
     fi
-    # Delete only the staging directory this script created in the repo.
-    if [[ "$BUILD_TMP" == ./.MiniMonitor-build.* && -d "$BUILD_TMP" && ! -L "$BUILD_TMP" ]]; then
+    if [[ $PRESERVE_STAGING -eq 1 ]]; then
+        echo "error: previous bundle was NOT restored; it is preserved at:" >&2
+        echo "  $PWD/$BUILD_TMP/previous-MiniMonitor.app" >&2
+        echo "  Restore manually after checking $APP_DIR: mv \"$PWD/$BUILD_TMP/previous-MiniMonitor.app\" \"$PWD/$APP_DIR\"" >&2
+    elif [[ "$BUILD_TMP" == ./.MiniMonitor-build.* && -d "$BUILD_TMP" && ! -L "$BUILD_TMP" ]]; then
         rm -rf "$BUILD_TMP"
     fi
-    if [[ $status -ne 0 ]]; then
+    if [[ $LOCK_HELD -eq 1 && -d "$LOCK_DIR" && ! -L "$LOCK_DIR" ]]; then
+        rm -rf "$LOCK_DIR"
+    fi
+    if [[ $status -ne 0 && $PRESERVE_STAGING -eq 0 ]]; then
         if [[ $SWAP_COMPLETE -eq 1 ]]; then
             echo "error: build failed after installing the new $APP_DIR (exit $status)." >&2
         else
@@ -85,6 +117,23 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Portable atomic build lock (mkdir is atomic; macOS has no util-linux
+# flock). A stale lock is never stolen automatically: PID reuse makes
+# that racy, and the owner file tells Khan exactly what to remove.
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "error: another build appears to be running (lock: $LOCK_DIR)." >&2
+    cat "$LOCK_DIR/owner" 2>/dev/null >&2 || true
+    echo "If no build is running, remove the stale lock: rm -rf $LOCK_DIR" >&2
+    exit 1
+fi
+LOCK_HELD=1
+printf 'pid %s started %s\n' "$$" "$(date '+%Y-%m-%d %H:%M:%S %Z')" > "$LOCK_DIR/owner"
+
+BUILD_TMP="$(mktemp -d "./.MiniMonitor-build.XXXXXX")"
+STAGE_APP="$BUILD_TMP/MiniMonitor.app"
+STAGE_BIN="$STAGE_APP/Contents/MacOS/MiniMonitor"
+BACKUP_APP="$BUILD_TMP/previous-MiniMonitor.app"
+
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 cp "$SKELETON_PLIST" "$STAGE_APP/Contents/Info.plist"
 cp "$SKELETON_ICON" "$STAGE_APP/Contents/Resources/AppIcon.icns"
@@ -92,15 +141,22 @@ plutil -lint "$STAGE_APP/Contents/Info.plist" >/dev/null
 [[ "$(plutil -extract CFBundleExecutable raw -o - "$STAGE_APP/Contents/Info.plist")" == "MiniMonitor" ]] ||
     fail "Info.plist CFBundleExecutable is not MiniMonitor"
 
-# -mcpu=apple-m4 needs a recent clang (LLVM 19+). Probe instead of assuming,
-# and fall back to the newest Apple CPU this toolchain knows.
-MCPU="apple-m1"
-for cpu in apple-m4 apple-m3 apple-m2; do
-    if echo 'int main(void){return 0;}' | clang -arch arm64 -mcpu="$cpu" -fsyntax-only -x c - 2>/dev/null; then
-        MCPU="$cpu"
-        break
+# Provenance marker in the staged plist only (tracked skeleton stays
+# clean): short commit, plus -dirty for uncommitted work. Absence of git
+# must not fail a personal build. Injected before signing.
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    MARKER="$(git rev-parse --short HEAD 2>/dev/null || true)"
+    if [[ -n "$MARKER" && -n "$(git status --porcelain 2>/dev/null)" ]]; then
+        MARKER="$MARKER-dirty"
     fi
-done
+    if [[ -n "$MARKER" ]]; then
+        if plutil -extract MMBuildCommit raw -o - "$STAGE_APP/Contents/Info.plist" >/dev/null 2>&1; then
+            plutil -replace MMBuildCommit -string "$MARKER" "$STAGE_APP/Contents/Info.plist"
+        else
+            plutil -insert MMBuildCommit -string "$MARKER" "$STAGE_APP/Contents/Info.plist"
+        fi
+    fi
+fi
 
 echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 15+, -mcpu=$MCPU)..."
 # Pure-logic unit tests are fast and platform-independent; fail the build
@@ -160,6 +216,7 @@ EOF
 clang -O2 -arch arm64 -mmacosx-version-min=15.0 \
     "$BUILD_TMP/swap.c" -o "$BUILD_TMP/swap"
 
+STAGE_SIZE="$(du -h "$STAGE_BIN" | cut -f1 || true)"
 if "$BUILD_TMP/swap" "$STAGE_APP" "$APP_DIR"; then
     SWAP_COMPLETE=1
 else
@@ -168,10 +225,9 @@ else
     if mv "$STAGE_APP" "$APP_DIR"; then
         SWAP_COMPLETE=1
     else
-        mv "$BACKUP_APP" "$APP_DIR"
-        fail "could not install staged bundle; previous $APP_DIR restored"
+        fail "could not install staged bundle; restoring previous $APP_DIR"
     fi
 fi
 
-echo "Done: $APP_DIR/Contents/MacOS/MiniMonitor ($(du -h "$APP_DIR/Contents/MacOS/MiniMonitor" | cut -f1))"
+echo "Done: $APP_DIR/Contents/MacOS/MiniMonitor (${STAGE_SIZE:-size unknown})"
 echo "Run with: open $APP_DIR"

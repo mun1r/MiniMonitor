@@ -42,11 +42,22 @@ enum Theme {
         available: Bool,
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) -> NSColor {
-        guard available else { return secondaryText }
-        switch thermalState {
-        case .fair:             return warn
-        case .serious, .critical: return hot
-        default:                return .labelColor
+        color(for: thermalAccent(available: available,
+                                 thermalRawValue: thermalState.rawValue))
+    }
+
+    /// Per-point Power history color: thermal state when sampled.
+    static func powerHistoryColor(thermalRawValue: Int32) -> NSColor {
+        color(for: thermalAccent(available: thermalRawValue >= 0,
+                                 thermalRawValue: Int(thermalRawValue)))
+    }
+
+    private static func color(for accent: ThermalAccent) -> NSColor {
+        switch accent {
+        case .warn: return warn
+        case .hot: return hot
+        case .secondaryNeutral: return secondaryText
+        case .neutral: return .labelColor
         }
     }
 
@@ -57,7 +68,7 @@ enum Theme {
         // Label mapping is pure C logic (unit-tested); only the color
         // choice stays in Swift.
         let label = mm_thermal_state_label(Int32(state.rawValue))
-            .map { String(cString: $0) } ?? "Normal"
+            .map { String(cString: $0) } ?? "Unknown"
         switch state {
         case .fair:             return (label, warn)
         case .serious, .critical: return (label, hot)

@@ -18,8 +18,10 @@ static void test_energy_unit_scale(void) {
     assert_near(mm_energy_unit_scale("uJ"), 1e-6, 1e-12);
     assert_near(mm_energy_unit_scale("\xC2\xB5J"), 1e-6, 1e-12); // µJ UTF-8
     assert_near(mm_energy_unit_scale("nJ"), 1e-9, 1e-15);
-    assert_near(mm_energy_unit_scale(""), 1e-3, 1e-12);
-    assert_near(mm_energy_unit_scale(NULL), 1e-3, 1e-12);
+    // Absent/unknown units are rejected, never guessed as mJ.
+    assert(mm_energy_unit_scale("") < 0.0);
+    assert(mm_energy_unit_scale(NULL) < 0.0);
+    assert(mm_energy_unit_scale("kJ") < 0.0);
 }
 
 static void test_ioreport_channel_kind(void) {
@@ -71,6 +73,9 @@ static void test_soc_power_plausibility(void) {
     // Frozen-counter catch-up jump divided by one interval.
     assert(!mm_soc_power_sample_is_plausible(2400.0, 0.4, 0.0, 0.8, 2401.0, true, 5.0));
     assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 900.0, true, 5.0));
+    // Package far above components + plausible fabric is rejected.
+    assert(!mm_soc_power_sample_is_plausible(1.0, 0.1, 0.0, 0.4, 70.0, true, 5.0));
+    assert(!mm_soc_power_sample_is_plausible(70.0, 0.1, 0.0, 0.4, 71.0, true, 5.0));
     // Package below its own components cannot be a package total.
     assert(!mm_soc_power_sample_is_plausible(9.5, 0.4, 0.0, 0.8, 5.0, true, 5.0));
     // Negative, non-finite, and bad elapsed values are rejected.
@@ -399,11 +404,15 @@ static void test_formatters_and_labels(void) {
     assert(strcmp(buf, "2 KB/s") == 0);
     mm_format_rate(2.5 * 1048576.0, buf, sizeof(buf));
     assert(strcmp(buf, "2.5 MB/s") == 0);
+    mm_format_rate(1023.6, buf, sizeof(buf));
+    assert(strcmp(buf, "1 KB/s") == 0);
 
     mm_format_proc_mem(256.0, buf, sizeof(buf));
     assert(strcmp(buf, "256M") == 0);
     mm_format_proc_mem(1536.0, buf, sizeof(buf));
     assert(strcmp(buf, "1.5G") == 0);
+    mm_format_proc_mem(1023.6, buf, sizeof(buf));
+    assert(strcmp(buf, "1.0G") == 0);
 
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureNormal), "Normal") == 0);
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureWarning), "Warning") == 0);
@@ -479,8 +488,7 @@ static void test_edge_cases(void) {
     assert(strcmp(buf, "0 B/s") == 0);
     mm_format_proc_mem(INFINITY, buf, sizeof(buf));
     assert(strcmp(buf, "0M") == 0);
-    // Unknown units must not guess a scale: mJ default, not microjoules.
-    assert_near(mm_energy_unit_scale("kJ"), 1e-3, 1e-12);
+    assert(mm_energy_unit_scale("kJ") < 0.0);
     assert(mm_natural_cmp(NULL, NULL) == 0);
     assert(mm_natural_cmp(NULL, "a") < 0);
     assert(mm_natural_cmp("a", NULL) > 0);
@@ -506,10 +514,12 @@ static void test_edge_cases(void) {
     assert_near(mm_nvme_data_units_to_tb(0, 1),
                 18446744073709551616.0 * 512000.0 / 1e12, 1.0);
 
-    // Unknown pressure enum falls back to Normal; RSSI 0/positive is
+    // Unknown pressure enum is Unknown, never guessed Normal; RSSI 0/positive is
     // not a connected reading.
     assert(strcmp(mm_memory_pressure_label((MMMemoryPressure)99),
-                  "Normal") == 0);
+                  "Unknown") == 0);
+    assert(strcmp(mm_memory_pressure_label(MMMemoryPressureUnknown),
+                  "Unknown") == 0);
     assert(strcmp(mm_wifi_quality_label(true, true, 0),
                   "Disconnected") == 0);
     assert(strcmp(mm_wifi_quality_label(true, true, 20),
@@ -564,13 +574,13 @@ static void test_extracted_formatters(void) {
     mm_format_link_speed(10000000000.0, buf, sizeof(buf));
     assert(strcmp(buf, "10 Gbps") == 0);
 
-    // ProcessInfo.ThermalState raw values; unknown reads as Normal.
+    // ProcessInfo.ThermalState raw values; unknown reads as Unknown.
     assert(strcmp(mm_thermal_state_label(0), "Normal") == 0);
     assert(strcmp(mm_thermal_state_label(1), "Fair") == 0);
     assert(strcmp(mm_thermal_state_label(2), "Serious") == 0);
     assert(strcmp(mm_thermal_state_label(3), "Critical") == 0);
-    assert(strcmp(mm_thermal_state_label(99), "Normal") == 0);
-    assert(strcmp(mm_thermal_state_label(-1), "Normal") == 0);
+    assert(strcmp(mm_thermal_state_label(99), "Unknown") == 0);
+    assert(strcmp(mm_thermal_state_label(-1), "Unknown") == 0);
 }
 
 static void test_disk_io_state(void) {
@@ -774,6 +784,7 @@ static void test_ux_timing_and_reason_labels(void) {
     assert(mm_elapsed_within_window(1000.0, 1030.0, 30.0));
     assert(!mm_elapsed_within_window(1000.0, 1030.001, 30.0));
     assert(mm_elapsed_within_window(1000.0, 999.0, 30.0));
+    assert(!mm_elapsed_within_window(10000.0, 1000.0, 30.0));
     assert(!mm_elapsed_within_window(NAN, 1000.0, 30.0));
     assert(!mm_elapsed_within_window(1000.0, NAN, 30.0));
     assert(!mm_elapsed_within_window(1000.0, 1001.0, -1.0));
@@ -840,6 +851,20 @@ static void test_smart_helpers(void) {
     assert(mm_u128_saturate_u64(42, 0) == 42);
     assert(mm_u128_saturate_u64(0, 1) == UINT64_MAX);
     assert(mm_u128_saturate_u64(UINT64_MAX, 7) == UINT64_MAX);
+
+    // Log validation: ranges, all-zero rejection, temperature validity
+    // separate from the 0 C sentinel trap.
+    assert(mm_smart_log_is_valid(100, 10, 2, 308, true));
+    assert(!mm_smart_log_is_valid(101, 10, 2, 308, true));
+    assert(!mm_smart_log_is_valid(100, 101, 2, 308, true));
+    assert(!mm_smart_log_is_valid(100, 10, 101, 308, true));
+    assert(!mm_smart_log_is_valid(0, 0, 0, 0, false));
+    assert(mm_smart_log_is_valid(0, 0, 0, 308, false));
+    assert(mm_smart_temperature_is_valid(273));
+    assert(!mm_smart_temperature_is_valid(0));
+    assert(strcmp(mm_smart_unavailable_label(
+                      MM_SMART_REASON_INVALID_DATA),
+                  "SMART data invalid") == 0);
 
     // Kelvin conversion rounds with 273.15.
     assert(mm_nvme_kelvin_to_celsius(273) == 0);
@@ -1011,6 +1036,123 @@ static void test_smc_decode_value(void) {
     assert(!mm_smc_decode_value(test_fourcc("flt "), NULL, 4, &out));
 }
 
+
+static void test_ioreport_component_validation(void) {
+    bool saw[8] = {false};
+    assert(!mm_ioreport_breakdown_complete(saw));
+    assert(!mm_ioreport_package_available(saw));
+    saw[1] = saw[2] = saw[3] = true;
+    // Missing DRAM: partial CLPC must not invent 0 W or block fallback.
+    assert(!mm_ioreport_breakdown_complete(saw));
+    saw[4] = true;
+    assert(mm_ioreport_breakdown_complete(saw));
+    saw[2] = false;
+    saw[5] = true; // GPU fallback rail completes the set.
+    assert(mm_ioreport_breakdown_complete(saw));
+    saw[6] = true;
+    assert(mm_ioreport_package_available(saw));
+    assert(!mm_ioreport_breakdown_complete(NULL));
+    assert(!mm_ioreport_package_available(NULL));
+}
+
+static void test_network_state(void) {
+    MMNetworkState state;
+    MMNetworkResult result;
+    mm_network_state_init(&state);
+
+    const MMNetworkInterfaceSample first[] = {
+        { 101, 1000, 2000 },
+        { 202, 5000, 6000 },
+    };
+    assert(mm_network_state_update(&state, first, 2, 100.0, true, &result));
+    assert(result.available && !result.rate_available);
+    assert(result.unavailable_reason == MM_NETWORK_REASON_BASELINE);
+    assert(result.session_in_bytes == 0 && result.session_out_bytes == 0);
+
+    const MMNetworkInterfaceSample second[] = {
+        { 101, 3000, 2500 },
+        { 202, 9000, 6500 },
+    };
+    assert(mm_network_state_update(&state, second, 2, 102.0, true, &result));
+    assert(result.rate_available);
+    assert_near(result.in_bps, 3000.0, 1e-9);
+    assert_near(result.out_bps, 500.0, 1e-9);
+    assert(result.session_in_bytes == 6000);
+    assert(result.session_out_bytes == 1000);
+
+    // Warmup computes a rate without advancing baseline/session.
+    const MMNetworkInterfaceSample warmup[] = {
+        { 101, 4000, 3000 },
+        { 202, 10000, 7000 },
+    };
+    assert(mm_network_state_update(&state, warmup, 2, 103.0, false,
+                                   &result));
+    assert(result.rate_available);
+    assert_near(result.in_bps, 2000.0, 1e-9);
+    assert(result.session_in_bytes == 6000);
+    assert(mm_network_state_update(&state, warmup, 2, 104.0, true, &result));
+    assert(result.rate_available);
+    assert_near(result.in_bps, 1000.0, 1e-9);
+    assert(result.session_in_bytes == 8000);
+
+    // Wake/long gap: rate unavailable, session bytes preserved and
+    // still accruing across the gap (not dropped, not fake 0 B/s).
+    mm_network_state_invalidate_rate(&state);
+    const MMNetworkInterfaceSample after_wake[] = {
+        { 101, 14000, 13000 },
+        { 202, 20000, 17000 },
+    };
+    assert(mm_network_state_update(&state, after_wake, 2, 500.0, true,
+                                   &result));
+    assert(!result.rate_available);
+    assert(result.unavailable_reason == MM_NETWORK_REASON_BASELINE);
+    assert(result.session_in_bytes == 28000);
+    assert(result.session_out_bytes == 22000);
+
+    // Interface removal finalizes its segment; set change kills rate.
+    const MMNetworkInterfaceSample removed[] = {
+        { 101, 15000, 14000 },
+    };
+    assert(mm_network_state_update(&state, removed, 1, 502.0, true,
+                                   &result));
+    assert(!result.rate_available);
+    assert(result.unavailable_reason ==
+           MM_NETWORK_REASON_INTERFACE_SET_CHANGED);
+    assert(result.session_in_bytes == 29000);
+    assert(result.session_out_bytes == 23000);
+
+    // Counter reset preserves the prior segment per direction.
+    const MMNetworkInterfaceSample reset[] = {
+        { 101, 100, 15000 },
+    };
+    assert(mm_network_state_update(&state, reset, 1, 504.0, true, &result));
+    assert(!result.rate_available);
+    assert(result.unavailable_reason == MM_NETWORK_REASON_COUNTER_RESET);
+    assert(result.session_in_bytes == 29000);
+    assert(result.session_out_bytes == 24000);
+
+    // Invalid identity/duplicate sets are enumeration failures and do
+    // not mutate session state.
+    const MMNetworkInterfaceSample duplicate[] = {
+        { 101, 200, 16000 },
+        { 101, 300, 17000 },
+    };
+    assert(!mm_network_state_update(&state, duplicate, 2, 506.0, true,
+                                    &result));
+    assert(result.unavailable_reason ==
+           MM_NETWORK_REASON_ENUMERATION_FAILED);
+    const MMNetworkInterfaceSample recovered[] = {
+        { 101, 1100, 17000 },
+    };
+    assert(mm_network_state_update(&state, recovered, 1, 508.0, true,
+                                   &result));
+    assert(!result.rate_available); // baseline after failure
+    assert(result.session_in_bytes == 30000);
+    assert(strcmp(mm_network_unavailable_label(
+                      MM_NETWORK_REASON_COUNTER_RESET),
+                  "counter reset") == 0);
+}
+
 int main(void) {
     test_energy_unit_scale();
     test_ioreport_channel_kind();
@@ -1036,6 +1178,8 @@ int main(void) {
     test_temp_aggregate();
     test_temp_trailing_mean();
     test_smc_decode_value();
+    test_ioreport_component_validation();
+    test_network_state();
     printf("All MiniMonitor CoreHelpers unit tests passed.\n");
     return 0;
 }

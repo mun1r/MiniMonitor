@@ -199,6 +199,7 @@ struct MMSystemMonitor {
 
     mach_port_t host_port;
     double      vm_page_size;
+    bool        vm_page_size_known;
     uint64_t    physical_memory_bytes;
     bool        is_root;
     uint32_t    current_uid;
@@ -212,7 +213,7 @@ struct MMSystemMonitor {
     size_t          net_sysctl_cap;
     MMNetIfaceEntry net_ifaces[MM_MAX_NET_IFACES];
     int             net_iface_count;
-    bool            has_prev_net;
+    MMNetworkState  network_state;
     double          last_net_uptime;
     double          last_ip_uptime;
 
@@ -243,6 +244,8 @@ struct MMSystemMonitor {
     MMSetupRetryState ioreport_setup_retry;
     MMSetupRetryState smc_reopen_retry;
     MMSetupRetryState fan_setup_retry;
+    MMSetupRetryState gpu_retry;
+    int               current_thermal_state;
     int               hid_enumerate_failures;
     bool              hid_wake_recovery_pending;
     int               smc_power_failures;
@@ -301,6 +304,11 @@ struct MMSystemMonitor {
     MMIOReportChannelGetStringFunc         ioreport_channel_group;
     bool                                   ioreport_has_clpc;
     bool                                   ioreport_clpc_expected_missing;
+    // Channel kinds actually present in the subscribed dictionary,
+    // by source (index = mm_ioreport_channel_kind). Desired channels
+    // that the subscription dropped must not count as available.
+    bool                                   ioreport_subscribed_clpc_saw[8];
+    bool                                   ioreport_subscribed_energy_saw[8];
     int                                    ioreport_sample_failures;
     bool                                   ioreport_wake_recovery_pending;
     MMIOReportSimpleGetIntegerValueFunc    ioreport_simple_value;
@@ -592,8 +600,11 @@ static int mm_append_clpc_channels(CFMutableDictionaryRef desired,
 }
 
 static void mm_clear_soc_power(MMSystemMonitor *m) {
-    m->snap.hasSystemPower = false;
-    m->snap.systemPowerW = 0.0;
+    m->snap.hasSoCPackagePower = false;
+    m->snap.socPackagePowerW = 0.0;
+    m->snap.hasSoCBreakdown = false;
+    m->snap.hasCPUPower = m->snap.hasGPUPower = false;
+    m->snap.hasANEPower = m->snap.hasDRAMPower = false;
     m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
     m->snap.anePowerW = m->snap.dramPowerW = 0.0;
 }
@@ -605,6 +616,8 @@ static bool mm_setup_smc(MMSystemMonitor *m);
 static bool mm_sensor_setup_complete(MMSystemMonitor *m);
 static bool mm_smc_read_cached_value(MMSystemMonitor *m, const MMSMCTempKey *entry,
                                      double *out_value);
+static void mm_clear_smart_snapshot(MMSystemMonitor *m);
+static double mm_read_hid_temp(MMSystemMonitor *m, CFTypeRef service);
 
 // Create the private IOHID temperature client. Enumeration of the
 // exact-match services is separate (mm_enumerate_hid_temp) so it can be
@@ -691,29 +704,68 @@ static void mm_teardown_hid_temp_client(MMSystemMonitor *m) {
     // recreation attempt; destroy releases the handle last.
 }
 
-static bool mm_hid_temp_complete(MMSystemMonitor *m) {
-    return m->hid_client != NULL &&
-           m->pmu_tdie_count >= MM_MAX_PMU_TDIE &&
-           m->pmu2_tdie_count >= MM_MAX_PMU2_TDIE &&
-           m->nand_service != NULL;
-}
-
-static int mm_expected_smc_temp_key_count(void) {
-    int total = 0;
-    for (int group = 1; group < MM_TEMP_GROUP_COUNT; group++) {
-        total += mm_temp_group_expected_count(group);
+static int mm_smc_group_cached_count(MMSystemMonitor *m, int group) {
+    int count = 0;
+    for (int i = 0; i < m->smc_temp_key_count; i++) {
+        if (m->smc_temp_keys[i].group == group) count++;
     }
-    return total;
+    return count;
 }
 
+// Required-for-display completeness, deliberately weaker than the full
+// mapped set: PMU2/NAND/representative tiers are optional fallbacks or
+// sublabels, so one permanently missing optional sensor must not make
+// enumeration retry forever while every card reads healthy. A card is
+// covered when its primary tier or a labeled fallback tier has enough
+// cached keys to meet its minimum-valid bound.
 static bool mm_sensor_setup_complete(MMSystemMonitor *m) {
-    return mm_hid_temp_complete(m) && m->smc_conn != 0 &&
-           m->smc_temp_key_count >= mm_expected_smc_temp_key_count();
+    bool p_covered =
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_P_HOTSPOT) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_P_HOTSPOT) ||
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_P_TCMZ) >= 1 ||
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_P_MIDDLE) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_P_MIDDLE);
+    bool e_covered =
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_E_HOTSPOT) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_E_HOTSPOT) ||
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_E_MIDDLE) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_E_MIDDLE) ||
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_E_REP) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_E_REP);
+    bool gpu_covered =
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_GPU_HOTSPOT) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_GPU_HOTSPOT) ||
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_GPU_REP) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_GPU_REP);
+    bool soc_covered = m->pmu_tdie_count >= 7 ||
+        mm_smc_group_cached_count(m, MM_TEMP_GROUP_SOC_SMC) >=
+            mm_temp_group_min_valid(MM_TEMP_GROUP_SOC_SMC);
+    return m->smc_conn != 0 && p_covered && e_covered && gpu_covered &&
+           soc_covered;
+}
+
+// Display readings from the last temperature update. Cached-key counts
+// alone do not prove readability (stale services after wake), so
+// recovery also keys off whether the cards actually answered.
+static bool mm_sensor_readings_complete(MMSystemMonitor *m) {
+    return m->snap.pCoreHotspot.available &&
+           m->snap.eCoreHotspot.available &&
+           m->snap.gpuHotspot.available && m->snap.socDie.available;
+}
+
+static int mm_count_readable_hid(MMSystemMonitor *m, CFTypeRef *services,
+                                 int count) {
+    int readable = 0;
+    for (int i = 0; i < count; i++) {
+        double value = mm_read_hid_temp(m, services[i]);
+        if (isfinite(value) && value >= 10.0 && value <= 125.0) readable++;
+    }
+    return readable;
 }
 
 // One enumeration attempt. Returns true when the service list was
 // obtained, even if the mapped families are incomplete; completeness
-// is mm_hid_temp_complete(). A partial enumeration never replaces a
+// is judged by readability below. A partial enumeration never replaces a
 // more complete cached family, so a transient short list cannot
 // degrade a working reading.
 static bool mm_enumerate_hid_temp_once(MMSystemMonitor *m) {
@@ -771,14 +823,31 @@ static bool mm_enumerate_hid_temp_once(MMSystemMonitor *m) {
     }
     CFRelease(services);
 
-    if (new_pmu_count >= m->pmu_tdie_count) {
+    // Replace a family only when the candidate is provably at least as
+    // readable: equal-count stale services after wake must not win over
+    // readable ones, and readable cached services must not be traded
+    // for an equal-count unreadable enumeration.
+    int old_pmu_readable = mm_count_readable_hid(
+        m, m->pmu_tdie_services, m->pmu_tdie_count);
+    int new_pmu_readable = mm_count_readable_hid(m, new_pmu, new_pmu_count);
+    if (new_pmu_readable > old_pmu_readable ||
+        (new_pmu_count > m->pmu_tdie_count &&
+         new_pmu_readable >= old_pmu_readable) ||
+        (m->pmu_tdie_count == 0 && new_pmu_count > 0)) {
         for (int i = 0; i < m->pmu_tdie_count; i++) CFRelease(m->pmu_tdie_services[i]);
         memcpy(m->pmu_tdie_services, new_pmu, sizeof(new_pmu));
         m->pmu_tdie_count = new_pmu_count;
     } else {
         for (int i = 0; i < new_pmu_count; i++) CFRelease(new_pmu[i]);
     }
-    if (new_pmu2_count >= m->pmu2_tdie_count) {
+    int old_pmu2_readable = mm_count_readable_hid(
+        m, m->pmu2_tdie_services, m->pmu2_tdie_count);
+    int new_pmu2_readable =
+        mm_count_readable_hid(m, new_pmu2, new_pmu2_count);
+    if (new_pmu2_readable > old_pmu2_readable ||
+        (new_pmu2_count > m->pmu2_tdie_count &&
+         new_pmu2_readable >= old_pmu2_readable) ||
+        (m->pmu2_tdie_count == 0 && new_pmu2_count > 0)) {
         for (int i = 0; i < m->pmu2_tdie_count; i++) CFRelease(m->pmu2_tdie_services[i]);
         memcpy(m->pmu2_tdie_services, new_pmu2, sizeof(new_pmu2));
         m->pmu2_tdie_count = new_pmu2_count;
@@ -786,8 +855,15 @@ static bool mm_enumerate_hid_temp_once(MMSystemMonitor *m) {
         for (int i = 0; i < new_pmu2_count; i++) CFRelease(new_pmu2[i]);
     }
     if (new_nand) {
-        if (m->nand_service) CFRelease(m->nand_service);
-        m->nand_service = new_nand;
+        bool old_readable = m->nand_service &&
+            mm_count_readable_hid(m, &m->nand_service, 1) > 0;
+        bool new_readable = mm_count_readable_hid(m, &new_nand, 1) > 0;
+        if (!m->nand_service || (new_readable && !old_readable)) {
+            if (m->nand_service) CFRelease(m->nand_service);
+            m->nand_service = new_nand;
+        } else {
+            CFRelease(new_nand);
+        }
     }
     os_log_info(mm_log(),
                 "IOHID temperature services: PMU tdie %d/%d, PMU2 tdie %d/%d, NAND %{public}s",
@@ -799,12 +875,13 @@ static bool mm_enumerate_hid_temp_once(MMSystemMonitor *m) {
 // Enumerate IOHID temperature services and retain the exact-match mapped
 // ones: "PMU tdie1..14", "PMU2 tdie1..10", "NAND CH0 temp". No substring
 // fallback: tcal/tdev/board sensors are never relabeled as CPU/SoC.
-// Returns true only when every mapped family is present. Repeated
+// Returns true when the required PMU family is present (PMU2/NAND are
+// optional). Repeated
 // failure (or a failed first post-wake attempt) recreates the client
 // once, in case its service objects were recreated across sleep.
 static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
     bool enumerated = mm_enumerate_hid_temp_once(m);
-    if (enumerated && mm_hid_temp_complete(m)) {
+    if (enumerated && m->pmu_tdie_count >= 7) {
         m->hid_enumerate_failures = 0;
         m->hid_wake_recovery_pending = false;
         return true;
@@ -821,7 +898,7 @@ static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
     mm_teardown_hid_temp_client(m);
     m->hid_enumerate_failures = 0;
     enumerated = mm_enumerate_hid_temp_once(m);
-    if (enumerated && mm_hid_temp_complete(m)) return true;
+    if (enumerated && m->pmu_tdie_count >= 7) return true;
     m->hid_enumerate_failures = 1;
     return false;
 }
@@ -931,15 +1008,19 @@ MMSystemMonitor *mm_monitor_create(void) {
         if (ncpu < 1) ncpu = 1;
     }
     m->snap.coreCount = ncpu;
-    m->snap.memoryPressure = MMMemoryPressureNormal;
+    m->snap.memoryPressure = MMMemoryPressureUnknown;
     strncpy(m->snap.netInterface, "-", sizeof(m->snap.netInterface) - 1);
     strncpy(m->snap.netIPAddress, "-", sizeof(m->snap.netIPAddress) - 1);
-    strncpy(m->snap.wifiInterface, "en0", sizeof(m->snap.wifiInterface) - 1);
+    m->snap.wifiInterface[0] = '\0';
     strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
-    strncpy(m->snap.diskName, "Macintosh HD", sizeof(m->snap.diskName) - 1);
+    m->snap.diskName[0] = '\0';
+    m->snap.networkUnavailableReason = MM_NETWORK_REASON_BASELINE;
+    m->snap.smartUnavailableReason = MM_SMART_REASON_NOT_CHECKED;
 
     vm_size_t ps = 0;
-    m->vm_page_size = (host_page_size(m->host_port, &ps) == KERN_SUCCESS && ps > 0) ? (double)ps : 16384.0;
+    m->vm_page_size_known =
+        host_page_size(m->host_port, &ps) == KERN_SUCCESS && ps > 0;
+    m->vm_page_size = m->vm_page_size_known ? (double)ps : 0.0;
 
     uint64_t memsize = 0;
     size_t mem_sz = sizeof(memsize);
@@ -960,6 +1041,9 @@ MMSystemMonitor *mm_monitor_create(void) {
     mm_setup_retry_state_init(&m->ioreport_setup_retry);
     mm_setup_retry_state_init(&m->smc_reopen_retry);
     mm_setup_retry_state_init(&m->fan_setup_retry);
+    mm_setup_retry_state_init(&m->gpu_retry);
+    m->current_thermal_state = -1;
+    mm_network_state_init(&m->network_state);
     mm_interface_type_cache_init(&m->interface_type_cache);
     mm_clear_temp_readings(m);
 
@@ -1031,6 +1115,9 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
     m->snap.netHistoryCount = 0;
     m->snap.powerHistoryCount = 0;
     m->snap.powerHistorySource = MM_POWER_SOURCE_NONE;
+    for (int i = 0; i < MM_HISTORY_LEN; i++) {
+        m->snap.powerHistoryThermalStates[i] = -1;
+    }
     mm_power_history_state_reset(&m->power_history_state);
     m->snap.diskIOHistoryCount = 0;
 }
@@ -1038,7 +1125,8 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m) {
     if (!m) return false;
     double now = mm_uptime_seconds();
-    return !m->has_prev_net || m->last_net_uptime <= 0.0 || (now - m->last_net_uptime) > 6.0;
+    return !m->network_state.has_rate_baseline ||
+           m->last_net_uptime <= 0.0 || (now - m->last_net_uptime) > 6.0;
 }
 
 void mm_monitor_handle_wake(MMSystemMonitor *m) {
@@ -1050,14 +1138,61 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
         m->gpu_service = 0;
     }
     m->last_gpu_retry_uptime = 0.0;
+    mm_setup_retry_force_due(&m->gpu_retry);
+    m->snap.gpuAvailable = false;
+    m->snap.gpuUsage = 0.0;
+    // CPU tick baseline must not mix pre/post-sleep intervals.
+    if (m->prev_cpu_info) {
+        vm_size_t sz = (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t);
+        vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info, sz);
+        m->prev_cpu_info = NULL;
+        m->prev_cpu_info_count = 0;
+    }
+    m->snap.cpuAvailable = false;
     m->last_cpu_uptime = -1000.0;
+    // Network session segments survive sleep; rate continuity and
+    // identity/IP/link state do not. The first post-wake sample is a
+    // new baseline (rate N/A + chart gap), never a fake 0 B/s, and
+    // bytes transferred while asleep are not silently dropped from
+    // the session segment accounting.
+    mm_network_state_invalidate_rate(&m->network_state);
     m->last_net_uptime = 0.0;
+    m->snap.networkAvailable = false;
+    m->snap.networkRateAvailable = false;
+    m->snap.networkUnavailableReason = MM_NETWORK_REASON_BASELINE;
+    m->snap.netInBps = m->snap.netOutBps = 0.0;
+    m->snap.ethInBps = m->snap.ethOutBps = 0.0;
+    m->snap.wifiInBps = m->snap.wifiOutBps = 0.0;
+    m->snap.networkIPLookupAvailable = false;
+    m->snap.networkHasIPv4 = false;
+    m->snap.ethConnected = false;
+    m->snap.ethLinkSpeedBps = 0.0;
+    strncpy(m->snap.netInterface, "-", sizeof(m->snap.netInterface) - 1);
+    strncpy(m->snap.netIPAddress, "-", sizeof(m->snap.netIPAddress) - 1);
+    strncpy(m->snap.ethInterface, "-", sizeof(m->snap.ethInterface) - 1);
+    strncpy(m->snap.ethIPAddress, "-", sizeof(m->snap.ethIPAddress) - 1);
+    strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
+    m->snap.wifiConnected = false;
+    // SMART and root-volume state are pre-sleep until re-read; clear
+    // them and reset the SMART throttle so the first Disk sample
+    // after wake is fresh instead of up to 60 s stale.
+    mm_clear_smart_snapshot(m);
+    m->last_smart_uptime = -1000.0;
+    m->last_disk_uptime = -1000.0;
+    m->snap.diskAvailable = false;
+    m->snap.diskName[0] = '\0';
+    m->snap.diskFormat[0] = '\0';
+    m->snap.diskVolumeInternalKnown = false;
+    m->snap.diskVolumeIsInternal = false;
+    m->snap.diskPurgeableAvailable = false;
     // Disk session baselines survive sleep; rate continuity does not.
     mm_disk_io_state_invalidate_rate(&m->disk_io_state);
     m->snap.diskIORateAvailable = false;
     m->snap.diskIOUnavailableReason = MM_DISK_IO_REASON_BASELINE;
     m->last_proc_mach_time = 0;
     m->last_proc_uptime = 0.0;
+    m->snap.processCPURankingAvailable = false;
+    m->snap.topCPUCount = 0;
     m->last_temp_uptime = -1000.0;
     // Sensors may be recreated across sleep/wake: drop stale readings and
     // smoothing, and re-enumerate on the first post-wake temperature update.
@@ -1076,10 +1211,7 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     mm_clear_temp_readings(m);
     mm_clear_temp_smoothers(m);
     m->last_power_uptime = -1000.0;
-    m->snap.hasSystemPower = false;
-    m->snap.systemPowerW = 0.0;
-    m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
-    m->snap.anePowerW = m->snap.dramPowerW = 0.0;
+    mm_clear_soc_power(m);
     m->snap.hasSmcSystemPower = false;
     m->snap.smcSystemPowerW = 0.0;
     m->snap.hasAdapterPower = false;
@@ -1112,7 +1244,11 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
     m->snap.wifiRSSI = rssi;
     m->snap.wifiNoise = noise;
     m->snap.wifiTxRateMbps = tx_rate_mbps;
-    if (iface_name && iface_name[0] != '\0') {
+    if (!iface_name || iface_name[0] == '\0') {
+        m->snap.wifiInterface[0] = '\0';
+        strncpy(m->snap.wifiIPAddress, "-", sizeof(m->snap.wifiIPAddress) - 1);
+        m->snap.wifiIPAddress[sizeof(m->snap.wifiIPAddress) - 1] = '\0';
+    } else {
         if (strcmp(m->snap.wifiInterface, iface_name) != 0) {
             strncpy(m->snap.wifiInterface, iface_name, sizeof(m->snap.wifiInterface) - 1);
             m->snap.wifiInterface[sizeof(m->snap.wifiInterface) - 1] = '\0';
@@ -1228,23 +1364,24 @@ static void mm_apply_temp_smoother(MMTempSmoother *smoother, MMTempReading *read
 static void mm_update_temperature(MMSystemMonitor *m) {
     double now = mm_uptime_seconds();
 
-    // Re-enumerate with bounded backoff while any mapped family is
-    // missing (IOHID PMU/PMU2/NAND or the full SMC key set) and
-    // periodically while healthy (15 min), so a sensor list captured
-    // once at launch never locks in a transient failure. Wake forces
-    // the next attempt due immediately.
-    bool incomplete = !mm_sensor_setup_complete(m);
+    // Re-enumerate with bounded backoff while a required-for-display
+    // card is uncovered or unreadable, and periodically while healthy
+    // (15 min), so a sensor list captured once at launch never locks
+    // in a transient failure. A permanently missing optional fallback
+    // (PMU2/NAND/representative) does not retry aggressively. Wake
+    // forces the next attempt due immediately. Success is recorded
+    // after the readings below, because cached counts alone do not
+    // prove the services still answer.
+    bool incomplete = !mm_sensor_setup_complete(m) ||
+                      !mm_sensor_readings_complete(m);
     bool periodic_due = now - m->last_sensor_setup_uptime >= 900.0;
+    bool setup_attempted = false;
     if (periodic_due ||
         (incomplete && mm_setup_retry_due(&m->sensor_setup_retry, now))) {
+        setup_attempted = true;
         m->last_sensor_setup_uptime = now;
         mm_enumerate_hid_temp(m);
         mm_setup_smc(m);
-        if (mm_sensor_setup_complete(m)) {
-            mm_setup_retry_record_success(&m->sensor_setup_retry);
-        } else {
-            mm_setup_retry_record_failure(&m->sensor_setup_retry, now);
-        }
     }
 
     // Start from unavailable: a failed source shows "--", never a stale
@@ -1343,6 +1480,14 @@ static void mm_update_temperature(MMSystemMonitor *m) {
     mm_apply_temp_smoother(&m->gpu_hotspot_smooth, &m->snap.gpuHotspot, now, 5.0);
     mm_apply_temp_smoother(&m->p_rep_smooth, &m->snap.pCoreRepresentative, now, 5.0);
 
+    if (setup_attempted) {
+        if (mm_sensor_setup_complete(m) &&
+            mm_sensor_readings_complete(m)) {
+            mm_setup_retry_record_success(&m->sensor_setup_retry);
+        } else {
+            mm_setup_retry_record_failure(&m->sensor_setup_retry, now);
+        }
+    }
     bool any = m->snap.pCoreHotspot.available || m->snap.eCoreHotspot.available ||
                m->snap.gpuHotspot.available || m->snap.socDie.available ||
                m->snap.ssdTemp.available;
@@ -1367,9 +1512,16 @@ static bool mm_smc_call(io_connect_t conn, MMSMCKeyData *in, MMSMCKeyData *out) 
     if (conn == 0 || !in || !out) return false;
     size_t out_sz = sizeof(*out);
     memset(out, 0, sizeof(*out));
-    return IOConnectCallStructMethod(conn, 2, in, sizeof(*in), out, &out_sz) ==
-               KERN_SUCCESS &&
-           out->result == 0;
+    if (IOConnectCallStructMethod(conn, 2, in, sizeof(*in), out, &out_sz) !=
+            KERN_SUCCESS ||
+        out_sz != sizeof(*out) || out->result != 0) {
+        return false;
+    }
+    // ReadKey/GetKeyInfo echo the requested key; a mismatched echo is a
+    // garbled response, not a reading. Key-by-index (8) returns the
+    // key itself, so it is exempt.
+    if (in->data8 != 8 && out->key != in->key) return false;
+    return true;
 }
 
 static bool mm_smc_get_key_info(io_connect_t conn, const char key_str[4],
@@ -1409,17 +1561,54 @@ static bool mm_smc_read_float(io_connect_t conn, const char key_str[4], double *
 
 // Read one enumerated temperature key using its cached key-info (one IPC
 // instead of GetKeyInfo + ReadKey on every sample).
-static bool mm_smc_read_cached_value(MMSystemMonitor *m, const MMSMCTempKey *entry,
-                                     double *out_value) {
-    if (m->smc_conn == 0 || !entry || !out_value) return false;
+static bool mm_smc_read_entry_value(io_connect_t conn,
+                                    const MMSMCTempKey *entry,
+                                    double *out_value) {
+    if (conn == 0 || !entry || !out_value) return false;
     MMSMCKeyData in, out;
     memset(&in, 0, sizeof(in));
     in.key = mm_smc_fourcc(entry->key);
     in.keyInfo.dataSize = entry->data_size;
     in.data8 = 5; // kSMCReadKey
-    if (!mm_smc_call(m->smc_conn, &in, &out)) return false;
+    if (!mm_smc_call(conn, &in, &out)) return false;
     return mm_smc_decode_value(entry->data_type, out.bytes, entry->data_size,
                                out_value);
+}
+
+static bool mm_smc_read_cached_value(MMSystemMonitor *m, const MMSMCTempKey *entry,
+                                     double *out_value) {
+    return mm_smc_read_entry_value(m->smc_conn, entry, out_value);
+}
+
+// Score a candidate/cached SMC key set by required-group coverage,
+// then readable keys, then count. Replacement requires a strictly
+// better score, so equal-count unreadable enumerations never displace
+// readable cached keys (and readable candidates displace stale ones).
+static int mm_smc_temp_key_score(MMSystemMonitor *m,
+                                 const MMSMCTempKey *keys, int count) {
+    int group_counts[MM_TEMP_GROUP_COUNT] = {0};
+    int readable = 0;
+    for (int i = 0; i < count; i++) {
+        if (keys[i].group > 0 && keys[i].group < MM_TEMP_GROUP_COUNT) {
+            group_counts[keys[i].group]++;
+        }
+        double value = 0.0;
+        if (mm_smc_read_entry_value(m->smc_conn, &keys[i], &value)) {
+            readable++;
+        }
+    }
+    int covered = 0;
+    const int required[] = {
+        MM_TEMP_GROUP_P_HOTSPOT, MM_TEMP_GROUP_E_HOTSPOT,
+        MM_TEMP_GROUP_GPU_HOTSPOT, MM_TEMP_GROUP_SOC_SMC,
+    };
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
+        if (group_counts[required[i]] >=
+            mm_temp_group_min_valid(required[i])) {
+            covered++;
+        }
+    }
+    return covered * 100000 + readable * 1000 + count;
 }
 
 static bool mm_smc_key_at_index(io_connect_t conn, uint32_t index, char key_out[5]) {
@@ -1440,7 +1629,7 @@ static bool mm_smc_key_at_index(io_connect_t conn, uint32_t index, char key_out[
 // machine) and cache key-info for the mapped temperature keys only.
 // Returns the mapped-key count now cached, or -1 when the fundamental
 // #KEY probe fails (a sign the connection itself may be stale). A
-// partial enumeration never replaces a more complete cached set.
+// partial/unreadable enumeration never replaces a better cached set.
 static int mm_enumerate_smc_temp_keys(MMSystemMonitor *m) {
     if (m->smc_conn == 0) return -1;
     MMSMCKeyData nkey;
@@ -1477,7 +1666,11 @@ static int mm_enumerate_smc_temp_keys(MMSystemMonitor *m) {
         entry->data_size = data_size;
         entry->group = group;
     }
-    if (found_count >= m->smc_temp_key_count && found_count > 0) {
+    if (found_count > 0 &&
+        (m->smc_temp_key_count == 0 ||
+         mm_smc_temp_key_score(m, found, found_count) >
+             mm_smc_temp_key_score(m, m->smc_temp_keys,
+                                   m->smc_temp_key_count))) {
         memcpy(m->smc_temp_keys, found, sizeof(found));
         m->smc_temp_key_count = found_count;
     }
@@ -1496,9 +1689,10 @@ static bool mm_setup_smc_fan(MMSystemMonitor *m) {
     bool found = false;
     if (m->smc_conn != 0) {
         double fnum = 0.0;
-        if (mm_smc_read_float(m->smc_conn, "FNum", &fnum) && fnum >= 1.0) {
+        if (mm_smc_read_float(m->smc_conn, "FNum", &fnum) &&
+            isfinite(fnum) && fnum >= 1.0 && fnum <= 10.0 &&
+            fnum == floor(fnum)) {
             int count = (int)fnum;
-            if (count > 10) count = 10;
             m->smc_fan_count = count;
             for (int i = 0; i < count; i++) {
                 char key[5] = { 'F', (char)('0' + i), 'M', 'x', '\0' };
@@ -1559,7 +1753,7 @@ static void mm_close_smc(MMSystemMonitor *m) {
 // connection is reopened once: a recreated AppleSMC service across
 // sleep/wake must not leave temperature/power dead until relaunch.
 // Fan failure never closes the connection. Returns true when the
-// connection is open and the full mapped key set is cached.
+// required-for-display sensor set is covered.
 static bool mm_setup_smc(MMSystemMonitor *m) {
     if (!mm_open_smc(m)) return false;
     int mapped = mm_enumerate_smc_temp_keys(m);
@@ -1570,8 +1764,8 @@ static bool mm_setup_smc(MMSystemMonitor *m) {
         mapped = mm_enumerate_smc_temp_keys(m);
     }
     mm_setup_smc_fan(m);
-    return m->smc_conn != 0 &&
-           mapped >= mm_expected_smc_temp_key_count();
+    (void)mapped;
+    return mm_sensor_setup_complete(m);
 }
 
 static void mm_update_fan(MMSystemMonitor *m) {
@@ -1640,7 +1834,74 @@ static void mm_teardown_ioreport(MMSystemMonitor *m) {
     m->ioreport_subscription = NULL;
     m->ioreport_has_clpc = false;
     m->ioreport_clpc_expected_missing = false;
+    memset(m->ioreport_subscribed_clpc_saw, 0,
+           sizeof(m->ioreport_subscribed_clpc_saw));
+    memset(m->ioreport_subscribed_energy_saw, 0,
+           sizeof(m->ioreport_subscribed_energy_saw));
     mm_clear_soc_power(m);
+}
+
+// Inspect the channels the subscription actually accepted. Desired
+// channels that were dropped must not count as available: CLPC is
+// present only when its required rails are in `subbed`, and a partial
+// CLPC set is expected-missing so recreation is scheduled while a
+// complete Energy Model fallback can still serve.
+static void mm_inspect_subscribed_channels(MMSystemMonitor *m,
+                                           CFMutableDictionaryRef subbed) {
+    memset(m->ioreport_subscribed_clpc_saw, 0,
+           sizeof(m->ioreport_subscribed_clpc_saw));
+    memset(m->ioreport_subscribed_energy_saw, 0,
+           sizeof(m->ioreport_subscribed_energy_saw));
+    CFArrayRef items = (CFArrayRef)CFDictionaryGetValue(
+        subbed, CFSTR("IOReportChannels"));
+    if (!items || CFGetTypeID(items) != CFArrayGetTypeID()) return;
+    CFIndex count = CFArrayGetCount(items);
+    for (CFIndex i = 0; i < count; i++) {
+        CFDictionaryRef channel =
+            (CFDictionaryRef)CFArrayGetValueAtIndex(items, i);
+        if (!channel || CFGetTypeID(channel) != CFDictionaryGetTypeID()) {
+            continue;
+        }
+        CFStringRef name_ref = m->ioreport_channel_name
+            ? m->ioreport_channel_name(channel) : NULL;
+        if (!name_ref || CFGetTypeID(name_ref) != CFStringGetTypeID()) {
+            continue;
+        }
+        char name[128];
+        if (!CFStringGetCString(name_ref, name, sizeof(name),
+                                kCFStringEncodingUTF8)) {
+            continue;
+        }
+        int kind = mm_ioreport_channel_kind(name);
+        if (kind == 0) continue;
+        CFStringRef group_ref = m->ioreport_channel_group
+            ? m->ioreport_channel_group(channel)
+            : (CFStringRef)CFDictionaryGetValue(
+                  channel, CFSTR("IOReportGroupName"));
+        bool is_clpc = group_ref &&
+            CFGetTypeID(group_ref) == CFStringGetTypeID() &&
+            CFStringCompare(group_ref, CFSTR("CLPC"), 0) ==
+                kCFCompareEqualTo;
+        if (kind >= 6 && !is_clpc) continue;
+        if (is_clpc) {
+            m->ioreport_subscribed_clpc_saw[kind] = true;
+        } else {
+            m->ioreport_subscribed_energy_saw[kind] = true;
+        }
+    }
+}
+
+static bool mm_ioreport_setup_complete(MMSystemMonitor *m) {
+    if (!m->ioreport_subscription || !m->ioreport_subbed_channels ||
+        m->ioreport_clpc_expected_missing) {
+        return false;
+    }
+    return (mm_ioreport_breakdown_complete(
+                m->ioreport_subscribed_clpc_saw) &&
+            mm_ioreport_package_available(
+                m->ioreport_subscribed_clpc_saw)) ||
+           mm_ioreport_breakdown_complete(
+               m->ioreport_subscribed_energy_saw);
 }
 
 // Create the IOReport subscription. Returns true when setup is
@@ -1649,7 +1910,7 @@ static void mm_teardown_ioreport(MMSystemMonitor *m) {
 // Energy Model fallback while mm_ensure_ioreport schedules recreation.
 static bool mm_setup_ioreport(MMSystemMonitor *m) {
     if (m->ioreport_subscription && m->ioreport_subbed_channels) {
-        return !m->ioreport_clpc_expected_missing;
+        return mm_ioreport_setup_complete(m);
     }
     if (!m->ioreport_lib) {
         m->ioreport_lib = dlopen("/usr/lib/libIOReport.dylib",
@@ -1680,7 +1941,7 @@ static bool mm_setup_ioreport(MMSystemMonitor *m) {
         (MMIOReportSimpleGetIntegerValueFunc)dlsym(lib, "IOReportSimpleGetIntegerValue");
     if (!copy_channels || !create_subscription || !m->ioreport_create_samples ||
         !m->ioreport_create_samples_delta || !m->ioreport_channel_name ||
-        !m->ioreport_simple_value) {
+        !m->ioreport_channel_unit || !m->ioreport_simple_value) {
         os_log_info(mm_log(), "IOReport symbols missing; SoC power disabled");
         return false;
     }
@@ -1714,22 +1975,34 @@ static bool mm_setup_ioreport(MMSystemMonitor *m) {
     }
     m->ioreport_subscription = subscription;
     m->ioreport_subbed_channels = subbed;
+    mm_inspect_subscribed_channels(m, subbed);
+    bool clpc_subscribed_complete =
+        mm_ioreport_breakdown_complete(m->ioreport_subscribed_clpc_saw) &&
+        mm_ioreport_package_available(m->ioreport_subscribed_clpc_saw);
+    m->ioreport_has_clpc = clpc_subscribed_complete;
+    if (clpc_appended > 0 && !clpc_subscribed_complete) {
+        // Desired CLPC channels were dropped/partial in `subbed`:
+        // schedule recreation; a complete Energy Model set may serve
+        // in the meantime and is not blocked by partial CLPC.
+        m->ioreport_clpc_expected_missing = true;
+    }
+    os_log_info(mm_log(), "SoC power subscribed source: %{public}s",
+                clpc_subscribed_complete
+                    ? "AppleCLPC aggregate reports (macOS 27)"
+                    : "IOReport Energy Model");
     // Prime the baseline so the first power update has a delta. If
     // priming fails, the first update establishes the baseline and
     // reports unavailable; it never invents a delta from setup time.
     m->ioreport_prev_sample = m->ioreport_create_samples(subscription, subbed, NULL);
     m->ioreport_prev_uptime = mm_uptime_seconds();
-    return !m->ioreport_clpc_expected_missing;
+    return mm_ioreport_setup_complete(m);
 }
 
 // Ensure a usable subscription exists, retrying failed/incomplete
 // setup with bounded backoff. Returns true when a subscription exists
 // (possibly Energy-Model-only while CLPC recreation is pending).
 static bool mm_ensure_ioreport(MMSystemMonitor *m, double now_uptime) {
-    bool complete = m->ioreport_subscription != NULL &&
-                    m->ioreport_subbed_channels != NULL &&
-                    !m->ioreport_clpc_expected_missing;
-    if (complete) return true;
+    if (mm_ioreport_setup_complete(m)) return true;
     if (!mm_setup_retry_due(&m->ioreport_setup_retry, now_uptime)) {
         return m->ioreport_subscription != NULL &&
                m->ioreport_subbed_channels != NULL;
@@ -1828,45 +2101,99 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     bool energy_saw[8] = {false};
     bool clpc_saw[8] = {false};
     bool invalid = false;
+    // Exact duplicate name+group channels would double-count a rail;
+    // distinct cluster rails (different names) may legitimately sum.
+    char seen_names[64][128];
+    bool seen_clpc[64] = {false};
+    int seen_count = 0;
+    bool subscribed_known = false;
+    for (int k = 1; k < 8; k++) {
+        if (m->ioreport_subscribed_clpc_saw[k] ||
+            m->ioreport_subscribed_energy_saw[k]) {
+            subscribed_known = true;
+        }
+    }
     CFArrayRef items = (CFArrayRef)CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
-    if (items && CFGetTypeID(items) == CFArrayGetTypeID()) {
+    if (!items || CFGetTypeID(items) != CFArrayGetTypeID()) {
+        invalid = true;
+    } else {
         CFIndex count = CFArrayGetCount(items);
         for (CFIndex i = 0; i < count; i++) {
             CFDictionaryRef channel = (CFDictionaryRef)CFArrayGetValueAtIndex(items, i);
-            if (!channel || CFGetTypeID(channel) != CFDictionaryGetTypeID()) continue;
+            if (!channel || CFGetTypeID(channel) != CFDictionaryGetTypeID()) {
+                invalid = true;
+                continue;
+            }
             CFStringRef name_ref = m->ioreport_channel_name(channel);
-            if (!name_ref) continue;
+            if (!name_ref || CFGetTypeID(name_ref) != CFStringGetTypeID()) {
+                invalid = true;
+                continue;
+            }
             char name[128];
-            if (!CFStringGetCString(name_ref, name, sizeof(name), kCFStringEncodingUTF8)) continue;
-
+            if (!CFStringGetCString(name_ref, name, sizeof(name), kCFStringEncodingUTF8)) {
+                invalid = true;
+                continue;
+            }
             int kind = mm_ioreport_channel_kind(name);
             if (kind == 0) continue;
-
             CFStringRef group_ref = m->ioreport_channel_group
                 ? m->ioreport_channel_group(channel)
                 : (CFStringRef)CFDictionaryGetValue(channel,
                                                     CFSTR("IOReportGroupName"));
+            if (group_ref &&
+                CFGetTypeID(group_ref) != CFStringGetTypeID()) {
+                invalid = true;
+                continue;
+            }
             bool is_clpc = group_ref &&
-                CFGetTypeID(group_ref) == CFStringGetTypeID() &&
                 CFStringCompare(group_ref, CFSTR("CLPC"), 0) == kCFCompareEqualTo;
             // Package/DCS are CLPC aggregate reports we named ourselves;
             // a same-named Energy Model rail has unproven semantics.
             if (kind >= 6 && !is_clpc) continue;
-
-            double scale = 1e-3;
-            if (m->ioreport_channel_unit) {
-                CFStringRef unit_ref = m->ioreport_channel_unit(channel);
-                char unit[32] = "";
-                if (unit_ref && CFStringGetCString(unit_ref, unit, sizeof(unit), kCFStringEncodingUTF8)) {
-                    size_t ulen = strlen(unit);
-                    while (ulen > 0 && isspace((unsigned char)unit[ulen - 1])) unit[--ulen] = '\0';
+            if (subscribed_known &&
+                !(is_clpc ? m->ioreport_subscribed_clpc_saw[kind]
+                          : m->ioreport_subscribed_energy_saw[kind])) {
+                invalid = true;
+                continue;
+            }
+            bool duplicate = false;
+            for (int d = 0; d < seen_count; d++) {
+                if (seen_clpc[d] == is_clpc &&
+                    strcmp(seen_names[d], name) == 0) {
+                    duplicate = true;
+                    break;
                 }
-                scale = mm_energy_unit_scale(unit);
+            }
+            if (duplicate || seen_count >= 64) {
+                invalid = true;
+                continue;
+            }
+            strncpy(seen_names[seen_count], name,
+                    sizeof(seen_names[seen_count]) - 1);
+            seen_names[seen_count][sizeof(seen_names[seen_count]) - 1] = '\0';
+            seen_clpc[seen_count] = is_clpc;
+            seen_count++;
+
+            char unit[32] = "";
+            CFStringRef unit_ref = m->ioreport_channel_unit(channel);
+            if (!unit_ref || CFGetTypeID(unit_ref) != CFStringGetTypeID() ||
+                !CFStringGetCString(unit_ref, unit, sizeof(unit),
+                                    kCFStringEncodingUTF8)) {
+                invalid = true;
+                continue;
+            }
+            size_t ulen = strlen(unit);
+            while (ulen > 0 && isspace((unsigned char)unit[ulen - 1])) {
+                unit[--ulen] = '\0';
+            }
+            double scale = mm_energy_unit_scale(unit);
+            if (scale < 0.0) {
+                // Unknown unit: never guess a scale.
+                invalid = true;
+                continue;
             }
             int64_t raw = m->ioreport_simple_value(channel, 0);
             if (raw < 0) {
-                // A negative delta means the counter reset; the whole
-                // sample is unusable rather than clamped to a fake 0.
                 invalid = true;
                 continue;
             }
@@ -1882,37 +2209,85 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     }
     CFRelease(delta);
 
-    const double *src_j = clpc_saw[1] ? clpc_j : energy_j;
-    const bool *src_saw = clpc_saw[1] ? clpc_saw : energy_saw;
-    double cpu_w = src_j[1] / elapsed;
-    double gpu_w = (src_saw[2] ? src_j[2] : src_j[5]) / elapsed;
-    double ane_w = src_j[3] / elapsed;
-    double dram_w = src_j[4] / elapsed;
-    bool has_package = src_saw[6];
-    double package_w = has_package ? src_j[6] / elapsed
-                                   : cpu_w + gpu_w + ane_w + dram_w;
-    if (invalid || !src_saw[1] ||
-        !mm_soc_power_sample_is_plausible(cpu_w, gpu_w, ane_w, dram_w,
-                                          package_w, has_package, elapsed)) {
-        // Frozen rails, a catch-up jump, or no CPU rail at all: report
-        // unavailable ("--" in the UI), never a confident 0.00 W or a
-        // package total summed from only the rails that still move.
+    // Source selection: a complete CLPC breakdown first, then a
+    // complete Energy Model breakdown (partial CLPC must not block a
+    // complete fallback), then a CLPC package-only reading with
+    // per-component availability. Missing components are unavailable,
+    // never invented as 0 W.
+    typedef struct {
+        const double *joules;
+        const bool *saw;
+        bool breakdown;
+        bool package_only;
+    } MMSourceChoice;
+    MMSourceChoice choice = {NULL, NULL, false, false};
+    const double *candidate_j[2] = {clpc_j, energy_j};
+    const bool *candidate_saw[2] = {clpc_saw, energy_saw};
+    for (int c = 0; c < 2 && !choice.joules; c++) {
+        const double *j = candidate_j[c];
+        const bool *saw = candidate_saw[c];
+        if (!mm_ioreport_breakdown_complete(saw)) continue;
+        double cpu_w = j[1] / elapsed;
+        double gpu_w = (saw[2] ? j[2] : j[5]) / elapsed;
+        double ane_w = j[3] / elapsed;
+        double dram_w = j[4] / elapsed;
+        bool has_package = saw[6];
+        double package_w = has_package
+            ? j[6] / elapsed : cpu_w + gpu_w + ane_w + dram_w;
+        if (mm_soc_power_sample_is_plausible(cpu_w, gpu_w, ane_w, dram_w,
+                                             package_w, has_package,
+                                             elapsed)) {
+            choice.joules = j;
+            choice.saw = saw;
+            choice.breakdown = true;
+        }
+    }
+    if (!choice.joules && mm_ioreport_package_available(clpc_saw)) {
+        double package_w = clpc_j[6] / elapsed;
+        if (isfinite(package_w) && package_w > 0.01 && package_w <= 80.0) {
+            choice.joules = clpc_j;
+            choice.saw = clpc_saw;
+            choice.package_only = true;
+        }
+    }
+    if (invalid || !choice.joules) {
         mm_ioreport_note_sample_failure(m, now);
         return;
     }
+    const double *src_j = choice.joules;
+    const bool *src_saw = choice.saw;
+    double cpu_w = src_saw[1] ? src_j[1] / elapsed : 0.0;
+    double gpu_w = src_saw[2] ? src_j[2] / elapsed
+                   : src_saw[5] ? src_j[5] / elapsed : 0.0;
+    double ane_w = src_saw[3] ? src_j[3] / elapsed : 0.0;
+    double dram_w = src_saw[4] ? src_j[4] / elapsed : 0.0;
+    double package_w = src_saw[6] ? src_j[6] / elapsed
+                                   : cpu_w + gpu_w + ane_w + dram_w;
     m->ioreport_sample_failures = 0;
     m->ioreport_wake_recovery_pending = false;
     if (!m->ioreport_clpc_expected_missing) {
         mm_setup_retry_record_success(&m->ioreport_setup_retry);
     }
-    m->snap.hasSystemPower = true;
-    m->snap.systemPowerW = package_w;
-    m->snap.cpuPowerW = cpu_w;
-    m->snap.gpuPowerW = gpu_w;
-    m->snap.anePowerW = ane_w;
-    m->snap.dramPowerW = dram_w;
+    mm_clear_soc_power(m);
+    m->snap.hasSoCPackagePower = true;
+    m->snap.socPackagePowerW = package_w;
+    m->snap.hasSoCBreakdown = choice.breakdown;
+    // Per-component availability: CPU/DRAM exactly zero is the frozen
+    // signature, not a reading; GPU/ANE may legitimately sit at zero.
+    m->snap.hasCPUPower = src_saw[1] && cpu_w > 0.01 && cpu_w <= 65.0;
+    m->snap.hasGPUPower = (src_saw[2] || src_saw[5]) &&
+                          gpu_w >= 0.0 && gpu_w <= 65.0;
+    m->snap.hasANEPower = src_saw[3] && ane_w >= 0.0 && ane_w <= 65.0;
+    m->snap.hasDRAMPower = src_saw[4] && dram_w > 0.01 && dram_w <= 65.0;
+    if (choice.breakdown) {
+        m->snap.hasCPUPower = m->snap.hasGPUPower = true;
+        m->snap.hasANEPower = m->snap.hasDRAMPower = true;
+    }
+    m->snap.cpuPowerW = m->snap.hasCPUPower ? cpu_w : 0.0;
+    m->snap.gpuPowerW = m->snap.hasGPUPower ? gpu_w : 0.0;
+    m->snap.anePowerW = m->snap.hasANEPower ? ane_w : 0.0;
+    m->snap.dramPowerW = m->snap.hasDRAMPower ? dram_w : 0.0;
 }
-
 static bool mm_read_smc_power(MMSystemMonitor *m) {
     bool any = false;
     double pstr = 0.0;
@@ -1990,7 +2365,7 @@ static void mm_update_power(MMSystemMonitor *m) {
             }
         }
     }
-    mm_log_availability(&m->logged_power_ok, m->snap.hasSystemPower || m->snap.hasSmcSystemPower, "System power");
+    mm_log_availability(&m->logged_power_ok, m->snap.hasSoCPackagePower || m->snap.hasSmcSystemPower, "Power");
 }
 
 // MARK: - GPU
@@ -2009,8 +2384,8 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
     }
 
     double now = mm_uptime_seconds();
-    if (!found && (m->gpu_service == 0) &&
-        (m->last_gpu_retry_uptime <= 0.0 || now - m->last_gpu_retry_uptime >= 30.0)) {
+    if (!found && m->gpu_service == 0 &&
+        mm_setup_retry_due(&m->gpu_retry, now)) {
         m->last_gpu_retry_uptime = now;
         m->gpu_service = mm_find_best_gpu_service();
         if (m->gpu_service != 0) {
@@ -2020,7 +2395,11 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
                 m->gpu_service = 0;
             }
         }
+        if (!found) {
+            mm_setup_retry_record_failure(&m->gpu_retry, now);
+        }
     }
+    if (found) mm_setup_retry_record_success(&m->gpu_retry);
 
     if (found) m->snap.gpuUsage = usage;
     m->snap.gpuAvailable = found;
@@ -2037,13 +2416,27 @@ static void mm_update_gpu(MMSystemMonitor *m, bool push_history) {
 // MARK: - CPU
 
 static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime) {
-    // Avoid noisy readings on very short sampling windows (< 0.4s)
-    if (m->prev_cpu_info && (now_uptime - m->last_cpu_uptime) < 0.4) {
-        if (push_history) {
-            mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount,
-                            m->snap.cpuAvailable ? m->snap.cpuUsage : NAN);
+    // History points must be measured over their own interval: a
+    // too-short call pushes a gap instead of duplicating the previous
+    // value, and a long gap (sleep, stall) rebases instead of mixing
+    // intervals. The baseline is only advanced by a real sample below.
+    if (m->prev_cpu_info) {
+        double elapsed = now_uptime - m->last_cpu_uptime;
+        if (elapsed < 0.4) {
+            if (push_history) {
+                mm_history_push(m->snap.cpuHistory,
+                                &m->snap.cpuHistoryCount, NAN);
+            }
+            return;
         }
-        return;
+        if (elapsed > 15.0) {
+            vm_size_t sz = (vm_size_t)m->prev_cpu_info_count *
+                           sizeof(integer_t);
+            vm_deallocate(mach_task_self_,
+                          (vm_address_t)m->prev_cpu_info, sz);
+            m->prev_cpu_info = NULL;
+            m->prev_cpu_info_count = 0;
+        }
     }
 
     natural_t num_cpus = 0;
@@ -2085,9 +2478,9 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     m->prev_cpu_info_count = num_info;
 
     m->snap.cpuAvailable = (total_all > 0.0);
-    if (m->snap.cpuAvailable) {
-        m->snap.cpuUsage = mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0);
-    }
+    m->snap.cpuUsage = m->snap.cpuAvailable
+        ? mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0)
+        : 0.0;
     if (push_history) {
         mm_history_push(m->snap.cpuHistory, &m->snap.cpuHistoryCount,
                         m->snap.cpuAvailable ? m->snap.cpuUsage : NAN);
@@ -2099,8 +2492,23 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
 static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     vm_statistics64_data_t stats;
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(m->host_port, HOST_VM_INFO64, (host_info64_t)&stats, &count) != KERN_SUCCESS) {
+    if (!m->vm_page_size_known) {
+        vm_size_t ps = 0;
+        m->vm_page_size_known =
+            host_page_size(m->host_port, &ps) == KERN_SUCCESS && ps > 0;
+        m->vm_page_size = m->vm_page_size_known ? (double)ps : 0.0;
+    }
+    if (m->physical_memory_bytes == 0) {
+        uint64_t memsize = 0;
+        size_t mem_sz = sizeof(memsize);
+        if (sysctlbyname("hw.memsize", &memsize, &mem_sz, NULL, 0) == 0) {
+            m->physical_memory_bytes = memsize;
+        }
+    }
+    if (!m->vm_page_size_known ||
+        host_statistics64(m->host_port, HOST_VM_INFO64, (host_info64_t)&stats, &count) != KERN_SUCCESS) {
         m->snap.memoryAvailable = false;
+        m->snap.memoryPressure = MMMemoryPressureUnknown;
         m->snap.swapAvailable = false;
         if (push_history) {
             mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, NAN);
@@ -2112,7 +2520,19 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
         ? (stats.internal_page_count - stats.purgeable_count) : 0;
     double total_bytes = (double)m->physical_memory_bytes;
     double used_bytes = ((double)app_pages + (double)stats.wire_count + (double)stats.compressor_page_count) * m->vm_page_size;
-    if (total_bytes > 0.0 && used_bytes > total_bytes) used_bytes = total_bytes;
+    // Components that cannot reconcile with physical memory are not a
+    // reading: report unavailable instead of clamping to a fake total.
+    bool reconciles = total_bytes > 0.0 && used_bytes <= total_bytes * 1.05;
+    if (!reconciles) {
+        m->snap.memoryAvailable = false;
+        m->snap.memoryPressure = MMMemoryPressureUnknown;
+        m->snap.swapAvailable = false;
+        if (push_history) {
+            mm_history_push(m->snap.memHistory, &m->snap.memHistoryCount, NAN);
+        }
+        return;
+    }
+    if (used_bytes > total_bytes) used_bytes = total_bytes;
 
     const double gb = 1073741824.0;
     m->snap.memoryAvailable = (total_bytes > 0.0);
@@ -2139,7 +2559,7 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
     if (sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure_raw, &pressure_sz, NULL, 0) == 0) {
         if (pressure_raw == MMMemoryPressureCritical)      m->snap.memoryPressure = MMMemoryPressureCritical;
         else if (pressure_raw == MMMemoryPressureWarning)  m->snap.memoryPressure = MMMemoryPressureWarning;
-        else                                               m->snap.memoryPressure = MMMemoryPressureNormal;
+        else                                               m->snap.memoryPressure = MMMemoryPressureUnknown;
     }
 
     if (push_history) {
@@ -2152,6 +2572,9 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
 
 static void mm_update_disk(MMSystemMonitor *m) {
     m->snap.diskAvailable = false;
+    m->snap.diskName[0] = '\0';
+    m->snap.diskPurgeableAvailable = false;
+    m->snap.diskPurgeableGB = 0.0;
     // Badges come from the root volume itself, never hardcoded: unknown
     // format/location stays empty/not-known and the UI omits the badge.
     m->snap.diskFormat[0] = '\0';
@@ -2203,16 +2626,22 @@ static void mm_update_disk(MMSystemMonitor *m) {
 
     bool ok_avail = ok_imp || ok_reg;
     int64_t avail_val = ok_imp ? imp_val : reg_val;
-    if (!ok_total || !ok_avail || total_val <= 0) return;
+    if (!ok_total || !ok_avail || total_val <= 0 || avail_val < 0 ||
+        avail_val > total_val) {
+        return;
+    }
 
     int64_t used_val = total_val - avail_val;
-    if (used_val < 0) used_val = 0;
 
     m->snap.diskTotalGB = (double)total_val / 1e9;
     m->snap.diskUsedGB  = (double)used_val / 1e9;
     m->snap.diskFreeGB  = m->snap.diskTotalGB - m->snap.diskUsedGB;
     if (m->snap.diskFreeGB < 0.0) m->snap.diskFreeGB = 0.0;
-    m->snap.diskPurgeableGB = (ok_imp && ok_reg && imp_val > reg_val)
+    // Purgeable is only the proven difference of the two capacity
+    // readings; with one reading missing (or inconsistent) it is
+    // unavailable, never a guessed zero.
+    m->snap.diskPurgeableAvailable = ok_imp && ok_reg && imp_val >= reg_val;
+    m->snap.diskPurgeableGB = m->snap.diskPurgeableAvailable
         ? (double)(imp_val - reg_val) / 1e9 : 0.0;
     m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
     m->snap.diskAvailable = true;
@@ -2583,6 +3012,7 @@ static void mm_clear_smart_snapshot(MMSystemMonitor *m) {
     m->snap.hasSmart = false;
     m->snap.smartUnavailableReason = MM_SMART_REASON_NOT_CHECKED;
     m->snap.smartStatusOK = false;
+    m->snap.smartTempAvailable = false;
     m->snap.smartModel[0] = '\0';
     m->snap.smartCriticalWarning = 0;
     m->snap.smartTotalWrittenTB = 0.0;
@@ -2597,9 +3027,22 @@ static void mm_clear_smart_snapshot(MMSystemMonitor *m) {
     m->snap.smartPowerOnHours = 0;
 }
 
-static void mm_fill_smart_snapshot(MMSystemMonitor *m,
+static bool mm_fill_smart_snapshot(MMSystemMonitor *m,
                                    const MMNVMeSMARTData *raw,
                                    const char *model) {
+    bool any_counter_nonzero =
+        raw->DATA_UNITS_READ[0] || raw->DATA_UNITS_READ[1] ||
+        raw->DATA_UNITS_WRITTEN[0] || raw->DATA_UNITS_WRITTEN[1] ||
+        raw->POWER_CYCLES[0] || raw->POWER_CYCLES[1] ||
+        raw->POWER_ON_HOURS[0] || raw->POWER_ON_HOURS[1] ||
+        raw->MEDIA_ERRORS[0] || raw->MEDIA_ERRORS[1];
+    if (!mm_smart_log_is_valid((int)raw->AVAILABLE_SPARE,
+                               (int)raw->AVAILABLE_SPARE_THRESHOLD,
+                               (int)raw->PERCENTAGE_USED,
+                               (int)raw->TEMPERATURE,
+                               any_counter_nonzero)) {
+        return false;
+    }
     m->snap.hasSmart = true;
     m->snap.smartUnavailableReason = MM_SMART_REASON_NONE;
     m->snap.smartCriticalWarning = (int)raw->CRITICAL_WARNING;
@@ -2626,12 +3069,14 @@ static void mm_fill_smart_snapshot(MMSystemMonitor *m,
         mm_nvme_data_units_to_tb(raw->DATA_UNITS_WRITTEN[0],
                                  raw->DATA_UNITS_WRITTEN[1]);
     int temp_k = (int)raw->TEMPERATURE;
-    m->snap.smartTempC = (temp_k > 200 && temp_k < 450)
+    m->snap.smartTempAvailable = mm_smart_temperature_is_valid(temp_k);
+    m->snap.smartTempC = m->snap.smartTempAvailable
         ? mm_nvme_kelvin_to_celsius(temp_k) : 0;
     m->snap.smartPowerCycles =
         mm_u128_saturate_u64(raw->POWER_CYCLES[0], raw->POWER_CYCLES[1]);
     m->snap.smartPowerOnHours =
         mm_u128_saturate_u64(raw->POWER_ON_HOURS[0], raw->POWER_ON_HOURS[1]);
+    return true;
 }
 
 static void mm_update_disk_smart(MMSystemMonitor *m) {
@@ -2747,8 +3192,11 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
                                                &raw)) {
                     const char *model = candidates[i].model[0] != '\0'
                         ? candidates[i].model : group_model;
-                    mm_fill_smart_snapshot(m, &raw, model);
-                    got_smart = true;
+                    if (mm_fill_smart_snapshot(m, &raw, model)) {
+                        got_smart = true;
+                    } else {
+                        smart_reason = MM_SMART_REASON_INVALID_DATA;
+                    }
                 }
             }
         }
@@ -2906,12 +3354,13 @@ static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
 
 static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double now_uptime) {
     m->last_ip_uptime = now_uptime;
-    m->snap.networkIPAvailable = false;
+    m->snap.networkIPLookupAvailable = false;
+    m->snap.networkHasIPv4 = false;
     char primary_iface[32];
     mm_primary_interface_name(primary_iface, sizeof(primary_iface));
     struct ifaddrs *ifaddr = NULL;
     if (getifaddrs(&ifaddr) != 0 || !ifaddr) return;
-    m->snap.networkIPAvailable = true;
+    m->snap.networkIPLookupAvailable = true;
 
     char best_iface[32] = "-", best_ip[64] = "-";
     int best_tier = -1;
@@ -2983,6 +3432,7 @@ static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double 
         }
     }
     freeifaddrs(ifaddr);
+    m->snap.networkHasIPv4 = strcmp(best_ip, "-") != 0;
     strncpy(m->snap.netInterface, best_iface, sizeof(m->snap.netInterface) - 1);
     m->snap.netInterface[sizeof(m->snap.netInterface) - 1] = '\0';
     strncpy(m->snap.netIPAddress, best_ip, sizeof(m->snap.netIPAddress) - 1);
@@ -3009,161 +3459,258 @@ static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double 
 // commit_baseline=false (warmup) computes the rate against the existing
 // baseline without moving it, so the next timer point still averages over
 // its full 2s interval instead of the 1.5s remainder after the warmup.
+// Rate/session accounting is the pure per-interface state machine in
+// CoreHelpers.c: wake, long/short intervals, interface-set changes, and
+// counter resets make the rate unavailable (N/A + NaN gap) while session
+// segments are preserved, never a fabricated 0 B/s.
+static uint64_t mm_network_identity(uint16_t index, const char *name) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        hash ^= *p;
+        hash *= 1099511628211ULL;
+    }
+    uint64_t identity = hash ^ ((uint64_t)index << 48) ^ (uint64_t)index;
+    return identity != 0 ? identity : 1;
+}
+
 static void mm_update_network(MMSystemMonitor *m,
                               bool refresh_ip,
                               bool push_history,
                               bool replace_last,
                               bool commit_baseline,
                               double now_uptime) {
-    double elapsed = (m->last_net_uptime > 0.0) ? (now_uptime - m->last_net_uptime) : 0.0;
     m->snap.networkAvailable = false;
-    // Baseline timestamp advances only after a successful sysctl below;
-    // moving it first would inflate the next tick's rate after a failure.
-
+    m->snap.networkRateAvailable = false;
     int mib[6] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
     size_t len = 0;
+    bool parse_ok = true;
 
     if (!m->net_sysctl_buf) {
-        if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) goto finish_history;
+        if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) {
+            parse_ok = false;
+            goto finish_history;
+        }
         size_t cap = len * 2;
         if (cap < 16384) cap = 16384;
         m->net_sysctl_buf = (uint8_t *)malloc(cap);
-        if (!m->net_sysctl_buf) goto finish_history;
+        if (!m->net_sysctl_buf) {
+            parse_ok = false;
+            goto finish_history;
+        }
         m->net_sysctl_cap = cap;
     }
-
     len = m->net_sysctl_cap;
     int rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
     if (rc != 0 && errno == ENOMEM) {
         size_t needed = 0;
-        if (sysctl(mib, 6, NULL, &needed, NULL, 0) != 0 || needed == 0) goto finish_history;
+        if (sysctl(mib, 6, NULL, &needed, NULL, 0) != 0 || needed == 0) {
+            parse_ok = false;
+            goto finish_history;
+        }
         uint8_t *nb = (uint8_t *)realloc(m->net_sysctl_buf, needed * 2);
-        if (!nb) goto finish_history;
+        if (!nb) {
+            parse_ok = false;
+            goto finish_history;
+        }
         m->net_sysctl_buf = nb;
         m->net_sysctl_cap = needed * 2;
         len = m->net_sysctl_cap;
         rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
     }
-    if (rc != 0 || len == 0) goto finish_history;
-    m->snap.networkAvailable = true;
-    if (commit_baseline) m->last_net_uptime = now_uptime;
+    if (rc != 0 || len == 0) {
+        parse_ok = false;
+        goto finish_history;
+    }
 
-    for (int i = 0; i < m->net_iface_count; i++) m->net_ifaces[i].seen_this_tick = false;
-
+    for (int i = 0; i < m->net_iface_count; i++) {
+        m->net_ifaces[i].seen_this_tick = false;
+    }
     const uint32_t req_flags = (uint32_t)(IFF_UP | IFF_RUNNING);
     const uint32_t lo_flag = (uint32_t)IFF_LOOPBACK;
     bool has_physical = false;
-
     size_t offset = 0;
-    while (offset + sizeof(struct if_msghdr) <= len) {
+    while (offset < len) {
+        if (offset + sizeof(struct if_msghdr) > len) {
+            parse_ok = false;
+            break;
+        }
         struct if_msghdr ifm;
         memcpy(&ifm, m->net_sysctl_buf + offset, sizeof(ifm));
-        if (ifm.ifm_msglen == 0 || offset + ifm.ifm_msglen > len) break;
-
-        if (ifm.ifm_type == RTM_IFINFO2 && offset + sizeof(struct if_msghdr2) <= len) {
+        if (ifm.ifm_msglen < sizeof(struct if_msghdr) ||
+            offset + ifm.ifm_msglen > len) {
+            // A truncated/malformed record means the enumeration is
+            // partial; never present it as a complete counter set.
+            parse_ok = false;
+            break;
+        }
+        if (ifm.ifm_type == RTM_IFINFO2) {
+            if (ifm.ifm_msglen < sizeof(struct if_msghdr2)) {
+                parse_ok = false;
+                break;
+            }
             struct if_msghdr2 if2m;
             memcpy(&if2m, m->net_sysctl_buf + offset, sizeof(if2m));
             uint32_t flags = (uint32_t)if2m.ifm_flags;
-            if ((flags & lo_flag) == 0 && (flags & req_flags) == req_flags) {
-                MMNetIfaceEntry *e = mm_find_or_add_iface(m, if2m.ifm_index, now_uptime);
-                if (e) {
-                    e->seen_this_tick = true;
-                    e->curr_in  = if2m.ifm_data.ifi_ibytes;
-                    e->curr_out = if2m.ifm_data.ifi_obytes;
-                    e->baudrate = if2m.ifm_data.ifi_baudrate;
-                    if (e->is_physical) has_physical = true;
+            if ((flags & lo_flag) == 0 &&
+                (flags & req_flags) == req_flags) {
+                if (if2m.ifm_index == 0) {
+                    parse_ok = false;
+                    break;
                 }
+                MMNetIfaceEntry *e = mm_find_or_add_iface(
+                    m, if2m.ifm_index, now_uptime);
+                if (!e) {
+                    parse_ok = false;
+                    break;
+                }
+                if (e->seen_this_tick) {
+                    parse_ok = false;
+                    break;
+                }
+                e->seen_this_tick = true;
+                e->curr_in = if2m.ifm_data.ifi_ibytes;
+                e->curr_out = if2m.ifm_data.ifi_obytes;
+                e->baudrate = if2m.ifm_data.ifi_baudrate;
+                // Physical = en*/pdp_ip* name, or an authoritative
+                // SystemConfiguration Ethernet/Wi-Fi/cellular type.
+                // Name-only classification is a documented limit for
+                // not-yet-registered adapters.
+                if (!e->is_physical) {
+                    MMNetInterfaceType type = mm_interface_type_for_bsd(
+                        m, e->name, m->snap.wifiInterface, now_uptime);
+                    e->is_physical =
+                        type == MM_INTERFACE_TYPE_ETHERNET ||
+                        type == MM_INTERFACE_TYPE_WIFI ||
+                        type == MM_INTERFACE_TYPE_CELLULAR;
+                }
+                if (e->is_physical) has_physical = true;
             }
         }
         offset += ifm.ifm_msglen;
     }
+    if (!parse_ok) goto finish_history;
 
-    // Refresh interface classification/IP before matching per-interface deltas
-    // so ethInterface and wifiInterface are current on the same tick.
     if (refresh_ip) {
         mm_refresh_network_ip(m, has_physical, now_uptime);
     }
 
-    uint64_t delta_in = 0, delta_out = 0;
-    uint64_t eth_delta_in = 0, eth_delta_out = 0;
-    uint64_t wifi_delta_in = 0, wifi_delta_out = 0;
+    MMNetworkInterfaceSample samples[MM_MAX_NETWORK_INTERFACES];
+    int sample_count = 0;
     for (int i = 0; i < m->net_iface_count; i++) {
         MMNetIfaceEntry *e = &m->net_ifaces[i];
-        if (!e->seen_this_tick) {
-            if (commit_baseline) e->has_prev = false;
-            continue;
-        }
+        if (!e->seen_this_tick) continue;
         if (has_physical && !e->is_physical) continue;
-
-        uint64_t di = 0, do_ = 0;
-        if (m->has_prev_net && e->has_prev) {
-            if (e->curr_in >= e->prev_in)   di  = (e->curr_in  - e->prev_in);
-            if (e->curr_out >= e->prev_out) do_ = (e->curr_out - e->prev_out);
-            delta_in  += di;
-            delta_out += do_;
-            if (m->snap.ethConnected && strcmp(e->name, m->snap.ethInterface) == 0) {
-                eth_delta_in += di;
-                eth_delta_out += do_;
-            }
-            if (m->snap.wifiConnected && strcmp(e->name, m->snap.wifiInterface) == 0) {
-                wifi_delta_in += di;
-                wifi_delta_out += do_;
-            }
+        if (sample_count >= MM_MAX_NETWORK_INTERFACES) {
+            parse_ok = false;
+            break;
         }
+        samples[sample_count].identity =
+            mm_network_identity(e->index, e->name);
+        samples[sample_count].in_bytes = e->curr_in;
+        samples[sample_count].out_bytes = e->curr_out;
+        sample_count++;
+    }
+    if (!parse_ok) goto finish_history;
+    if (sample_count == 0) {
+        m->snap.networkAvailable = true;
+        m->snap.networkRateAvailable = false;
+        m->snap.networkUnavailableReason = MM_NETWORK_REASON_NO_INTERFACE;
+        m->snap.netInBps = m->snap.netOutBps = 0.0;
+        m->snap.ethInBps = m->snap.ethOutBps = 0.0;
+        m->snap.wifiInBps = m->snap.wifiOutBps = 0.0;
         if (commit_baseline) {
-            e->prev_in = e->curr_in;
-            e->prev_out = e->curr_out;
-            e->has_prev = true;
+            mm_network_state_invalidate_rate(&m->network_state);
+            m->last_net_uptime = now_uptime;
         }
+        goto finish_history;
     }
 
-    if (!m->has_prev_net) {
-        if (commit_baseline) m->has_prev_net = true;
-        m->snap.netInBps = 0.0;
-        m->snap.netOutBps = 0.0;
-        m->snap.ethInBps = 0.0;
-        m->snap.ethOutBps = 0.0;
-        m->snap.wifiInBps = 0.0;
-        m->snap.wifiOutBps = 0.0;
-    } else if (elapsed >= 0.1 && elapsed <= 15.0) {
-        m->snap.netInBps  = (double)delta_in / elapsed;
-        m->snap.netOutBps = (double)delta_out / elapsed;
-        m->snap.ethInBps  = (double)eth_delta_in / elapsed;
-        m->snap.ethOutBps = (double)eth_delta_out / elapsed;
-        m->snap.wifiInBps  = (double)wifi_delta_in / elapsed;
-        m->snap.wifiOutBps = (double)wifi_delta_out / elapsed;
-        if (commit_baseline) {
-            m->snap.netSessionInBytes  += delta_in;
-            m->snap.netSessionOutBytes += delta_out;
+    MMNetworkResult result;
+    if (!mm_network_state_update(&m->network_state, samples, sample_count,
+                                 now_uptime, commit_baseline, &result)) {
+        parse_ok = false;
+        goto finish_history;
+    }
+    m->snap.networkAvailable = true;
+    m->snap.networkRateAvailable = result.rate_available;
+    m->snap.networkUnavailableReason = result.unavailable_reason;
+    m->snap.netInBps = result.in_bps;
+    m->snap.netOutBps = result.out_bps;
+    m->snap.netSessionInBytes = result.session_in_bytes;
+    m->snap.netSessionOutBytes = result.session_out_bytes;
+    m->snap.ethInBps = m->snap.ethOutBps = 0.0;
+    m->snap.wifiInBps = m->snap.wifiOutBps = 0.0;
+    if (result.rate_available) {
+        double elapsed = now_uptime -
+            (commit_baseline ? m->last_net_uptime : m->last_net_uptime);
+        // last_net_uptime still holds the baseline time here; the
+        // state machine already validated the interval.
+        if (elapsed >= 0.1 && elapsed <= 15.0) {
+            for (int i = 0; i < m->net_iface_count; i++) {
+                MMNetIfaceEntry *e = &m->net_ifaces[i];
+                if (!e->seen_this_tick || !e->has_prev) continue;
+                if (has_physical && !e->is_physical) continue;
+                if (e->curr_in < e->prev_in || e->curr_out < e->prev_out) {
+                    continue;
+                }
+                double in_bps = (double)(e->curr_in - e->prev_in) / elapsed;
+                double out_bps =
+                    (double)(e->curr_out - e->prev_out) / elapsed;
+                if (m->snap.ethConnected &&
+                    strcmp(e->name, m->snap.ethInterface) == 0) {
+                    m->snap.ethInBps = in_bps;
+                    m->snap.ethOutBps = out_bps;
+                }
+                if (m->snap.wifiConnected &&
+                    strcmp(e->name, m->snap.wifiInterface) == 0) {
+                    m->snap.wifiInBps = in_bps;
+                    m->snap.wifiOutBps = out_bps;
+                }
+            }
         }
-    } else {
-        m->snap.netInBps = 0.0;
-        m->snap.netOutBps = 0.0;
-        m->snap.ethInBps = 0.0;
-        m->snap.ethOutBps = 0.0;
-        m->snap.wifiInBps = 0.0;
-        m->snap.wifiOutBps = 0.0;
+    }
+    if (commit_baseline) {
+        for (int i = 0; i < m->net_iface_count; i++) {
+            MMNetIfaceEntry *e = &m->net_ifaces[i];
+            if (e->seen_this_tick && (!has_physical || e->is_physical)) {
+                e->prev_in = e->curr_in;
+                e->prev_out = e->curr_out;
+                e->has_prev = true;
+            } else if (!e->seen_this_tick) {
+                e->has_prev = false;
+            }
+        }
+        m->last_net_uptime = now_uptime;
     }
 
 finish_history:
-    if (!m->snap.networkAvailable) {
+    if (!parse_ok) {
+        m->snap.networkAvailable = false;
+        m->snap.networkRateAvailable = false;
+        m->snap.networkUnavailableReason =
+            MM_NETWORK_REASON_ENUMERATION_FAILED;
         m->snap.netInBps = m->snap.netOutBps = 0.0;
+        m->snap.ethInBps = m->snap.ethOutBps = 0.0;
+        m->snap.wifiInBps = m->snap.wifiOutBps = 0.0;
+        if (commit_baseline) {
+            mm_network_state_invalidate_rate(&m->network_state);
+        }
     }
+    bool rate_ok = m->snap.networkAvailable && m->snap.networkRateAvailable;
     if (push_history) {
         int c_in = m->snap.netHistoryCount;
         int c_out = m->snap.netHistoryCount;
-        double in_sample = m->snap.networkAvailable ? m->snap.netInBps : NAN;
-        double out_sample = m->snap.networkAvailable ? m->snap.netOutBps : NAN;
-        mm_history_push(m->snap.netInHistory, &c_in, in_sample);
-        mm_history_push(m->snap.netOutHistory, &c_out, out_sample);
+        mm_history_push(m->snap.netInHistory, &c_in,
+                        rate_ok ? m->snap.netInBps : NAN);
+        mm_history_push(m->snap.netOutHistory, &c_out,
+                        rate_ok ? m->snap.netOutBps : NAN);
         m->snap.netHistoryCount = c_in;
     } else if (replace_last && m->snap.netHistoryCount > 0) {
         int idx = m->snap.netHistoryCount - 1;
-        m->snap.netInHistory[idx] = m->snap.networkAvailable ? m->snap.netInBps : NAN;
-        m->snap.netOutHistory[idx] = m->snap.networkAvailable ? m->snap.netOutBps : NAN;
+        m->snap.netInHistory[idx] = rate_ok ? m->snap.netInBps : NAN;
+        m->snap.netOutHistory[idx] = rate_ok ? m->snap.netOutBps : NAN;
     }
 }
-
 // MARK: - Top processes
 
 static void mm_insert_top(MMProcessItem *list, int *count, int limit, const MMProcessItem *item, bool by_cpu) {
@@ -3224,9 +3771,11 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     uint32_t list_type = m->is_root ? (uint32_t)PROC_ALL_PIDS : (uint32_t)PROC_UID_ONLY;
     uint32_t list_arg  = m->is_root ? 0u : m->current_uid;
 
+    m->snap.processesScopeAllUsers = m->is_root;
     int est_bytes = proc_listpids(list_type, list_arg, NULL, 0);
     if (est_bytes <= 0) {
         m->snap.processesAvailable = false;
+        m->snap.processCPURankingAvailable = false;
         m->snap.topCPUCount = m->snap.topRAMCount = 0;
         return;
     }
@@ -3237,6 +3786,7 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
         pid_t *nb = (pid_t *)realloc(m->pids_buf, needed * sizeof(pid_t));
         if (!nb) {
             m->snap.processesAvailable = false;
+            m->snap.processCPURankingAvailable = false;
             m->snap.topCPUCount = m->snap.topRAMCount = 0;
             return;
         }
@@ -3247,6 +3797,7 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     int ret_bytes = proc_listpids(list_type, list_arg, m->pids_buf, (int)(m->pids_buf_cap * sizeof(pid_t)));
     if (ret_bytes <= 0) {
         m->snap.processesAvailable = false;
+        m->snap.processCPURankingAvailable = false;
         m->snap.topCPUCount = m->snap.topRAMCount = 0;
         return;
     }
@@ -3264,6 +3815,7 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
     MMProcessItem top_cpu[MM_MAX_TOP_PROCS];
     MMProcessItem top_ram[MM_MAX_TOP_PROCS];
     int top_cpu_n = 0, top_ram_n = 0;
+    int measured_cpu_n = 0;
     double max_cpu_pct = (double)m->snap.coreCount * 100.0;
 
     for (size_t i = 0; i < actual_count; i++) {
@@ -3281,16 +3833,21 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
         if (!entry) continue;
 
         double cpu_pct = 0.0;
+        bool measured = false;
         if (found_prev && entry->start_abstime == start_abstime) {
             if (dt_mach > 0.0 && total_mach >= entry->total_mach_time) {
                 cpu_pct = mm_clamp(((double)(total_mach - entry->total_mach_time) / dt_mach) * 100.0, 0.0, max_cpu_pct);
+                measured = true;
             }
-        } else {
+        } else if (entry->name[0] == '\0' || !found_prev) {
             if (!mm_fetch_proc_name(pid, entry->name, sizeof(entry->name))) {
-                entry->gen = 0;
-                continue;
+                // Keep the process in the ranking under its PID rather
+                // than silently dropping it and biasing the top list.
+                snprintf(entry->name, sizeof(entry->name), "PID %d",
+                         (int)pid);
             }
         }
+        if (measured) measured_cpu_n++;
 
         entry->start_abstime = start_abstime;
         entry->total_mach_time = total_mach;
@@ -3307,8 +3864,15 @@ static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double mi
         mm_insert_top(top_ram, &top_ram_n, MM_MAX_TOP_PROCS, &item, false);
     }
 
-    m->snap.topCPUCount = top_cpu_n;
-    if (top_cpu_n > 0) memcpy(m->snap.topCPU, top_cpu, (size_t)top_cpu_n * sizeof(MMProcessItem));
+    // CPU ranking is unavailable until a valid delta measured at
+    // least one process; unmeasured zeros are not a ranking. Memory
+    // ranking remains available from the same sample.
+    m->snap.processCPURankingAvailable = valid_delta && measured_cpu_n > 0;
+    m->snap.topCPUCount = m->snap.processCPURankingAvailable ? top_cpu_n : 0;
+    if (m->snap.topCPUCount > 0) {
+        memcpy(m->snap.topCPU, top_cpu,
+               (size_t)m->snap.topCPUCount * sizeof(MMProcessItem));
+    }
     m->snap.topRAMCount = top_ram_n;
     if (top_ram_n > 0) memcpy(m->snap.topRAM, top_ram, (size_t)top_ram_n * sizeof(MMProcessItem));
 }
@@ -3323,22 +3887,39 @@ static void mm_record_power_history(MMSystemMonitor *m) {
     MMPowerHistoryDecision decision = mm_power_history_state_update(
         &m->power_history_state, true,
         m->snap.hasSmcSystemPower, m->snap.smcSystemPowerW,
-        m->snap.hasSystemPower, m->snap.systemPowerW);
+        m->snap.hasSoCPackagePower, m->snap.socPackagePowerW);
     if (decision.clear_history) {
         // Relock: old-source points are dropped, not relabeled.
         m->snap.powerHistoryCount = 0;
+        for (int i = 0; i < MM_HISTORY_LEN; i++) {
+            m->snap.powerHistoryThermalStates[i] = -1;
+        }
     }
     m->snap.powerHistorySource = decision.source;
     if (decision.push_point) {
+        int before = m->snap.powerHistoryCount;
         mm_history_push(m->snap.powerHistory, &m->snap.powerHistoryCount,
                         decision.value);
+        if (before >= MM_HISTORY_LEN) {
+            memmove(m->snap.powerHistoryThermalStates,
+                    m->snap.powerHistoryThermalStates + 1,
+                    (MM_HISTORY_LEN - 1) * sizeof(int));
+        }
+        int idx = m->snap.powerHistoryCount - 1;
+        if (idx >= 0) {
+            m->snap.powerHistoryThermalStates[idx] =
+                isfinite(decision.value) ? m->current_thermal_state : -1;
+        }
     }
 }
 
 // MARK: - Public Entry Points
 
-void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors, MMMonitorSnapshot *out_snap) {
+void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
+                             int thermal_state_raw,
+                             MMMonitorSnapshot *out_snap) {
     if (!m) return;
+    m->current_thermal_state = thermal_state_raw;
     double now = mm_uptime_seconds();
     // Keep all 4 sparkline histories continuously populated on the same 2s grid
     // while skipping heavy/UI-only work (CoreWLAN, configd/IP, Disk, Processes).
@@ -3367,8 +3948,10 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
                             bool force_all,
                             bool include_processes,
                             bool push_history,
+                            int thermal_state_raw,
                             MMMonitorSnapshot *out_snap) {
     if (!m) return;
+    m->current_thermal_state = thermal_state_raw;
     double now = mm_uptime_seconds();
     bool refresh_ip = force_all
         // Retry missing IPv4 at most every 4s (offline / IPv6-only networks

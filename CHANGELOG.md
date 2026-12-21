@@ -1,6 +1,51 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.4.0 build 11)
+
+- Honest unavailable handling across the sampler: network rates now
+  use a per-interface state machine like disk I/O (first sample,
+  wake, long/short gaps, interface-set changes, and counter resets
+  show rate `N/A` with a chart gap and named reason while session
+  totals keep accruing; partial enumeration is never shown as
+  complete; address-lookup failure is distinguished from no IPv4).
+  Monitor-creation failure retries with backoff behind N/A
+  placeholders instead of fake zeros. Partial IOReport/CLPC no
+  longer blocks a complete fallback source; missing SoC components
+  show `--` individually with package-only readings preserved, and
+  unknown energy units are rejected. Sensor recovery requires
+  required-for-display coverage plus readable services instead of
+  exact counts, so optional tiers cannot force aggressive retry
+  forever and unreadable equal-count services cannot displace
+  readable ones. Top processes are labeled by scope ("Your
+  processes" / "All processes") and the first/post-wake CPU ranking
+  shows collecting instead of unmeasured zeros. Unknown memory
+  pressure/thermal state, unknown volume, and unproven purgeable
+  space no longer guess "Normal", a volume name, or 0 GB. SMART logs
+  are validated (invalid data is its own reason, temperature
+  availability is separate from a valid 0 °C, wake forces a fresh
+  read), and Power history points keep the thermal-state color from
+  when each point was sampled.
+- Chart/UI precision: ceiling labels are prefixed `≤` (scale ceiling,
+  not peak), dual-chart placeholders key off the first finite point
+  (all-gap history shows no fake zero), isolated points draw as
+  dots, the Network page no longer retains a previous page's height,
+  Cmd+[ works with Caps Lock/Function, focus transfers cannot steal
+  Tab navigation, closing the popover after sleep cannot restore the
+  pre-sleep page, process names middle-truncate, the memory chart
+  shows `2m`, CPU detail uses one decimal, and `med · peak` is
+  defined in tooltip/accessibility. Speed-test retained results no
+  longer duplicate the interface, adopted runs keep their original
+  120 s deadline, benign `error_code: 0` without a domain no longer
+  fails a valid result, and the retained result is lock-protected.
+- Build/tests/docs: version 0.4.0 (11) with the source commit shown
+  in the right-click menu, atomic build lock, `-mcpu=apple-m4`
+  hard-fail with explicit override, preserved-backup path printed
+  when fallback restore cannot be proven, safe `&&`-chained install
+  instructions, and Swift pure-logic unit tests
+  (`PureLogic.swift` + `tests/test_pure.swift`) run by
+  `tests/run_tests.sh` (required on macOS) alongside expanded C
+  tests for the network state machine, IOReport completeness, SMART
+  validation, and formatter rounding.
 
 - Power color now follows Apple's official `ProcessInfo.ThermalState`
   instead of wattage: nominal is neutral, fair is amber, and

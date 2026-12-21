@@ -8,7 +8,7 @@ for tool in cc mktemp rm mkdir; do
         exit 1
     }
 done
-for src in CoreHelpers.c tests/test_core.c SystemMonitor.h; do
+for src in CoreHelpers.c tests/test_core.c SystemMonitor.h PureLogic.swift tests/test_pure.swift; do
     [[ -f "$src" ]] || {
         echo "error: required test source missing: $src" >&2
         exit 1
@@ -37,3 +37,17 @@ cc -O2 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -UNDEBUG \
 ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
 UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}" \
     "$TMP_DIR/test_core"
+
+# Swift pure-logic tests: mandatory where swiftc exists (Khan's Mac,
+# where build.sh already requires it), skipped with a note on Linux
+# without swiftc so the C tests still run there. On macOS a missing
+# swiftc is a hard failure, never a silent skip.
+if command -v swiftc >/dev/null 2>&1; then
+    swiftc PureLogic.swift tests/test_pure.swift -o "$TMP_DIR/test_pure"
+    "$TMP_DIR/test_pure"
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "error: swiftc not found; Swift pure-logic tests must run on macOS" >&2
+    exit 1
+else
+    echo "note: swiftc not found; skipping Swift pure-logic tests (C tests passed)"
+fi
