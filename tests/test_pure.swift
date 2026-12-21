@@ -112,7 +112,8 @@ enum PureTests {
               "tuple prefix")
         check(tupleElements(doubles, count: 99) == [1.0, 2.0, 3.0],
               "tuple count clamped to capacity")
-        check(tupleElements(doubles, count: -1).isEmpty,
+        let negativeCount: [Double] = tupleElements(doubles, count: -1)
+        check(negativeCount.isEmpty,
               "tuple negative count empty")
         let chars: (CChar, CChar, CChar, CChar) = (104, 105, 0, 33)
         check(cString(chars) == "hi", "cString stops at NUL")
