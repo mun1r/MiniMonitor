@@ -79,7 +79,6 @@ typedef struct {
     double netInBps;
     double netOutBps;
     int    netHistoryCount;
-    double netHistory[MM_HISTORY_LEN];    // total B/s (in + out)
     double netInHistory[MM_HISTORY_LEN];  // download B/s
     double netOutHistory[MM_HISTORY_LEN]; // upload B/s
     uint64_t netSessionInBytes;

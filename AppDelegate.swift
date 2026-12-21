@@ -41,7 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     override init() {
         super.init()
         detailedMenuBar = UserDefaults.standard.bool(forKey: Self.detailedMenuBarKey)
-        monitor = mm_monitor_create()
     }
 
     deinit {
@@ -82,7 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         samplerQueue.async { [weak self] in
-            guard let self, let monitor = self.monitor else { return }
+            guard let self else { return }
+            let monitor = mm_monitor_create()
+            self.monitor = monitor
+            guard let monitor else { return }
             var snap = MMMonitorSnapshot()
             mm_monitor_sample_light(monitor, true, &snap)
             let snapshot = snap
@@ -318,9 +320,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
-        if snapshot.hasCpuTemp != menuBarHasTemp || snapshot.hasSystemPower != menuBarHasPower {
+        let hasPower = snapshot.hasSmcSystemPower || snapshot.hasSystemPower
+        let powerW = snapshot.hasSmcSystemPower ? snapshot.smcSystemPowerW : snapshot.systemPowerW
+        if snapshot.hasCpuTemp != menuBarHasTemp || hasPower != menuBarHasPower {
             menuBarHasTemp = snapshot.hasCpuTemp
-            menuBarHasPower = snapshot.hasSystemPower
+            menuBarHasPower = hasPower
             if detailedMenuBar { updateStatusItemLength() }
         }
         var title = format("%.0f%%", snapshot.cpuUsage)
@@ -328,8 +332,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if snapshot.hasCpuTemp {
                 title += format(" %.0f°C", snapshot.cpuTempC)
             }
-            if snapshot.hasSystemPower {
-                title += format(" %.1fW", snapshot.systemPowerW)
+            if hasPower {
+                title += format(" %.1fW", powerW)
             }
         }
         guard title != lastMenuTitle else { return }
@@ -391,7 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             updateMenuBarTitle(with: latestSnapshot)
         }
         // No extra sample here: it would reset the CPU averaging window just
-        // to redraw the title. The regular timer refreshes it within 3s.
+        // to redraw the title. The regular timer refreshes it within 2s.
     }
 
     @objc private func toggleLaunchAtLogin() {

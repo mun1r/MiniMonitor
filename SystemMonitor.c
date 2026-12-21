@@ -1733,12 +1733,11 @@ finish_history:
         int c_out = m->snap.netHistoryCount;
         mm_history_push(m->snap.netInHistory, &c_in, m->snap.netInBps);
         mm_history_push(m->snap.netOutHistory, &c_out, m->snap.netOutBps);
-        mm_history_push(m->snap.netHistory, &m->snap.netHistoryCount, m->snap.netInBps + m->snap.netOutBps);
+        m->snap.netHistoryCount = c_in;
     } else if (replace_last && m->snap.netHistoryCount > 0) {
         int idx = m->snap.netHistoryCount - 1;
         m->snap.netInHistory[idx] = m->snap.netInBps;
         m->snap.netOutHistory[idx] = m->snap.netOutBps;
-        m->snap.netHistory[idx] = m->snap.netInBps + m->snap.netOutBps;
     }
 }
 

@@ -18,6 +18,7 @@ final class SparklineView: NSView {
     var showSpanBadge = true {
         didSet { if showSpanBadge != oldValue { needsDisplay = true } }
     }
+    var accessibilityValueFormatter: ((Double) -> String)?
 
     private var points: [Double] = []
 
@@ -30,7 +31,9 @@ final class SparklineView: NSView {
         guard clamped != points else { return }
         points = clamped
         if let latest = clamped.last {
-            setAccessibilityValue(autoScale ? formatRate(latest) : format("%.0f%%", latest))
+            let text = accessibilityValueFormatter?(latest)
+                ?? (autoScale ? formatRate(latest) : format("%.0f%%", latest))
+            setAccessibilityValue(text)
         }
         needsDisplay = true
     }
@@ -349,6 +352,8 @@ final class DualSparklineView: NSView {
     var autoScaleFloor: Double = 20_480.0 {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
+    var primaryLabel = "Down"
+    var secondaryLabel = "Up"
 
     private var primaryPoints: [Double] = []
     private var secondaryPoints: [Double] = []
@@ -364,7 +369,7 @@ final class DualSparklineView: NSView {
         primaryPoints = p
         secondaryPoints = s
         if let lp = p.last, let ls = s.last {
-            setAccessibilityValue("Down \(formatRate(lp)), Up \(formatRate(ls))")
+            setAccessibilityValue("\(primaryLabel) \(formatRate(lp)), \(secondaryLabel) \(formatRate(ls))")
         }
         needsDisplay = true
     }

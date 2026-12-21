@@ -451,6 +451,10 @@ final class NetworkDetailView: NSView {
             if cancelled.withLock({ $0 }) { return }
             do {
                 try proc.run()
+                if cancelled.withLock({ $0 }) {
+                    proc.terminate()
+                    return
+                }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
                 let resultText = Self.parseNetworkQuality(data)
@@ -528,6 +532,8 @@ final class DiskDetailView: NSView {
         ioChart.primaryColor = Theme.cpu
         ioChart.secondaryColor = Theme.gpu
         ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
+        ioChart.primaryLabel = "Read"
+        ioChart.secondaryLabel = "Write"
 
         let (sessRow, sessLbl) = makeKeyValueRow(key: "This session", value: "↓ 0 B  ↑ 0 B", width: width)
         sessionIOLabel = sessLbl
@@ -637,6 +643,7 @@ final class DiskDetailView: NSView {
 // MARK: - 4. Power detail view (System power chart, SoC breakdown, Adapter, Fan)
 
 final class PowerDetailView: NSView {
+    private let systemTitleLabel: NSTextField
     private let systemValueLabel: NSTextField
     private let powerChart: SparklineView
     private let socTotalLabel: NSTextField
@@ -649,6 +656,7 @@ final class PowerDetailView: NSView {
     private let thermalValueLabel: NSTextField
 
     init(width: CGFloat) {
+        systemTitleLabel = makeLabel("System", font: .systemFont(ofSize: 13.5, weight: .semibold))
         systemValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 16, weight: .bold))
         systemValueLabel.alignment = .right
 
@@ -656,6 +664,7 @@ final class PowerDetailView: NSView {
         powerChart.lineColor = Theme.storage
         powerChart.autoScale = true
         powerChart.autoScaleFloor = 5.0
+        powerChart.accessibilityValueFormatter = { format("%.1f W", $0) }
 
         let (socRow, socLbl) = makeKeyValueRow(key: "SoC package", value: "-- W", width: width)
         let (cpuRow, cpuLbl) = makeKeyValueRow(key: "CPU", value: "-- W", width: width)
@@ -680,8 +689,7 @@ final class PowerDetailView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
 
         let sysLeft = makeStack(
-            [Symbol.iconView(name: "bolt.fill", color: Theme.storage, size: 14),
-             makeLabel("System", font: .systemFont(ofSize: 13.5, weight: .semibold))],
+            [Symbol.iconView(name: "bolt.fill", color: Theme.storage, size: 14), systemTitleLabel],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let sysHeader = makeRow([sysLeft, NSView(), systemValueLabel], width: width)
 
@@ -714,10 +722,13 @@ final class PowerDetailView: NSView {
 
     func update(with m: MMMonitorSnapshot) {
         if m.hasSmcSystemPower {
+            systemTitleLabel.setText("System")
             systemValueLabel.setText(format("%.1f W", m.smcSystemPowerW))
         } else if m.hasSystemPower {
+            systemTitleLabel.setText("SoC")
             systemValueLabel.setText(format("%.1f W", m.systemPowerW))
         } else {
+            systemTitleLabel.setText("System")
             systemValueLabel.setText("-- W")
         }
         powerChart.update(values: m.powerPoints)
