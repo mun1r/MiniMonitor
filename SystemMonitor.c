@@ -2067,8 +2067,6 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
         if (curr_max < safe_count) safe_count = curr_max;
         if (prev_max < safe_count) safe_count = prev_max;
 
-        int core_cap = safe_count < MM_MAX_CORES ? safe_count : MM_MAX_CORES;
-        m->snap.cpuCoreCount = core_cap;
         for (int i = 0; i < safe_count; i++) {
             int off = CPU_STATE_MAX * i;
             double user = (double)((uint32_t)info[off + CPU_STATE_USER]   - (uint32_t)m->prev_cpu_info[off + CPU_STATE_USER]);
@@ -2078,12 +2076,6 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
             total_user += user + nice;
             total_sys  += sys;
             total_all  += user + sys + nice + idle;
-            if (i < core_cap) {
-                double core_all = user + sys + nice + idle;
-                m->snap.cpuCorePercent[i] = (core_all > 0.0)
-                    ? mm_clamp(((user + nice + sys) / core_all) * 100.0, 0.0, 100.0)
-                    : 0.0;
-            }
         }
         vm_size_t prev_sz = (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t);
         vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info, prev_sz);

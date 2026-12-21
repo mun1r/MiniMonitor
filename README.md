@@ -13,7 +13,7 @@ on short displays.
 
 - **System:** CPU P/E hotspot, GPU hotspot and SoC/PMU die temperature
   cards (plus SSD temperature), full-width CPU/GPU/memory charts,
-  per-core bars, memory breakdown, uptime.
+  memory breakdown, uptime.
 - **Network:** download/upload chart, session totals, Ethernet + Wi-Fi
   addresses (both shown at once when both are connected), and a built-in
   speed test using macOS `networkQuality` (result labeled with the

@@ -194,8 +194,6 @@ final class SystemDetailView: NSView {
     private let cpuBar: PillBarView
     private let cpuPctLabel: NSTextField
     private let cpuChart: SparklineView
-    private let coreBars: CoreBarsView
-    private let cpuClusterLabel: NSTextField
     private let gpuBar: PillBarView
     private let gpuPctLabel: NSTextField
     private let gpuChart: SparklineView
@@ -235,11 +233,6 @@ final class SystemDetailView: NSView {
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
         cpuChart.setAccessibilityLabel("CPU history")
-        coreBars = CoreBarsView()
-        coreBars.setAccessibilityLabel("Per-core CPU utilization")
-        cpuClusterLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
-                                    color: Theme.secondaryText)
-        cpuClusterLabel.alignment = .right
 
         gpuBar = PillBarView()
         gpuBar.fillColor = Theme.gpu
@@ -291,9 +284,6 @@ final class SystemDetailView: NSView {
 
         cpuChart.constrain(width: width, height: 36)
 
-        coreBars.constrain(width: 182, height: 26)
-        let coreRow = makeRow([coreBars, NSView(), cpuClusterLabel], width: width)
-
         let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12, weight: .medium))
         gpuLabel.constrain(width: 36)
         gpuBar.constrain(width: width - 102, height: 6)
@@ -317,7 +307,7 @@ final class SystemDetailView: NSView {
 
         let stack = makeStack(
             [tempTitle, tempRow1, tempRow2, ssdRow, makeDetailDivider(width: width),
-             usageTitle, cpuBarRow, cpuChart, coreRow, gpuBarRow, gpuChart, makeDetailDivider(width: width),
+             usageTitle, cpuBarRow, cpuChart, gpuBarRow, gpuChart, makeDetailDivider(width: width),
              memTitle, memTopRow, appRow, wiredRow, compRow, cacheRow, swapRow, memChart,
              makeDetailDivider(width: width), uptimeRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
@@ -360,15 +350,6 @@ final class SystemDetailView: NSView {
         cpuPctLabel.setText(m.cpuAvailable ? format("%.2f%%", m.cpuUsage) : "N/A")
         cpuPctLabel.toolTip = m.cpuAvailable ? nil : "CPU counters unavailable"
         cpuChart.update(values: m.cpuPoints)
-        let corePoints = m.cpuAvailable ? m.cpuCorePoints : []
-        coreBars.update(values: corePoints)
-        if m.cpuAvailable && corePoints.count == 10 {
-            let effAvg = corePoints.prefix(6).reduce(0, +) / 6.0
-            let perfAvg = corePoints.dropFirst(6).prefix(4).reduce(0, +) / 4.0
-            cpuClusterLabel.setText(format("E %.1f%% · P %.1f%%", effAvg, perfAvg))
-        } else {
-            cpuClusterLabel.setText(m.cpuAvailable ? "\(m.coreCount) cores" : "N/A")
-        }
 
         gpuBar.update(progress: m.gpuUsage / 100.0, available: m.gpuAvailable)
         gpuPctLabel.setText(m.gpuAvailable ? format("%.0f%%", m.gpuUsage) : "N/A")

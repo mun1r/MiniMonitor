@@ -33,7 +33,11 @@
   item is more compact (11 pt icon hugging the title, 11.5 pt
   monospaced-digit text, thin-space metric separators, tighter
   reserved width) while keeping the Sys/SoC/Pwr source label and
-  expanding instead of truncating at 100% / 100°C / ≥10 W.
+  expanding instead of truncating at 100% / 100°C / ≥10 W. The
+  System detail page no longer shows the E/P per-core bars or cluster
+  percentage row; total CPU, CPU history, temperature cards, and the
+  memory breakdown remain, and the unused per-core snapshot plumbing
+  was removed.
 
 - Atomic build, fatal sanitizers, broader pure-logic tests:
   `build.sh` now preflights tools/sources/skeleton, builds into a

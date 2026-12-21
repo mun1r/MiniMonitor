@@ -34,7 +34,6 @@ extension MMMonitorSnapshot {
     var smartModelText: String { cString(smartModel) }
 
     var cpuPoints: [Double] { doubles(cpuHistory, count: cpuHistoryCount) }
-    var cpuCorePoints: [Double] { doubles(cpuCorePercent, count: cpuCoreCount) }
     var gpuPoints: [Double] { doubles(gpuHistory, count: gpuHistoryCount) }
     var memPoints: [Double] { doubles(memHistory, count: memHistoryCount) }
     var netInPoints: [Double] { doubles(netInHistory, count: netHistoryCount) }

@@ -13,7 +13,6 @@ extern "C" {
 #define MM_HISTORY_LEN    60
 #define MM_MAX_TOP_PROCS  5
 #define MM_PROC_NAME_MAX  64
-#define MM_MAX_CORES      64
 
 typedef enum {
     MMMemoryPressureNormal   = 1,
@@ -56,9 +55,6 @@ typedef struct {
     double cpuUsage;
     int    cpuHistoryCount;
     double cpuHistory[MM_HISTORY_LEN];
-    // Per-core usage in Mach processor order (Mac mini M4: 6 E + 4 P).
-    int    cpuCoreCount;
-    double cpuCorePercent[MM_MAX_CORES];
 
     // GPU. gpuHistory uses NAN for unavailable samples so chart time stays aligned.
     bool   gpuAvailable;
