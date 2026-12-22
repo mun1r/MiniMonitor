@@ -773,16 +773,44 @@ private enum KeyboardFocusVisibility {
 /// all funnel through `activate()` exactly once per activation. The row
 /// is one accessibility button; its visual children are not separate
 /// VoiceOver stops because the label/value summarize the row.
-private class PressableView: NSView {
+class PressableView: NSView {
     var onPress: (() -> Void)?
     var hoverCornerRadius: CGFloat = 6
     var hoverAlpha: CGFloat = 0.06
     var showsRestingBackground = false {
         didSet { updateHoverBackground() }
     }
+    /// Resting pill alpha when `showsRestingBackground` is on. The
+    /// overview rows keep the faint default; small standalone
+    /// controls (the IPv4 copy pills) match HoverButton's 0.06.
+    var restingAlpha: CGFloat = 0.035 {
+        didSet { updateHoverBackground() }
+    }
+    /// Overview rows clear hover on activation because the page
+    /// changes under the cursor. In-place controls (IPv4 copy)
+    /// keep hover while the cursor is still inside.
+    var clearsHoverOnActivate = true
+    /// Disabled pressables are plain static text: not focusable, no
+    /// pointing-hand cursor, no hover/resting pill, no activation.
+    /// Used by the IPv4 copy pills when no address is available, so
+    /// a placeholder can never be copied or Tabbed to as a button.
+    var isPressEnabled = true {
+        didSet {
+            guard isPressEnabled != oldValue else { return }
+            if !isPressEnabled {
+                isHovering = false
+                isPressed = false
+            }
+            setAccessibilityRole(isPressEnabled ? .button : .staticText)
+            updateHoverBackground()
+            refreshFocusRing()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
 
     private var hoverArea: NSTrackingArea?
     private var isHovering = false
+    private var isPressed = false
     private var lastAccessibilityValue: String?
 
     override init(frame frameRect: NSRect) {
@@ -803,7 +831,7 @@ private class PressableView: NSView {
     }
 
     override var acceptsFirstResponder: Bool {
-        !isHiddenOrHasHiddenAncestor
+        isPressEnabled && !isHiddenOrHasHiddenAncestor
     }
 
     func setAccessibilityValueIfChanged(_ value: String) {
@@ -814,8 +842,8 @@ private class PressableView: NSView {
 
     @discardableResult
     func activate() -> Bool {
-        guard !isHiddenOrHasHiddenAncestor, let onPress else { return false }
-        if isHovering {
+        guard isPressEnabled, !isHiddenOrHasHiddenAncestor, let onPress else { return false }
+        if clearsHoverOnActivate, isHovering {
             isHovering = false
             updateHoverBackground()
         }
@@ -832,7 +860,19 @@ private class PressableView: NSView {
     override func mouseDown(with event: NSEvent) {
         KeyboardFocusVisibility.isKeyboard = false
         refreshFocusRing()
+        if isPressEnabled {
+            isPressed = true
+            updateHoverBackground()
+        }
         super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isPressed {
+            isPressed = false
+            updateHoverBackground()
+        }
+        super.mouseUp(with: event)
     }
 
     override func accessibilityPerformPress() -> Bool {
@@ -885,7 +925,7 @@ private class PressableView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard KeyboardFocusVisibility.isKeyboard,
+        guard isPressEnabled, KeyboardFocusVisibility.isKeyboard,
               window?.firstResponder === self else { return }
         let ring = NSBezierPath(
             roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5),
@@ -907,16 +947,20 @@ private class PressableView: NSView {
     }
 
     override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: .pointingHand)
+        if isPressEnabled {
+            addCursorRect(visibleRect, cursor: .pointingHand)
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard isPressEnabled else { return }
         isHovering = true
         updateHoverBackground()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovering = false
+        isPressed = false
         updateHoverBackground()
     }
 
@@ -926,6 +970,7 @@ private class PressableView: NSView {
             DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
         } else if isHovering {
             isHovering = false
+            isPressed = false
             updateHoverBackground()
         }
     }
@@ -937,7 +982,7 @@ private class PressableView: NSView {
     }
 
     private func syncHoverWithCursor() {
-        let hovering = isCursorInside()
+        let hovering = isPressEnabled && isCursorInside()
         if hovering != isHovering {
             isHovering = hovering
             updateHoverBackground()
@@ -950,22 +995,32 @@ private class PressableView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if isHovering { updateHoverBackground() }
+        // Resting pills snapshot a cgColor, so repaint on appearance
+        // change even when not hovering.
+        updateHoverBackground()
     }
 
     private func updateHoverBackground() {
         wantsLayer = true
         layer?.cornerRadius = hoverCornerRadius
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let alpha = Theme.increaseContrast
+            guard isPressEnabled else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                return
+            }
+            let hover = Theme.increaseContrast
                 ? min(hoverAlpha * 2.2, 0.22) : hoverAlpha
-            let restingAlpha = Theme.contrastAlpha(normal: 0.035,
-                                                   increased: 0.09)
-            layer?.backgroundColor = isHovering
-                ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
-                : showsRestingBackground
-                    ? NSColor.labelColor.withAlphaComponent(restingAlpha).cgColor
-                    : NSColor.clear.cgColor
+            let pressed = min(hover * 1.7, 0.28)
+            let resting = Theme.contrastAlpha(
+                normal: restingAlpha,
+                increased: max(restingAlpha * 2, 0.09))
+            layer?.backgroundColor = isPressed
+                ? NSColor.labelColor.withAlphaComponent(pressed).cgColor
+                : isHovering
+                    ? NSColor.labelColor.withAlphaComponent(hover).cgColor
+                    : showsRestingBackground
+                        ? NSColor.labelColor.withAlphaComponent(resting).cgColor
+                        : NSColor.clear.cgColor
         }
     }
 }

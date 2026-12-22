@@ -2,6 +2,16 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Network IPv4 copy is now a visible control instead of a tooltip-only
+  label: each address is a resting pill with a copy glyph on the
+  interface row (pointing-hand cursor, hover/pressed states,
+  keyboard-only focus ring), one accessibility button per address
+  ("Copy Ethernet/Wi-Fi IPv4 address") activatable by mouse,
+  VoiceOver, or Tab + Space/Return. Unavailable addresses are
+  disabled static text that cannot be focused or copied, and
+  "Copied" feedback shows only after the pasteboard write provably
+  landed; a failed write shows "Copy failed" instead.
+
 - Adapter power `PD0R` fallback verified on this Mac16,10: a
   2026-12-22 idle/load/cooldown probe found `PD0R` byte-identical to
   `PDTR` in every sample (ratio 1.000 throughout; idle median

@@ -220,8 +220,10 @@ build output and a build never dirties the working tree.
   under **System Settings → Menu Bar** that can hide third-party menu bar
   icons by default. If MiniMonitor is running but its icon does not appear,
   enable MiniMonitor there.
-- In the **Network** detail page, clicking an Ethernet or Wi-Fi IPv4 address
-  copies it to the clipboard. Adapter power reads SMC `PDTR` with
+- In the **Network** detail page, each Ethernet/Wi-Fi IPv4 address is a
+  copy pill (address + copy glyph): click, Tab + Space/Return, or
+  VoiceOver press copies exactly that address, and "Copied" shows only
+  when the pasteboard write provably landed. Adapter power reads SMC `PDTR` with
   `PD0R` as fallback; on this Mac16,10 the two keys alias the same
   rail (probed byte-identical, 2026-12-22).
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.
