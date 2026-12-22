@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased (0.4.0 build 11)
+## 0.4.0 (build 11) — 2026-12-22
+
+- Final UI & core cleanup: removed the top-processes drawer and
+  `libproc` sampler for a leaner core; moved Temperatures from System
+  to Power under a unified Thermal section (`med · now`, left-aligned
+  averaging footnote, crisp nominal thermal label); removed the
+  redundant `Hardware usage` heading; unified all detail charts with a
+  matching top-right time-span header strip (`2m`, `Live · 2m`,
+  `~5–6m`) and clean left edges without dashed placeholders; aligned
+  `Local IPv4` copy icons to the trailing edge; tinted the `Speed test`
+  button with `Theme.network`; matched Disk Write green (`Theme.good`)
+  with Network Upload; and unified `-- W` and ` °C` spacing.
 
 - Popover no longer jitters on refresh: the applied height is
   held stable for the current page (refresh ticks may grow it
