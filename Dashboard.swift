@@ -785,45 +785,17 @@ class PressableView: NSView {
         didSet { updateHoverBackground() }
     }
     /// Overview rows clear hover on activation because the page
-    /// changes under the cursor. In-place controls keep hover
-    /// while the cursor is still inside.
+    /// changes under the cursor.
     var clearsHoverOnActivate = true
-    /// Khan's exception for IPv4 copy: the address text looks
-    /// exactly as it did before (no pill, icon, hover/pressed
-    /// background, or pointing-hand cursor); only the invisible
-    /// accessibility/keyboard activation is new. The keyboard
-    /// focus ring still shows during keyboard navigation.
     var showsHoverBackground = true {
         didSet { updateHoverBackground() }
     }
     var usesPointingHandCursor = true {
         didSet { window?.invalidateCursorRects(for: self) }
     }
-    /// IPv4 copy opts out of hover tracking entirely: with no
-    /// tracking area installed, hovering the plain address text
-    /// runs no app code (only AppKit's tooltip, as before) and
-    /// cannot disturb first responder, key/main window, or the
-    /// focus ring. Overview rows keep hover tracking.
-    var tracksHover = true {
-        didSet {
-            guard tracksHover != oldValue else { return }
-            if tracksHover {
-                updateTrackingAreas()
-            } else {
-                isHovering = false
-                isPressed = false
-                if let hoverArea {
-                    removeTrackingArea(hoverArea)
-                    self.hoverArea = nil
-                }
-                updateHoverBackground()
-            }
-        }
-    }
     /// Disabled pressables are plain static text: not focusable, no
     /// pointing-hand cursor, no hover/resting background, no
-    /// activation. Used by IPv4 copy when no address is available,
-    /// so a placeholder can never be copied or Tabbed to as a button.
+    /// activation.
     var isPressEnabled = true {
         didSet {
             guard isPressEnabled != oldValue else { return }
@@ -988,7 +960,6 @@ class PressableView: NSView {
             removeTrackingArea(hoverArea)
             self.hoverArea = nil
         }
-        guard tracksHover else { return }
         var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
         if isCursorInside() { options.insert(.assumeInside) }
         let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
@@ -1003,13 +974,12 @@ class PressableView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard tracksHover, isPressEnabled else { return }
+        guard isPressEnabled else { return }
         isHovering = true
         updateHoverBackground()
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard tracksHover else { return }
         isHovering = false
         isPressed = false
         updateHoverBackground()
@@ -1018,9 +988,7 @@ class PressableView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            if tracksHover {
-                DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
-            }
+            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
         } else if isHovering {
             isHovering = false
             isPressed = false
@@ -1035,7 +1003,6 @@ class PressableView: NSView {
     }
 
     private func syncHoverWithCursor() {
-        guard tracksHover else { return }
         let hovering = isPressEnabled && isCursorInside()
         if hovering != isHovering {
             isHovering = hovering

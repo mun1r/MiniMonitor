@@ -2,17 +2,19 @@
 
 ## Unreleased (0.4.0 build 11)
 
-- Network IPv4 copy keeps its original plain-text look (no pill,
-  icon, hover background, or pointing-hand cursor; tooltip as
-  before), but each address is now also one accessibility button
-  ("Copy Ethernet/Wi-Fi IPv4 address") activatable by mouse,
-  VoiceOver, or Tab + Space/Return with a keyboard-only focus
-  ring. Unavailable addresses are disabled static text that
-  cannot be focused or copied, and "Copied" feedback shows only
+- Network IPv4 copy shows a static copy affordance (small
+  `doc.on.doc` glyph and faint resting background, no hover or
+  pressed state). The address is deliberately not a focusable
+  control: hovering or clicking it cannot move first responder
+  or window focus, and it carries no tooltip. Clicking copies
+  exactly the address; VoiceOver press works through one
+  accessibility button per address ("Copy Ethernet/Wi-Fi IPv4
+  address"). Tab + Space/Return is no longer offered for the
+  address — a keyboard-focusable address was what disturbed
+  window focus on hover. Unavailable addresses are plain static
+  text that cannot be copied, and "Copied" feedback shows only
   after the pasteboard write provably landed; a failed write
-  shows "Copy failed" instead. The address installs no hover
-  tracking area, so hovering it runs no app code beyond the
-  tooltip and cannot disturb window or keyboard focus.
+  shows "Copy failed" instead.
 
 - Adapter power `PD0R` fallback verified on this Mac16,10: a
   2026-12-22 idle/load/cooldown probe found `PD0R` byte-identical to

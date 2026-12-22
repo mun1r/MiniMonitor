@@ -221,10 +221,11 @@ build output and a build never dirties the working tree.
   icons by default. If MiniMonitor is running but its icon does not appear,
   enable MiniMonitor there.
 - In the **Network** detail page, clicking an Ethernet or Wi-Fi IPv4
-  address copies exactly that address to the clipboard (plain text as
-  before, tooltip on hover); Tab + Space/Return and VoiceOver press
-  work too, and "Copied" shows only when the pasteboard write
-  provably landed. Adapter power reads SMC `PDTR` with
+  address (marked with a small copy glyph) copies exactly that
+  address to the clipboard; VoiceOver press works too, and "Copied"
+  shows only when the pasteboard write provably landed. The address
+  is not keyboard-focusable, so hovering it never disturbs window
+  focus. Adapter power reads SMC `PDTR` with
   `PD0R` as fallback; on this Mac16,10 the two keys alias the same
   rail (probed byte-identical, 2026-12-22).
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.

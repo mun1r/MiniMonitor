@@ -526,49 +526,135 @@ private final class NetworkQualityRun {
 }
 
 
-/// IPv4 address text with invisible copy activation. Khan asked
-/// for the visible affordance to return to the original: plain
-/// address text on the original Network layout, no pill, icon,
-/// hover/pressed background, or pointing-hand cursor. What stays
-/// new is only what cannot be seen at rest: one accessibility
-/// button, Tab + Space/Return, VoiceOver press, a keyboard-only
-/// focus ring, and honest pasteboard feedback. With no address
-/// the control disables itself (static text, not focusable) so a
-/// placeholder can never be copied.
-private final class CopyIPControl: PressableView {
+/// IPv4 address with a static copy affordance: a small
+/// `doc.on.doc` glyph and a faint resting background, drawn once
+/// and never changed by hover. Khan reported that hovering the
+/// address switched window focus even after hover tracking was
+/// removed from the previous focusable control, so this view is
+/// deliberately NOT a `PressableView` and NOT focusable: it
+/// refuses first responder, installs no tracking area or cursor
+/// rect, handles no keys, and carries no tooltip. Interaction is
+/// the original main-line basis — a click gesture on a
+/// non-focusable view — plus one accessibility button with
+/// VoiceOver press. The trade-off is Tab + Space/Return: a
+/// keyboard-focusable address is exactly what had to go, so
+/// keyboard-only copy is no longer offered; VoiceOver press
+/// remains. With no address the glyph/background disappear and
+/// the text is static, so a placeholder can never be copied.
+private final class CopyIPControl: NSView {
     let label: NSTextField
+    var onPress: (() -> Void)?
+    private(set) var isCopyEnabled = false
 
-    init() {
+    private let iconView: NSImageView
+    private var leadingPad: NSLayoutConstraint?
+    private var trailingPad: NSLayoutConstraint?
+    private var topPad: NSLayoutConstraint?
+    private var bottomPad: NSLayoutConstraint?
+    private var lastAccessibilityValue: String?
+    private var lastAccessibilityLabel: String?
+    private var lastAccessibilityHelp: String?
+
+    override init(frame frameRect: NSRect) {
         label = makeLabel(
             "-",
             font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         label.alignment = .right
-        super.init(frame: .zero)
+        iconView = NSImageView()
+        iconView.image = Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
+        iconView.contentTintColor = Theme.secondaryText
+        super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
-        showsRestingBackground = false
-        showsHoverBackground = false
-        usesPointingHandCursor = false
-        // No hover tracking area: hovering the address must not
-        // run app code or disturb window/first-responder focus;
-        // only AppKit's tooltip appears, as in the original.
-        tracksHover = false
-        clearsHoverOnActivate = false
-        isPressEnabled = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        focusRingType = .none
         label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.isHidden = true
+        let stack = makeStack([label, iconView], orientation: .horizontal,
+                              alignment: .centerY, spacing: 5)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        let leading = stack.leadingAnchor.constraint(equalTo: leadingAnchor)
+        let trailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor)
+        let top = stack.topAnchor.constraint(equalTo: topAnchor)
+        let bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        leadingPad = leading
+        trailingPad = trailing
+        topPad = top
+        bottomPad = bottom
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: topAnchor),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor),
+            leading, trailing, top, bottom,
+            iconView.widthAnchor.constraint(equalToConstant: 12),
+            iconView.heightAnchor.constraint(equalToConstant: 12),
         ])
+        addGestureRecognizer(
+            NSClickGestureRecognizer(target: self, action: #selector(handleClick)))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
         label.setAccessibilityElement(false)
-        // Reassert after adding the visual child: one button per IP.
+        iconView.setAccessibilityElement(false)
         setAccessibilityChildren([])
+        updateBackground()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Never in the key-view loop: hover or click must not move
+    /// first responder, and Tab skips the address entirely.
+    override var acceptsFirstResponder: Bool { false }
+
+    /// The whole row is the click target; the label and glyph
+    /// never take the hit themselves.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        bounds.contains(convert(point, from: superview)) ? self : nil
+    }
+
+    func setCopyEnabled(_ enabled: Bool) {
+        guard enabled != isCopyEnabled else { return }
+        isCopyEnabled = enabled
+        iconView.isHidden = !enabled
+        leadingPad?.constant = enabled ? 7 : 0
+        trailingPad?.constant = enabled ? -7 : 0
+        topPad?.constant = enabled ? 2.5 : 0
+        bottomPad?.constant = enabled ? -2.5 : 0
+        setAccessibilityRole(enabled ? .button : .staticText)
+        updateBackground()
+    }
+
+    @objc private func handleClick() {
+        guard isCopyEnabled, !isHiddenOrHasHiddenAncestor else { return }
+        onPress?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isCopyEnabled, !isHiddenOrHasHiddenAncestor, let onPress else {
+            return false
+        }
+        onPress()
+        return true
+    }
+
+    /// Refresh ticks must not rewrite unchanged accessibility
+    /// strings under the cursor; only real changes are written.
+    func setAccessibilityValueIfChanged(_ value: String) {
+        guard value != lastAccessibilityValue else { return }
+        lastAccessibilityValue = value
+        setAccessibilityValue(value)
+    }
+
+    func setAccessibilityLabelIfChanged(_ label: String) {
+        guard label != lastAccessibilityLabel else { return }
+        lastAccessibilityLabel = label
+        setAccessibilityLabel(label)
+    }
+
+    func setAccessibilityHelpIfChanged(_ help: String?) {
+        guard help != lastAccessibilityHelp else { return }
+        lastAccessibilityHelp = help
+        setAccessibilityHelp(help)
     }
 
     func showFeedback(text: String, color: NSColor) {
@@ -579,6 +665,22 @@ private final class CopyIPControl: PressableView {
     func clearFeedback(displayText: String) {
         label.setText(displayText)
         label.setColor(.labelColor)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBackground()
+    }
+
+    /// Static resting background only — no hover or pressed
+    /// state exists, so nothing here runs on mouse movement.
+    private func updateBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let alpha = Theme.contrastAlpha(normal: 0.055, increased: 0.13)
+            layer?.backgroundColor = isCopyEnabled
+                ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
+                : NSColor.clear.cgColor
+        }
     }
 }
 
@@ -766,8 +868,9 @@ final class NetworkDetailView: NSView {
 
         dualChart.constrain(width: width, height: 64)
 
-        // Original layout: "Local IPv4" title left, plain address
-        // text stacked right-aligned. No visible copy affordance.
+        // "Local IPv4" title left, address rows stacked
+        // right-aligned; each available address carries the
+        // static copy glyph/background from CopyIPControl.
         let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
         let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 2)
         let ipRow = makeRow([ipTitle, NSView(), ipRight], width: width)
@@ -840,8 +943,8 @@ final class NetworkDetailView: NSView {
                                ip: "", displayText: lastEthDisplayText,
                                unavailableLabel: lastEthUnavailableLabel,
                                showingFeedback: showingCopyFeedbackEth)
-            ipEthControl.isHidden = false
-            ipWifiControl.isHidden = true
+            if ipEthControl.isHidden != false { ipEthControl.isHidden = false }
+            if ipWifiControl.isHidden != true { ipWifiControl.isHidden = true }
         } else {
             if m.ethConnected {
                 let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
@@ -857,10 +960,10 @@ final class NetworkDetailView: NSView {
                                    displayText: lastEthDisplayText,
                                    unavailableLabel: lastEthUnavailableLabel,
                                    showingFeedback: showingCopyFeedbackEth)
-                ipEthControl.isHidden = false
+                if ipEthControl.isHidden != false { ipEthControl.isHidden = false }
             } else {
                 lastEthIP = ""
-                ipEthControl.isHidden = true
+                if ipEthControl.isHidden != true { ipEthControl.isHidden = true }
             }
 
             if m.wifiConnected {
@@ -876,7 +979,7 @@ final class NetworkDetailView: NSView {
                                    displayText: lastWifiDisplayText,
                                    unavailableLabel: lastWifiUnavailableLabel,
                                    showingFeedback: showingCopyFeedbackWifi)
-                ipWifiControl.isHidden = false
+                if ipWifiControl.isHidden != false { ipWifiControl.isHidden = false }
             } else if !m.ethConnected {
                 lastWifiIP = ""
                 lastWifiDisplayText = !m.networkHasIPv4 && m.wifiPowerOn
@@ -889,19 +992,22 @@ final class NetworkDetailView: NSView {
                                    displayText: lastWifiDisplayText,
                                    unavailableLabel: lastWifiUnavailableLabel,
                                    showingFeedback: showingCopyFeedbackWifi)
-                ipWifiControl.isHidden = false
+                if ipWifiControl.isHidden != false { ipWifiControl.isHidden = false }
             } else {
                 lastWifiIP = ""
-                ipWifiControl.isHidden = true
+                if ipWifiControl.isHidden != true { ipWifiControl.isHidden = true }
             }
         }
     }
 
-    /// One invisible copy control per interface, showing the
-    /// original plain address text. With an address it is an
-    /// enabled accessibility button ("Copy Ethernet IPv4 address",
-    /// value the address); without one it is disabled static text
-    /// naming the unavailable state, never a copyable placeholder.
+    /// One non-focusable copy control per interface. With an
+    /// address it shows the static copy glyph/background and is
+    /// an accessibility button ("Copy Ethernet IPv4 address",
+    /// value the address) for VoiceOver press; without one it is
+    /// plain static text naming the unavailable state, never a
+    /// copyable placeholder. No tooltip: the visible glyph is
+    /// the affordance, and a tooltip window is one more hover
+    /// surface this control deliberately does not have.
     /// While copy feedback is showing, the visible text and
     /// accessibility value stay on the feedback; the label still
     /// tracks the current address if it changes underneath.
@@ -912,19 +1018,13 @@ final class NetworkDetailView: NSView {
                                     unavailableLabel: String,
                                     showingFeedback: Bool) {
         let hasIP = !ip.isEmpty
-        control.isPressEnabled = hasIP
+        control.setCopyEnabled(hasIP)
         if !showingFeedback {
             control.label.setText(displayText)
             control.label.setColor(.labelColor)
         }
-        // Write only on change: rewriting the tooltip or
-        // accessibility strings on every refresh tick while the
-        // cursor hovers the address churns AppKit's tooltip and
-        // accessibility machinery for no visible reason.
-        let newToolTip = hasIP ? "Click to copy \(ip)" : nil
-        if control.toolTip != newToolTip {
-            control.toolTip = newToolTip
-        }
+        // Accessibility strings are written only on change, so a
+        // refresh tick under a hovering cursor touches nothing.
         if hasIP {
             control.setAccessibilityLabelIfChanged(
                 "Copy \(interfaceName) IPv4 address")
@@ -951,7 +1051,7 @@ final class NetworkDetailView: NSView {
     }
 
     private func copyIP(_ ip: String, control: CopyIPControl, isEth: Bool) {
-        guard !ip.isEmpty, control.isPressEnabled else { return }
+        guard !ip.isEmpty, control.isCopyEnabled else { return }
         // "Copied" only when the write provably landed: clearing
         // took pasteboard ownership (change count moved) and the
         // string write reported success without another owner
