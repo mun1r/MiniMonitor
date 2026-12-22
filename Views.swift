@@ -17,6 +17,13 @@ final class SparklineView: NSView {
     var showsAreaFill = true {
         didSet { if showsAreaFill != oldValue { needsDisplay = true } }
     }
+    /// Chart frame fill + gridlines. Detail charts keep them; the
+    /// compact overview sparklines turn them off so the line sits
+    /// directly on the System group's resting background instead of
+    /// reading as a card inside a card.
+    var showsBackground = true {
+        didSet { if showsBackground != oldValue { needsDisplay = true } }
+    }
     var autoScale = false {
         didSet { if autoScale != oldValue { needsDisplay = true } }
     }
@@ -92,7 +99,9 @@ final class SparklineView: NSView {
         let maxValue = autoScale
             ? chartCeiling(values: points, floor: autoScaleFloor) : 100.0
 
-        let drawsScale = showScaleLabel && autoScale && bounds.height >= 36
+        // Fixed-scale percent charts (System) show their honest
+        // 100% ceiling in the same slot autoscaled charts use.
+        let drawsScale = showScaleLabel && bounds.height >= 36
         let drawsSpan = (spanLabel?.isEmpty == false) && bounds.height >= 28
         let hasHeaderStrip = drawsScale || drawsSpan
         let padTop: CGFloat = hasHeaderStrip ? 14.0 : 3.0
@@ -125,11 +134,13 @@ final class SparklineView: NSView {
         let latestPoint = points.last?.isFinite == true ? segments.last?.last : nil
 
         // Subtle chart frame + faint baseline/mid gridlines and optional ceiling/span header strip.
-        let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
-        context.setFillColor(NSColor.labelColor.withAlphaComponent(
-            Theme.contrastAlpha(normal: 0.04, increased: 0.09)).cgColor)
-        context.addPath(bgPath)
-        context.fillPath()
+        if showsBackground {
+            let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
+            context.setFillColor(NSColor.labelColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.04, increased: 0.09)).cgColor)
+            context.addPath(bgPath)
+            context.fillPath()
+        }
 
         if hasHeaderStrip {
             let topY = padBottom + usableHeight
@@ -149,7 +160,8 @@ final class SparklineView: NSView {
             ]
             if drawsScale {
                 let scaleString = ceilingLabel(
-                    scaleLabelFormatter?(maxValue) ?? formatRate(maxValue))
+                    scaleLabelFormatter?(maxValue)
+                        ?? (autoScale ? formatRate(maxValue) : "100%"))
                 (scaleString as NSString).draw(at: CGPoint(x: 5, y: bounds.height - 13),
                                                withAttributes: headerAttrs)
             }
@@ -161,15 +173,17 @@ final class SparklineView: NSView {
             }
         }
 
-        context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
-            Theme.contrastAlpha(normal: 0.11, increased: 0.32)).cgColor)
-        context.setLineWidth(Theme.increaseContrast ? 1.25 : 1)
-        for fraction in [0.0, 0.5] {
-            let y = padBottom + CGFloat(fraction) * usableHeight
-            context.move(to: CGPoint(x: 4, y: y))
-            context.addLine(to: CGPoint(x: width - 4, y: y))
+        if showsBackground {
+            context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.11, increased: 0.32)).cgColor)
+            context.setLineWidth(Theme.increaseContrast ? 1.25 : 1)
+            for fraction in [0.0, 0.5] {
+                let y = padBottom + CGFloat(fraction) * usableHeight
+                context.move(to: CGPoint(x: 4, y: y))
+                context.addLine(to: CGPoint(x: width - 4, y: y))
+            }
+            context.strokePath()
         }
-        context.strokePath()
 
         // Draw each contiguous valid segment independently. This leaves a
         // visible gap wherever the sampler recorded an unavailable GPU sample.

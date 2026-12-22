@@ -162,23 +162,25 @@ final class SystemDetailView: NSView {
         cpuBar.fillColor = Theme.cpu
         cpuBar.setAccessibilityLabel("CPU utilization")
         cpuBar.accessibilityValueSuffix = "%"
-        cpuPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
+        cpuPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
         cpuChart.spanLabel = "2m"
-        cpuChart.setAccessibilityLabel("CPU history")
+        cpuChart.showScaleLabel = true
+        cpuChart.setAccessibilityLabel("CPU history, scale 0 to 100 percent")
 
         gpuBar = PillBarView()
         gpuBar.fillColor = Theme.gpu
         gpuBar.setAccessibilityLabel("GPU utilization")
         gpuBar.accessibilityValueSuffix = "%"
-        gpuPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold))
+        gpuPctLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
         gpuPctLabel.alignment = .right
         gpuChart = SparklineView()
         gpuChart.lineColor = Theme.gpu
         gpuChart.spanLabel = "2m"
-        gpuChart.setAccessibilityLabel("GPU history")
+        gpuChart.showScaleLabel = true
+        gpuChart.setAccessibilityLabel("GPU history, scale 0 to 100 percent")
 
         pressureBadge = BadgePillView(text: "● Unknown", textColor: Theme.secondaryText)
         memTotalLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
@@ -198,7 +200,8 @@ final class SystemDetailView: NSView {
         memChart = SparklineView()
         memChart.lineColor = Theme.memory
         memChart.spanLabel = "2m"
-        memChart.setAccessibilityLabel("Memory history")
+        memChart.showScaleLabel = true
+        memChart.setAccessibilityLabel("Memory history, scale 0 to 100 percent")
 
         uptimeLabel = makeLabel("Up for --", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
                                 color: Theme.secondaryText)
@@ -206,14 +209,14 @@ final class SystemDetailView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12, weight: .medium))
+        let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12.5, weight: .medium))
         cpuLabel.constrain(width: 36)
         cpuBar.constrain(width: width - 102, height: 6)
         let cpuBarRow = makeRow([cpuLabel, cpuBar, NSView(), cpuPctLabel], width: width, spacing: 6)
 
         cpuChart.constrain(width: width, height: 44)
 
-        let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12, weight: .medium))
+        let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12.5, weight: .medium))
         gpuLabel.constrain(width: 36)
         gpuBar.constrain(width: width - 102, height: 6)
         let gpuBarRow = makeRow([gpuLabel, gpuBar, NSView(), gpuPctLabel], width: width, spacing: 6)
@@ -922,7 +925,7 @@ final class NetworkDetailView: NSView {
              sessionRow, makeDetailDivider(width: width),
              ipRow, makeDetailDivider(width: width),
              speedRow],
-            orientation: .vertical, alignment: .leading, spacing: 6)
+            orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
 
@@ -1544,7 +1547,7 @@ final class DiskDetailView: NSView {
     private let smartHoursLabel: NSTextField
 
     init(width: CGFloat) {
-        volumeNameLabel = makeLabel("Unknown volume", font: .systemFont(ofSize: 13, weight: .semibold))
+        volumeNameLabel = makeLabel("Unknown volume", font: .systemFont(ofSize: 13.5, weight: .semibold))
         formatBadge = BadgePillView(text: "")
         formatBadge.isHidden = true
         locationBadge = BadgePillView(text: "")
@@ -1569,7 +1572,8 @@ final class DiskDetailView: NSView {
         ioChart.secondaryLabel = "Write"
         ioChart.spanLabel = "2m"
         ioChart.accessibilityBaseLabel = "Disk I/O history, all physical drives"
-        ioTitleLabel = makeSectionTitle("Live activity · all physical drives")
+        ioTitleLabel = makeSectionTitle("Live activity")
+        ioTitleLabel.setAccessibilityLabel("Live activity, all physical drives")
 
         let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "N/A", width: width)
         sessionIOLabel = sessLbl
@@ -1670,15 +1674,24 @@ final class DiskDetailView: NSView {
         writeRateLabel.setText(m.diskIORateAvailable ? formatRate(m.diskWriteBps) : "N/A")
         let ioReason = diskIOUnavailableLabel(m.diskIOUnavailableReason)
         if m.diskIORateAvailable {
-            ioTitleLabel.setText("Live activity · all physical drives")
+            // Visible title stays short; the all-drives scope lives
+            // in the accessibility label, the chart's base label,
+            // and the Session (all drives) row below.
+            ioTitleLabel.setText("Live activity")
+            ioTitleLabel.setAccessibilityLabelIfChanged(
+                "Live activity, all physical drives")
             readRateLabel.setToolTipIfChanged(nil)
             writeRateLabel.setToolTipIfChanged(nil)
         } else if m.diskIOAvailable {
-            ioTitleLabel.setText("All drives · rate N/A (\(ioReason))")
+            ioTitleLabel.setText("Live activity · rate N/A")
+            ioTitleLabel.setAccessibilityLabelIfChanged(
+                "Live activity, all physical drives, rate unavailable: \(ioReason)")
             readRateLabel.setToolTipIfChanged("Rate unavailable: \(ioReason)")
             writeRateLabel.setToolTipIfChanged(readRateLabel.toolTip)
         } else {
-            ioTitleLabel.setText("Live activity unavailable (\(ioReason))")
+            ioTitleLabel.setText("Live activity unavailable")
+            ioTitleLabel.setAccessibilityLabelIfChanged(
+                "Live activity unavailable: \(ioReason)")
             readRateLabel.setToolTipIfChanged("Disk I/O unavailable: \(ioReason)")
             writeRateLabel.setToolTipIfChanged(readRateLabel.toolTip)
         }
@@ -1688,9 +1701,20 @@ final class DiskDetailView: NSView {
             : "Unavailable (\(ioReason))")
 
         let model = m.smartModelText
-        smartTitleLabel.setText(model.isEmpty
+        // Short visible title: model suffix only (APPLE SSD prefix
+        // dropped). Full scope + model stay in the accessibility
+        // label and tooltip.
+        let shortModel = model.hasPrefix("APPLE SSD ")
+            ? String(model.dropFirst("APPLE SSD ".count)) : model
+        smartTitleLabel.setText(shortModel.isEmpty
             ? "SMART · Internal SSD"
-            : "SMART · Internal SSD · \(model.count > 28 ? String(model.prefix(27)) + "…" : model)")
+            : "SMART · \(shortModel.count > 20 ? String(shortModel.prefix(19)) + "…" : shortModel)")
+        smartTitleLabel.setAccessibilityLabelIfChanged(model.isEmpty
+            ? "SMART, internal SSD"
+            : "SMART, internal SSD, \(model)")
+        smartTitleLabel.setToolTipIfChanged(model.isEmpty
+            ? "SMART is bound to the internal SSD only"
+            : "Internal SSD · \(model)")
         if m.hasSmart {
             smartStatusLabel.setToolTipIfChanged(nil)
             if m.smartStatusOK {
@@ -1770,7 +1794,7 @@ final class PowerDetailView: NSView {
         systemTitleLabel = makeLabel("Power", font: .systemFont(ofSize: 13.5, weight: .semibold))
         historyLabel = makeLabel("History \u{00B7} unavailable",
                                  font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)
-        systemValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 16, weight: .bold))
+        systemValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 14.5, weight: .bold))
         systemValueLabel.alignment = .right
 
         powerChart = SparklineView()
