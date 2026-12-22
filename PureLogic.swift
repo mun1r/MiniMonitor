@@ -164,9 +164,9 @@ private func tempUnavailableDetail(validCount: Int32,
                                  spoken: "unavailable")
     }
     return ThermalDetailText(
-        visible: "too few sensors \(validCount)/\(expectedCount)",
-        spoken: "unavailable, too few sensors "
-            + "(\(validCount) of \(expectedCount))")
+        visible: "Insufficient data",
+        spoken: "unavailable; insufficient sensor data "
+            + "(\(validCount) of \(expectedCount) sensors)")
 }
 
 func hotspotThermalDetail(available: Bool,
