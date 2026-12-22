@@ -10,7 +10,9 @@
   ring. Unavailable addresses are disabled static text that
   cannot be focused or copied, and "Copied" feedback shows only
   after the pasteboard write provably landed; a failed write
-  shows "Copy failed" instead.
+  shows "Copy failed" instead. The address installs no hover
+  tracking area, so hovering it runs no app code beyond the
+  tooltip and cannot disturb window or keyboard focus.
 
 - Adapter power `PD0R` fallback verified on this Mac16,10: a
   2026-12-22 idle/load/cooldown probe found `PD0R` byte-identical to

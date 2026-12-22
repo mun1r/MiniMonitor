@@ -548,6 +548,10 @@ private final class CopyIPControl: PressableView {
         showsRestingBackground = false
         showsHoverBackground = false
         usesPointingHandCursor = false
+        // No hover tracking area: hovering the address must not
+        // run app code or disturb window/first-responder focus;
+        // only AppKit's tooltip appears, as in the original.
+        tracksHover = false
         clearsHoverOnActivate = false
         isPressEnabled = false
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -913,16 +917,25 @@ final class NetworkDetailView: NSView {
             control.label.setText(displayText)
             control.label.setColor(.labelColor)
         }
-        control.toolTip = hasIP ? "Click to copy \(ip)" : nil
+        // Write only on change: rewriting the tooltip or
+        // accessibility strings on every refresh tick while the
+        // cursor hovers the address churns AppKit's tooltip and
+        // accessibility machinery for no visible reason.
+        let newToolTip = hasIP ? "Click to copy \(ip)" : nil
+        if control.toolTip != newToolTip {
+            control.toolTip = newToolTip
+        }
         if hasIP {
-            control.setAccessibilityLabel("Copy \(interfaceName) IPv4 address")
-            control.setAccessibilityHelp("Copies \(ip) to the clipboard")
+            control.setAccessibilityLabelIfChanged(
+                "Copy \(interfaceName) IPv4 address")
+            control.setAccessibilityHelpIfChanged(
+                "Copies \(ip) to the clipboard")
             if !showingFeedback {
                 control.setAccessibilityValueIfChanged(ip)
             }
         } else {
-            control.setAccessibilityLabel(unavailableLabel)
-            control.setAccessibilityHelp(nil)
+            control.setAccessibilityLabelIfChanged(unavailableLabel)
+            control.setAccessibilityHelpIfChanged(nil)
             if !showingFeedback {
                 control.setAccessibilityValueIfChanged(unavailableLabel)
             }

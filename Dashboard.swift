@@ -799,6 +799,27 @@ class PressableView: NSView {
     var usesPointingHandCursor = true {
         didSet { window?.invalidateCursorRects(for: self) }
     }
+    /// IPv4 copy opts out of hover tracking entirely: with no
+    /// tracking area installed, hovering the plain address text
+    /// runs no app code (only AppKit's tooltip, as before) and
+    /// cannot disturb first responder, key/main window, or the
+    /// focus ring. Overview rows keep hover tracking.
+    var tracksHover = true {
+        didSet {
+            guard tracksHover != oldValue else { return }
+            if tracksHover {
+                updateTrackingAreas()
+            } else {
+                isHovering = false
+                isPressed = false
+                if let hoverArea {
+                    removeTrackingArea(hoverArea)
+                    self.hoverArea = nil
+                }
+                updateHoverBackground()
+            }
+        }
+    }
     /// Disabled pressables are plain static text: not focusable, no
     /// pointing-hand cursor, no hover/resting background, no
     /// activation. Used by IPv4 copy when no address is available,
@@ -821,6 +842,8 @@ class PressableView: NSView {
     private var isHovering = false
     private var isPressed = false
     private var lastAccessibilityValue: String?
+    private var lastAccessibilityLabel: String?
+    private var lastAccessibilityHelp: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -847,6 +870,20 @@ class PressableView: NSView {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
         setAccessibilityValue(value)
+    }
+
+    /// Refresh ticks must not rewrite unchanged accessibility
+    /// strings under the cursor; only real changes are written.
+    func setAccessibilityLabelIfChanged(_ label: String) {
+        guard label != lastAccessibilityLabel else { return }
+        lastAccessibilityLabel = label
+        setAccessibilityLabel(label)
+    }
+
+    func setAccessibilityHelpIfChanged(_ help: String?) {
+        guard help != lastAccessibilityHelp else { return }
+        lastAccessibilityHelp = help
+        setAccessibilityHelp(help)
     }
 
     @discardableResult
@@ -947,7 +984,11 @@ class PressableView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
+        if let hoverArea {
+            removeTrackingArea(hoverArea)
+            self.hoverArea = nil
+        }
+        guard tracksHover else { return }
         var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
         if isCursorInside() { options.insert(.assumeInside) }
         let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
@@ -962,12 +1003,13 @@ class PressableView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isPressEnabled else { return }
+        guard tracksHover, isPressEnabled else { return }
         isHovering = true
         updateHoverBackground()
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard tracksHover else { return }
         isHovering = false
         isPressed = false
         updateHoverBackground()
@@ -976,7 +1018,9 @@ class PressableView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
+            if tracksHover {
+                DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
+            }
         } else if isHovering {
             isHovering = false
             isPressed = false
@@ -991,6 +1035,7 @@ class PressableView: NSView {
     }
 
     private func syncHoverWithCursor() {
+        guard tracksHover else { return }
         let hovering = isPressEnabled && isCursorInside()
         if hovering != isHovering {
             isHovering = hovering
