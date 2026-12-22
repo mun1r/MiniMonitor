@@ -87,10 +87,15 @@ build output and a build never dirties the working tree.
   Apple's `ProcessInfo.ThermalState` (nominal neutral, fair amber,
   serious/critical red; unavailable secondary neutral), because Apple
   publishes no warning/hot watt thresholds for this machine. The
-  SoC breakdown (package + CPU/GPU/ANE/DRAM) and adapter power (SMC `PDTR`) are shown
-  separately on the Power detail page; the adapter reads "Plugged in"
-  only when a positive `PDTR` value proves it, otherwise "Power
-  unavailable" (a missing reading says nothing about the plug). The
+  SoC breakdown (package + CPU/GPU/ANE/DRAM) and adapter power (SMC
+  `PDTR`, with `PD0R` as fallback) are shown separately on the Power
+  detail page; the adapter reads "Plugged in" only when a positive
+  `PDTR`/`PD0R` value proves it, otherwise "Power unavailable" (a
+  missing reading says nothing about the plug). A 2026-12-22 probe on
+  this Mac16,10 found `PD0R` byte-identical to `PDTR` in every
+  idle/load/cooldown sample (ratio 1.000; idle median 3.557 W, load
+  median 12.470 W), so the fallback aliases the same rail and may not
+  help if their shared source fails. The
   power history chart locks to one labeled source (System preferred),
   pushes a point only on actual power updates (about every 5 s with
   the popover open, 6 s in background, so 60 points span roughly
@@ -216,6 +221,7 @@ build output and a build never dirties the working tree.
   icons by default. If MiniMonitor is running but its icon does not appear,
   enable MiniMonitor there.
 - In the **Network** detail page, clicking an Ethernet or Wi-Fi IPv4 address
-  copies it to the clipboard. Adapter power reads SMC `PDTR` with `PD0R`
-  (DC In Rail Power) as fallback.
+  copies it to the clipboard. Adapter power reads SMC `PDTR` with
+  `PD0R` as fallback; on this Mac16,10 the two keys alias the same
+  rail (probed byte-identical, 2026-12-22).
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.

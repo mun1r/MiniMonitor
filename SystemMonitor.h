@@ -303,9 +303,13 @@ const char *mm_power_source_label(int source);
 // points span roughly 5-6 minutes, not the 2 minutes of the 2 s charts.
 const char *mm_power_history_label(int source);
 // Adapter sublabel: a positive PDTR reading proves the adapter is
-// delivering power; a missing reading proves nothing about the plug on
-// this battery-less Mac mini, so it must not claim "Plugged in" (or
-// "unplugged").
+// delivering power; PD0R is an equivalent fallback on this Mac16,10
+// (2026-12-22 probe: raw bytes and values identical to PDTR in every
+// idle/load/cooldown sample, ratio 1.000 throughout), so a positive
+// PD0R proves the same. Because the two keys alias one rail, the
+// fallback may not help if their shared source fails. A missing
+// reading proves nothing about the plug on this battery-less Mac
+// mini, so it must not claim "Plugged in" (or "unplugged").
 const char *mm_adapter_power_label(bool has_adapter_power);
 
 // Power-history source lock/relock state (pure logic, unit-tested).

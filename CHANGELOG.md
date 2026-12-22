@@ -2,6 +2,14 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Adapter power `PD0R` fallback verified on this Mac16,10: a
+  2026-12-22 idle/load/cooldown probe found `PD0R` byte-identical to
+  `PDTR` in every sample (ratio 1.000 throughout; idle median
+  3.557 W, load median 12.470 W), so it aliases the same adapter
+  rail. The fallback only helps if the `PDTR` key itself fails to
+  read; a shared-source failure likely takes both keys down. No
+  behavior change — comments and docs now record the measurement.
+
 - Power detail Thermal temperatures are one-line rows on the exact
   SoC-breakdown grid (same label/value fonts, spacing, and right
   value column): a small dim middle column names the representative
