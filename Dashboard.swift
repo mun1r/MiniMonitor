@@ -647,32 +647,35 @@ final class DashboardViewController: NSViewController {
             break
         }
 
-        // CPU (temperature = hotter P/E cluster hotspot, smoothed)
-        let cpuText: String
-        if !m.cpuAvailable {
-            cpuText = "N/A"
-        } else if let temp = m.cpuHotspotTempC {
-            cpuText = format("%.0f%% · %.0f °C", m.cpuUsage, temp)
-        } else {
-            cpuText = format("%.0f%%", m.cpuUsage)
-        }
+        // CPU (temperature = hotter P/E cluster hotspot, smoothed).
+        // Keep the metric shape stable when temperature sensors are
+        // unavailable: utilization remains visible and temperature is
+        // explicitly N/A instead of silently disappearing.
+        let cpuText = overviewUtilizationText(
+            available: m.cpuAvailable, usage: m.cpuUsage,
+            temperatureCelsius: m.cpuHotspotTempC)
         cpuValueLabel.setText(cpuText)
+        cpuValueLabel.setToolTipIfChanged(
+            !m.cpuAvailable ? "CPU counters unavailable"
+            : m.cpuHotspotTempC == nil ? "CPU temperature unavailable" : nil)
         cpuChart.update(values: m.cpuPoints)
 
-        // GPU
-        let gpuText: String
+        // GPU follows the same utilization + temperature presentation.
+        let gpuText = overviewUtilizationText(
+            available: m.gpuAvailable, usage: m.gpuUsage,
+            temperatureCelsius: m.gpuHotspot.available
+                ? m.gpuHotspot.celsius : nil)
         if m.gpuAvailable {
-            gpuText = m.gpuHotspot.available
-                ? format("%.0f%% · %.0f °C", m.gpuUsage, m.gpuHotspot.celsius)
-                : format("%.0f%%", m.gpuUsage)
             gpuValueLabel.setText(gpuText)
             gpuValueLabel.setColor(.labelColor)
+            gpuValueLabel.setToolTipIfChanged(
+                m.gpuHotspot.available ? nil : "GPU temperature unavailable")
             if gpuChart.isHidden { gpuChart.isHidden = false }
             gpuChart.update(values: m.gpuPoints)
         } else {
-            gpuText = "N/A"
             gpuValueLabel.setText(gpuText)
             gpuValueLabel.setColor(Theme.secondaryText)
+            gpuValueLabel.setToolTipIfChanged("GPU utilization unavailable")
             if !gpuChart.isHidden { gpuChart.isHidden = true }
         }
 
@@ -750,7 +753,7 @@ final class DashboardViewController: NSViewController {
         powerValueLabel.setText(overviewPowerText(
             available: power.available,
             sourceLabel: power.label,
-            wattsText: format("%.1fW", power.watts),
+            wattsText: format("%.1f W", power.watts),
             thermalRawValue: thermalState.rawValue,
             thermalLabel: thermal.label))
         // Non-nominal thermal colors the whole value (the label is
