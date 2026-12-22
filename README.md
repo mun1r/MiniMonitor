@@ -13,9 +13,8 @@ the last detail page (sleep clears the restore). The header (Back/title)
 and footer (Activity Monitor/Quit) stay visible while only the page body
 scrolls on short displays.
 
-- **System:** CPU P/E hotspot, GPU hotspot and SoC/PMU die temperature
-  cards (plus SSD temperature), full-width CPU/GPU/memory charts,
-  memory breakdown, uptime.
+- **System:** full-width CPU/GPU/memory charts, memory breakdown,
+  uptime.
 - **Network:** download/upload chart, session totals, Ethernet + Wi-Fi
   addresses (both shown at once when both are connected), and a built-in
   speed test using macOS `networkQuality` (result labeled with the
@@ -27,7 +26,9 @@ scrolls on short displays.
   temperature, wear remaining, available spare, media errors, cycles,
   power-on hours).
 - **Power:** labeled System/SoC headline power with source-labeled
-  history chart, SoC breakdown, adapter power, fan and thermal state.
+  history chart, SoC breakdown, adapter power, and a compact Thermal
+  section (CPU P/E hotspot, GPU hotspot, SoC/PMU die, and SSD
+  temperatures with hover detail, fan speed, and thermal state).
 
 ## Build
 

@@ -161,7 +161,7 @@ final class DashboardViewController: NSViewController {
         // clickable section (one chevron, not three).
         systemSection.showsRestingBackground = true
         systemSection.setAccessibilityLabel("System details")
-        systemSection.setAccessibilityHelp("Opens CPU, GPU, memory, and temperature details")
+        systemSection.setAccessibilityHelp("Opens CPU, GPU, and memory details")
         systemSection.setAccessibilityValue("CPU, GPU, and memory status unavailable")
 
         // 2: One-line Network row (live rates; Eth/Wi-Fi summary is on
@@ -222,7 +222,7 @@ final class DashboardViewController: NSViewController {
             self?.showPage(.power)
         }
         powerSection.setAccessibilityLabel("Power details")
-        powerSection.setAccessibilityHelp("Opens power, fan, and thermal details")
+        powerSection.setAccessibilityHelp("Opens power, temperatures, fan, and thermal details")
         powerSection.setAccessibilityValueIfChanged("Power status unavailable")
 
         // Footer

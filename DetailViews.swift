@@ -23,50 +23,6 @@ enum DetailPage: Equatable {
 
 // MARK: - Shared detail card & key-value builders
 
-private final class CardView: NSView {
-    private var accessibilityObserver: NSObjectProtocol?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        updateColors()
-        accessibilityObserver = NSWorkspace.shared.notificationCenter
-            .addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-                         object: nil, queue: .main) { [weak self] _ in
-                self?.updateColors()
-            }
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        updateColors()
-    }
-
-    deinit {
-        if let accessibilityObserver {
-            NSWorkspace.shared.notificationCenter
-                .removeObserver(accessibilityObserver)
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateColors()
-    }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(
-                Theme.contrastAlpha(normal: 0.05, increased: 0.11)).cgColor
-            layer?.borderWidth = Theme.increaseContrast ? 1 : 0
-            layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.35).cgColor
-        }
-    }
-}
-
 private final class BadgePillView: NSView {
     private var accessibilityObserver: NSObjectProtocol?
     let label: NSTextField
@@ -135,36 +91,8 @@ private func makeKeyValueRow(key: String, value: String, width: CGFloat) -> (NSS
     return (row, valLabel)
 }
 
-private func makeTempCard(icon: String, title: String, width: CGFloat)
-    -> (CardView, NSTextField, NSTextField) {
-    let card = CardView()
-    card.translatesAutoresizingMaskIntoConstraints = false
-    let header = makeStack(
-        [Symbol.iconView(name: icon, color: Theme.secondaryText, size: 11.5),
-         makeLabel(title, font: .systemFont(ofSize: 11, weight: .medium), color: Theme.secondaryText)],
-        orientation: .horizontal, alignment: .centerY, spacing: 4)
-    let valueLabel = makeLabel("-- °C", font: .monospacedDigitSystemFont(ofSize: 17, weight: .bold))
-    let subLabel = makeLabel("--", font: .monospacedDigitSystemFont(ofSize: 9.5, weight: .regular),
-                             color: Theme.secondaryText)
-    let stack = makeStack([header, valueLabel, subLabel],
-                          orientation: .vertical, alignment: .centerX, spacing: 2)
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(stack)
-    NSLayoutConstraint.activate([
-        card.widthAnchor.constraint(equalToConstant: width),
-        stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
-        stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
-        stack.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 6),
-        stack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -6),
-        stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-    ])
-    card.setAccessibilityLabel(title)
-    subLabel.toolTip = "med = representative-tier median · peak = raw hotspot peak"
-    return (card, valueLabel, subLabel)
-}
-
-/// Sublabel for a hotspot card: representative-tier median plus the raw
-/// (unsmoothed) hotspot peak, or the fallback source when the primary
+/// Detail tooltip text for a hotspot row: representative-tier median plus the
+/// raw (unsmoothed) hotspot peak, or the fallback source when the primary
 /// tier is unavailable. Source ids are MM_TEMP_SOURCE_* from the sampler.
 private func hotspotSublabel(reading: MMTempReading, representative: MMTempReading,
                              fallbackText: String, lastText: String) -> String {
@@ -182,18 +110,9 @@ private func hotspotSublabel(reading: MMTempReading, representative: MMTempReadi
     return "\(median) · peak \(format("%.0f°", reading.rawCelsius))"
 }
 
-// MARK: - 1. System detail view (temperatures, charts, Memory breakdown, Uptime)
+// MARK: - 1. System detail view (charts, Memory breakdown, Uptime)
 
 final class SystemDetailView: NSView {
-    private let pTempLabel: NSTextField
-    private let pTempSubLabel: NSTextField
-    private let eTempLabel: NSTextField
-    private let eTempSubLabel: NSTextField
-    private let gpuTempLabel: NSTextField
-    private let gpuTempSubLabel: NSTextField
-    private let socTempLabel: NSTextField
-    private let socTempSubLabel: NSTextField
-    private let ssdTempLabel: NSTextField
     private let cpuBar: PillBarView
     private let cpuPctLabel: NSTextField
     private let cpuChart: SparklineView
@@ -211,22 +130,6 @@ final class SystemDetailView: NSView {
     private let uptimeLabel: NSTextField
 
     init(width: CGFloat) {
-        let cardWidth = floor((width - 8) / 2)
-        let (pCard, pTemp, pSub) = makeTempCard(icon: "cpu", title: "CPU P hotspot", width: cardWidth)
-        let (eCard, eTemp, eSub) = makeTempCard(icon: "cpu", title: "CPU E hotspot", width: cardWidth)
-        let (gpuCard, gpuTemp, gpuSub) = makeTempCard(icon: "cube", title: "GPU hotspot", width: cardWidth)
-        let (socCard, socTemp, socSub) = makeTempCard(icon: "square.stack.3d.up", title: "SoC/PMU die", width: cardWidth)
-        pTempLabel = pTemp
-        pTempSubLabel = pSub
-        eTempLabel = eTemp
-        eTempSubLabel = eSub
-        gpuTempLabel = gpuTemp
-        gpuTempSubLabel = gpuSub
-        socTempLabel = socTemp
-        socTempSubLabel = socSub
-        let (ssdRow, ssdLbl) = makeKeyValueRow(key: "SSD", value: "-- °C", width: width)
-        ssdTempLabel = ssdLbl
-
         cpuBar = PillBarView()
         cpuBar.fillColor = Theme.cpu
         cpuBar.setAccessibilityLabel("CPU utilization")
@@ -275,11 +178,6 @@ final class SystemDetailView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        let tempTitle = makeLabel("Temperatures", font: .systemFont(ofSize: 11, weight: .semibold),
-                                  color: Theme.secondaryText)
-        let tempRow1 = makeStack([pCard, eCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
-        let tempRow2 = makeStack([gpuCard, socCard], orientation: .horizontal, alignment: .centerY, spacing: 8)
-
         let usageTitle = makeRow(
             [makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
                        color: Theme.secondaryText),
@@ -317,8 +215,7 @@ final class SystemDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         let stack = makeStack(
-            [tempTitle, tempRow1, tempRow2, ssdRow, makeDetailDivider(width: width),
-             usageTitle, cpuBarRow, cpuChart, gpuBarRow, gpuChart, makeDetailDivider(width: width),
+            [usageTitle, cpuBarRow, cpuChart, gpuBarRow, gpuChart, makeDetailDivider(width: width),
              memTitle, memTopRow, appRow, wiredRow, compRow, cacheRow, swapRow, memChart,
              makeDetailDivider(width: width), uptimeRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
@@ -331,35 +228,6 @@ final class SystemDetailView: NSView {
     }
 
     func update(with m: MMMonitorSnapshot) {
-        // Honest labels: cluster hotspots (smoothed max), SoC/PMU die
-        // median, SSD median. Unavailable readings show "--", never 0 or
-        // another sensor's value.
-        pTempLabel.setText(m.pCoreHotspot.tempText)
-        pTempSubLabel.setText(hotspotSublabel(
-            reading: m.pCoreHotspot, representative: m.pCoreRepresentative,
-            fallbackText: "TCMz fallback", lastText: "middle-tier median"))
-        eTempLabel.setText(m.eCoreHotspot.tempText)
-        eTempSubLabel.setText(hotspotSublabel(
-            reading: m.eCoreHotspot, representative: m.eCoreRepresentative,
-            fallbackText: "middle-tier median", lastText: "representative median"))
-        gpuTempLabel.setText(m.gpuHotspot.tempText)
-        gpuTempSubLabel.setText(hotspotSublabel(
-            reading: m.gpuHotspot, representative: m.gpuRepresentative,
-            fallbackText: "representative median", lastText: "representative median"))
-        socTempLabel.setText(m.socDie.tempText)
-        socTempSubLabel.setText(!m.socDie.available
-            ? (m.socDie.expectedCount > 0
-                ? "too few sensors (\(m.socDie.validCount)/\(m.socDie.expectedCount))"
-                : "unavailable")
-            : m.socDie.source == MM_TEMP_SOURCE_FALLBACK ? "SMC TPD median"
-            : m.pmu2Die.available ? format("PMU2 die %.0f°", m.pmu2Die.celsius)
-            : "PMU tdie median")
-        ssdTempLabel.setText(m.ssdTemp.available
-            ? m.ssdTemp.tempText
-            : m.ssdTemp.expectedCount > 0
-                ? "-- °C · too few sensors (\(m.ssdTemp.validCount)/\(m.ssdTemp.expectedCount))"
-                : "-- °C · unavailable")
-
         cpuBar.update(progress: m.cpuUsage / 100.0, available: m.cpuAvailable)
         cpuPctLabel.setText(m.cpuAvailable ? format("%.1f%%", m.cpuUsage) : "N/A")
         cpuPctLabel.toolTip = m.cpuAvailable ? nil : "CPU counters unavailable"
@@ -1550,6 +1418,16 @@ final class PowerDetailView: NSView {
     private let adapterIcon: NSImageView
     private let adapterSublabel: NSTextField
     private let adapterValueLabel: NSTextField
+    private let pTempRow: NSStackView
+    private let pTempLabel: NSTextField
+    private let eTempRow: NSStackView
+    private let eTempLabel: NSTextField
+    private let gpuTempRow: NSStackView
+    private let gpuTempLabel: NSTextField
+    private let socTempRow: NSStackView
+    private let socTempLabel: NSTextField
+    private let ssdTempRow: NSStackView
+    private let ssdTempLabel: NSTextField
     private let fanValueLabel: NSTextField
     private let thermalValueLabel: NSTextField
 
@@ -1592,6 +1470,24 @@ final class PowerDetailView: NSView {
         adapterValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
         adapterValueLabel.alignment = .right
 
+        let thermalTitle = makeLabel("Thermal", font: .systemFont(ofSize: 11, weight: .semibold),
+                                     color: Theme.secondaryText)
+        let (pRow, pLbl) = makeKeyValueRow(key: "CPU P hotspot", value: "-- °C", width: width)
+        let (eRow, eLbl) = makeKeyValueRow(key: "CPU E hotspot", value: "-- °C", width: width)
+        let (gRow, gLbl) = makeKeyValueRow(key: "GPU hotspot", value: "-- °C", width: width)
+        let (sRow, sLbl) = makeKeyValueRow(key: "SoC / PMU die", value: "-- °C", width: width)
+        let (ssdRow, ssdLbl) = makeKeyValueRow(key: "SSD", value: "-- °C", width: width)
+        pTempRow = pRow
+        pTempLabel = pLbl
+        eTempRow = eRow
+        eTempLabel = eLbl
+        gpuTempRow = gRow
+        gpuTempLabel = gLbl
+        socTempRow = sRow
+        socTempLabel = sLbl
+        ssdTempRow = ssdRow
+        ssdTempLabel = ssdLbl
+
         let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM", width: width)
         let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure", value: "Unknown", width: width)
         fanValueLabel = fanLbl
@@ -1621,8 +1517,9 @@ final class PowerDetailView: NSView {
             [sysHeader, powerChart, makeDetailDivider(width: width),
              breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow,
              makeDetailDivider(width: width), adapterRow,
-             makeDetailDivider(width: width), fanRow, thermRow],
-            orientation: .vertical, alignment: .leading, spacing: 5.5)
+             makeDetailDivider(width: width),
+             thermalTitle, pRow, eRow, gRow, sRow, ssdRow, fanRow, thermRow],
+            orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
     }
@@ -1684,6 +1581,39 @@ final class PowerDetailView: NSView {
         } else {
             adapterValueLabel.setText("--")
         }
+
+        // Honest temperature rows: smoothed cluster hotspots, SoC/PMU die
+        // median, SSD median. Secondary detail (med · peak, PMU2 die, or
+        // proven unavailability reason) lives in each row's tooltip.
+        func setRowTip(_ row: NSView, _ tip: String) {
+            if row.toolTip != tip { row.toolTip = tip }
+        }
+        pTempLabel.setText(m.pCoreHotspot.tempText)
+        setRowTip(pTempRow, hotspotSublabel(
+            reading: m.pCoreHotspot, representative: m.pCoreRepresentative,
+            fallbackText: "TCMz fallback", lastText: "middle-tier median"))
+        eTempLabel.setText(m.eCoreHotspot.tempText)
+        setRowTip(eTempRow, hotspotSublabel(
+            reading: m.eCoreHotspot, representative: m.eCoreRepresentative,
+            fallbackText: "middle-tier median", lastText: "representative median"))
+        gpuTempLabel.setText(m.gpuHotspot.tempText)
+        setRowTip(gpuTempRow, hotspotSublabel(
+            reading: m.gpuHotspot, representative: m.gpuRepresentative,
+            fallbackText: "representative median", lastText: "representative median"))
+        socTempLabel.setText(m.socDie.tempText)
+        setRowTip(socTempRow, !m.socDie.available
+            ? (m.socDie.expectedCount > 0
+                ? "too few sensors (\(m.socDie.validCount)/\(m.socDie.expectedCount))"
+                : "unavailable")
+            : m.socDie.source == MM_TEMP_SOURCE_FALLBACK ? "SMC TPD median"
+            : m.pmu2Die.available ? format("PMU2 die %.0f°", m.pmu2Die.celsius)
+            : "PMU tdie median")
+        ssdTempLabel.setText(m.ssdTemp.tempText)
+        setRowTip(ssdTempRow, m.ssdTemp.available
+            ? "NAND + TH* sensor median"
+            : m.ssdTemp.expectedCount > 0
+                ? "too few sensors (\(m.ssdTemp.validCount)/\(m.ssdTemp.expectedCount))"
+                : "unavailable")
 
         if m.hasFan {
             fanValueLabel.setText(m.fanMaxRPM > 0
