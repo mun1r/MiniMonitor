@@ -869,7 +869,6 @@ class PressableView: NSView {
     private var isHovering = false
     private var isPressed = false
     private var lastAccessibilityValue: String?
-    private var lastAccessibilityLabel: String?
     private var lastAccessibilityHelp: String?
 
     override init(frame frameRect: NSRect) {
@@ -897,14 +896,6 @@ class PressableView: NSView {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
         setAccessibilityValue(value)
-    }
-
-    /// Refresh ticks must not rewrite unchanged accessibility
-    /// strings under the cursor; only real changes are written.
-    func setAccessibilityLabelIfChanged(_ label: String) {
-        guard label != lastAccessibilityLabel else { return }
-        lastAccessibilityLabel = label
-        setAccessibilityLabel(label)
     }
 
     func setAccessibilityHelpIfChanged(_ help: String?) {

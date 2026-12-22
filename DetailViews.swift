@@ -550,7 +550,6 @@ final class CopyIPControl: NSView {
     private let iconView: NSImageView
     private var feedbackMinLabelWidth: NSLayoutConstraint?
     private var lastAccessibilityValue: String?
-    private var lastAccessibilityLabel: String?
     private var lastAccessibilityHelp: String?
 
     override init(frame frameRect: NSRect) {
@@ -644,12 +643,6 @@ final class CopyIPControl: NSView {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
         setAccessibilityValue(value)
-    }
-
-    func setAccessibilityLabelIfChanged(_ label: String) {
-        guard label != lastAccessibilityLabel else { return }
-        lastAccessibilityLabel = label
-        setAccessibilityLabel(label)
     }
 
     func setAccessibilityHelpIfChanged(_ help: String?) {
