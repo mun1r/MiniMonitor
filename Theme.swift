@@ -23,10 +23,19 @@ enum Theme {
     static let gpu = adaptive(dark: (0.94, 0.34, 0.44), light: (0.84, 0.17, 0.28))     // Coral Red
     static let memory = adaptive(dark: (0.76, 0.30, 0.94), light: (0.58, 0.16, 0.80))  // Vivid Purple
     static let network = adaptive(dark: (0.32, 0.82, 0.93), light: (0.04, 0.56, 0.69)) // Cyan
-    static let storage = adaptive(dark: (0.96, 0.66, 0.26), light: (0.82, 0.47, 0.04)) // Warm Amber
+    /// Storage identity is deliberately slate, not amber: amber is
+    /// reserved for the >=75% warning state (see diskUsageColor), so a
+    /// normally-filled disk never reads as a warning.
+    static let storage = adaptive(dark: (0.62, 0.68, 0.78), light: (0.32, 0.40, 0.52)) // Slate
     static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
     static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
+    // Shared pill geometry: badges, copy rows, and header/footer
+    // buttons all use one radius and resting/hover alpha ladder.
+    static let pillCornerRadius: CGFloat = 6
+    static let pillRestingAlpha: CGFloat = 0.06
+    static let pillHoverAlpha: CGFloat = 0.14
+
     /// Disk usage bar color, shared by the overview and the Disk detail
     /// page so both use the same thresholds and normal-state color.
     static func diskUsageColor(percent: Double) -> NSColor {
@@ -158,6 +167,13 @@ enum Symbol {
 }
 
 // MARK: - Small view builders
+
+/// One section-title token for every detail page (Memory, Local
+/// IPv4, Live activity, SMART, SoC breakdown, Thermal).
+func makeSectionTitle(_ text: String) -> NSTextField {
+    makeLabel(text, font: .systemFont(ofSize: 11, weight: .semibold),
+              color: Theme.secondaryText)
+}
 
 func makeLabel(_ text: String, font: NSFont, color: NSColor = .labelColor) -> NSTextField {
     let label = NSTextField(labelWithString: text)

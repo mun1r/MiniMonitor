@@ -72,11 +72,16 @@ final class DashboardViewController: NSViewController {
         view.needsLayout = true
         view.layoutSubtreeIfNeeded()
         let headerHeight = ceil(headerStack.fittingSize.height)
-        // Measure the visible body stack directly: the scroll view's
-        // document view can retain the previous page's frame height,
-        // which left the short Network page in a tall popover.
-        let visibleBody = currentPage == .overview
-            ? overviewBody : detailContainer
+        // Measure the page's own content view, not the container:
+        // the container can retain the previous (taller) page's
+        // frame height, which left short pages such as Network in
+        // a tall popover with empty space above the footer. Page
+        // changes resize once here; refresh ticks still only grow
+        // the applied height (stablePopoverHeight), so this cannot
+        // reintroduce per-refresh jitter.
+        let visibleBody: NSView? = currentPage == .overview
+            ? overviewBody
+            : detailContainer.arrangedSubviews.first
         visibleBody?.needsLayout = true
         visibleBody?.layoutSubtreeIfNeeded()
         let bodyHeight = ceil(visibleBody?.fittingSize.height ?? 0)
@@ -134,8 +139,8 @@ final class DashboardViewController: NSViewController {
         backButton.isBordered = false
         backButton.imagePosition = .imageLeading
         backButton.font = .systemFont(ofSize: 11.5, weight: .medium)
-        backButton.horizontalPadding = 7
-        backButton.verticalPadding = 3
+        backButton.horizontalPadding = 8
+        backButton.verticalPadding = 4
         backButton.contentTintColor = .labelColor
         backButton.toolTip = "Back to overview (⌘[)"
 
@@ -168,6 +173,8 @@ final class DashboardViewController: NSViewController {
         // Subtle resting background groups CPU/GPU/Memory as one
         // clickable section (one chevron, not three).
         systemSection.showsRestingBackground = true
+        systemSection.restingAlpha = Theme.pillRestingAlpha
+        systemSection.hoverAlpha = 0.11
         systemSection.setAccessibilityLabel("System details")
         systemSection.setAccessibilityHelp("Opens CPU, GPU, and memory details")
         systemSection.setAccessibilityValue("CPU, GPU, and memory status unavailable")
@@ -242,12 +249,16 @@ final class DashboardViewController: NSViewController {
         activityButton.isBordered = false
         activityButton.imagePosition = .imageLeading
         activityButton.font = .systemFont(ofSize: 11.5)
+        activityButton.horizontalPadding = 8
+        activityButton.verticalPadding = 4
         activityButton.contentTintColor = Theme.secondaryText
         activityButton.toolTip = "Open Activity Monitor"
 
         let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
         quitButton.isBordered = false
         quitButton.font = .systemFont(ofSize: 11.5)
+        quitButton.horizontalPadding = 8
+        quitButton.verticalPadding = 4
         quitButton.contentTintColor = Theme.secondaryText
         quitButton.toolTip = "Quit MiniMonitor"
 
@@ -384,6 +395,7 @@ final class DashboardViewController: NSViewController {
 
         let sparkline = SparklineView()
         sparkline.lineColor = color
+        sparkline.showsAreaFill = false
         sparkline.spanLabel = nil
         sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
@@ -652,9 +664,9 @@ final class DashboardViewController: NSViewController {
         if !m.cpuAvailable {
             cpuText = "N/A"
         } else if let temp = m.cpuHotspotTempC {
-            cpuText = format("%.0f%% · %.0f °C", m.cpuUsage, temp)
+            cpuText = "\(percentText(m.cpuUsage, detail: false)) · \(format("%.0f °C", temp))"
         } else {
-            cpuText = format("%.0f%%", m.cpuUsage)
+            cpuText = percentText(m.cpuUsage, detail: false)
         }
         cpuValueLabel.setText(cpuText)
         cpuChart.update(values: m.cpuPoints)
@@ -663,8 +675,8 @@ final class DashboardViewController: NSViewController {
         let gpuText: String
         if m.gpuAvailable {
             gpuText = m.gpuHotspot.available
-                ? format("%.0f%% · %.0f °C", m.gpuUsage, m.gpuHotspot.celsius)
-                : format("%.0f%%", m.gpuUsage)
+                ? "\(percentText(m.gpuUsage, detail: false)) · \(format("%.0f °C", m.gpuHotspot.celsius))"
+                : percentText(m.gpuUsage, detail: false)
             gpuValueLabel.setText(gpuText)
             gpuValueLabel.setColor(.labelColor)
             if gpuChart.isHidden { gpuChart.isHidden = false }
@@ -679,7 +691,8 @@ final class DashboardViewController: NSViewController {
         // Memory
         let pressure = m.memoryPressureText
         memValueLabel.setText(m.memoryAvailable
-            ? format("%.1f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB) : "N/A")
+            ? memoryText(usedGB: m.memoryUsedGB, totalGB: m.memoryTotalGB,
+                         detail: false) : "N/A")
         memValueLabel.setColor(!m.memoryAvailable || pressure == "Unknown"
             ? Theme.secondaryText
             : pressure == "Critical" ? Theme.hot
@@ -750,7 +763,7 @@ final class DashboardViewController: NSViewController {
         powerValueLabel.setText(overviewPowerText(
             available: power.available,
             sourceLabel: power.label,
-            wattsText: format("%.1fW", power.watts),
+            wattsText: wattsText(power.watts),
             thermalRawValue: thermalState.rawValue,
             thermalLabel: thermal.label))
         // Non-nominal thermal colors the whole value (the label is
@@ -766,7 +779,7 @@ final class DashboardViewController: NSViewController {
                                : "fan unavailable"
         powerSection.setAccessibilityValueIfChanged(
             (power.available
-                ? format("%@ %.1f W", power.label, power.watts)
+                ? "\(power.label) \(wattsText(power.watts))"
                 : "Power unavailable, SMC System and SoC package readings unavailable")
                 + ", \(fanText), thermal pressure \(thermal.label)")
     }
@@ -786,8 +799,8 @@ private enum KeyboardFocusVisibility {
 /// VoiceOver stops because the label/value summarize the row.
 class PressableView: NSView {
     var onPress: (() -> Void)?
-    var hoverCornerRadius: CGFloat = 6
-    var hoverAlpha: CGFloat = 0.06
+    var hoverCornerRadius: CGFloat = Theme.pillCornerRadius
+    var hoverAlpha: CGFloat = Theme.pillRestingAlpha
     var showsRestingBackground = false {
         didSet { updateHoverBackground() }
     }
@@ -1085,7 +1098,7 @@ private final class ClickableSectionView: PressableView {
 /// pointing-hand cursor so header/footer actions read as clickable on first open.
 final class HoverButton: NSButton {
     var horizontalPadding: CGFloat = 8
-    var verticalPadding: CGFloat = 3
+    var verticalPadding: CGFloat = 4
     var isActive = false {
         didSet { if isActive != oldValue { updateHoverBackground() } }
     }
@@ -1160,7 +1173,7 @@ final class HoverButton: NSButton {
 
     func refreshFocusRing() {
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Theme.pillCornerRadius
         let showsRing = KeyboardFocusVisibility.isKeyboard
             && window?.firstResponder === self
         layer?.borderWidth = showsRing ? 3 : 0
@@ -1222,7 +1235,7 @@ final class HoverButton: NSButton {
 
     private func updateHoverBackground() {
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Theme.pillCornerRadius
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let color: NSColor
             if isActive {
@@ -1233,8 +1246,10 @@ final class HoverButton: NSButton {
             } else {
                 color = NSColor.labelColor.withAlphaComponent(
                     isHovering
-                        ? Theme.contrastAlpha(normal: 0.14, increased: 0.24)
-                        : Theme.contrastAlpha(normal: 0.06, increased: 0.13))
+                        ? Theme.contrastAlpha(normal: Theme.pillHoverAlpha,
+                                              increased: 0.24)
+                        : Theme.contrastAlpha(normal: Theme.pillRestingAlpha,
+                                              increased: 0.13))
             }
             layer?.backgroundColor = color.cgColor
         }

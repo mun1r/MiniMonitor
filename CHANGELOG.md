@@ -2,15 +2,28 @@
 
 ## 0.4.0 (build 11) — 2026-12-22
 
+- Consistency polish from the Light-mode screenshot review: page
+  changes measure the page's own content (short pages such as
+  Network no longer inherit a taller page's height, while refresh
+  ticks still never shrink the popover); one section-title token
+  and one pill radius/alpha/padding family across badges, copy
+  rows, and header/footer buttons; Speed test uses neutral chrome;
+  overview numbers are integer/one-decimal and detail numbers
+  one/two-decimal with spaced watts everywhere; Storage identity
+  is slate so amber/red mean only the 75%/90% thresholds; chart
+  span labels are one language (`2m`, Power `~5–6m` without a
+  duplicated subtitle span); the System overview group reads as
+  one clickable block; overview sparklines are line-only; and the
+  SoC breakdown names the package remainder as Other SoC.
+
 - Final UI & core cleanup: removed the top-processes drawer and
   `libproc` sampler for a leaner core; moved Temperatures from System
   to Power under a unified Thermal section (`med · now`, left-aligned
   averaging footnote, crisp nominal thermal label); removed the
   redundant `Hardware usage` heading; unified all detail charts with a
-  matching top-right time-span header strip (`2m`, `Live · 2m`,
-  `~5–6m`) and clean left edges without dashed placeholders; aligned
-  `Local IPv4` copy icons to the trailing edge; tinted the `Speed test`
-  button with `Theme.network`; matched Disk Write green (`Theme.good`)
+  matching top-right time-span header strip (`2m`, `~5–6m`) and
+  clean left edges without dashed placeholders; aligned
+  `Local IPv4` copy icons to the trailing edge; matched Disk Write green (`Theme.good`)
   with Network Upload; and unified `-- W` and ` °C` spacing.
 
 - Popover no longer jitters on refresh: the applied height is

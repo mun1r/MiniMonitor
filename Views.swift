@@ -11,6 +11,12 @@ final class SparklineView: NSView {
     var lineColor: NSColor = Theme.cpu {
         didSet { if lineColor !== oldValue { needsDisplay = true } }
     }
+    /// Area gradient under the line. Detail charts keep it; the
+    /// compact overview sparklines turn it off so CPU/GPU/Memory
+    /// read as one line-only family at small size.
+    var showsAreaFill = true {
+        didSet { if showsAreaFill != oldValue { needsDisplay = true } }
+    }
     var autoScale = false {
         didSet { if autoScale != oldValue { needsDisplay = true } }
     }
@@ -213,7 +219,7 @@ final class SparklineView: NSView {
                 let run = Array(segment[runStart...runEnd])
                 let runColor = color(at: run[0].index)
                 var locations: [CGFloat] = [0, 1]
-                if let gradient = CGGradient(
+                if showsAreaFill, let gradient = CGGradient(
                     colorsSpace: Self.sRGB,
                     colors: [runColor.withAlphaComponent(0.28).cgColor,
                              runColor.withAlphaComponent(0).cgColor] as CFArray,
@@ -424,7 +430,7 @@ final class DualSparklineView: NSView {
     var accessibilityBaseLabel = "History" {
         didSet { refreshAccessibilityLabel() }
     }
-    /// Optional time-window label drawn top-right (e.g. "2m", "Live · 2m").
+    /// Optional time-window label drawn top-right (e.g. "2m").
     var spanLabel: String? = "2m" {
         didSet { if spanLabel != oldValue { needsDisplay = true } }
     }

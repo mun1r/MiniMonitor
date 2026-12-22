@@ -82,12 +82,13 @@ build output and a build never dirties the working tree.
   overview and Power detail, so the wattage never switches source
   silently; when SMC is unavailable both fall back to labeled SoC
   package power, and when neither source answers they show
-  unavailable (`Power --W` / `-- W`), never a stale or zero value. Wattage does not determine
+  unavailable (`Power -- W`), never a stale or zero value. Wattage does not determine
   color: the overview/detail Power icon and history chart follow
   Apple's `ProcessInfo.ThermalState` (nominal neutral, fair amber,
   serious/critical red; unavailable secondary neutral), because Apple
   publishes no warning/hot watt thresholds for this machine. The
-  SoC breakdown (package + CPU/GPU/ANE/DRAM) and adapter power (SMC
+  SoC breakdown (package + CPU/GPU/ANE/DRAM + Other SoC, the package
+  remainder outside the named rails) and adapter power (SMC
   `PDTR`, with `PD0R` as fallback) are shown separately on the Power
   detail page; the adapter reads "Plugged in" only when a positive
   `PDTR`/`PD0R` value proves it, otherwise "Power unavailable" (a
