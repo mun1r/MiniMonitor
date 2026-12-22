@@ -454,13 +454,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             || event?.modifierFlags.contains(.control) == true
         if isRightClick {
             if popover.isShown { popover.performClose(nil) }
-            showContextMenu(from: sender)
+            showOptionsMenu(anchoredTo: sender)
         } else {
             togglePopover(sender)
         }
     }
 
-    private func showContextMenu(from button: NSStatusBarButton) {
+    /// The one options menu, shared by the status item's
+    /// right-click and the popover header's gear button so both
+    /// affordances always offer identical items and state.
+    func showOptionsMenu(anchoredTo anchor: NSView) {
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                      action: #selector(togglePopover(_:)), keyEquivalent: "")
@@ -490,8 +493,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
         menu.popUp(positioning: nil,
-                   at: NSPoint(x: 0, y: button.bounds.height + 4),
-                   in: button)
+                   at: NSPoint(x: 0, y: anchor.bounds.height + 4),
+                   in: anchor)
     }
 
     @objc private func toggleMenuBarStyle() {
@@ -640,6 +643,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let viewController = DashboardViewController()
         viewController.onOpenActivityMonitor = { [weak self] in
             self?.openActivityMonitor()
+        }
+        viewController.onOpenOptionsMenu = { [weak self] anchor in
+            self?.showOptionsMenu(anchoredTo: anchor)
         }
         viewController.onLayoutChanged = { [weak self] in
             // Page changes and speed-test row height changes are

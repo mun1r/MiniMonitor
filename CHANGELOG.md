@@ -2,6 +2,18 @@
 
 ## 0.4.0 (build 11) — 2026-12-22
 
+- Small UX/UI polish follow-up: overview sparklines sit directly
+  on the System group background (no card-in-card frame); Storage
+  identity is saturated teal instead of slate so it no longer
+  reads disabled, with amber/red still only the 75%/90%
+  thresholds; Disk section titles are short (`Live activity`,
+  `SMART · <model suffix>`) with full scope/model in accessibility
+  and tooltip; System CPU/GPU/Memory charts show their honest
+  fixed `≤100%` ceiling like the other detail charts; detail
+  headline typography/spacing share one rhythm; and a gear button
+  in the popover header opens the same options menu as the status
+  item's right-click.
+
 - Consistency polish from the Light-mode screenshot review: page
   changes measure the page's own content (short pages such as
   Network no longer inherit a taller page's height, while refresh

@@ -23,10 +23,13 @@ enum Theme {
     static let gpu = adaptive(dark: (0.94, 0.34, 0.44), light: (0.84, 0.17, 0.28))     // Coral Red
     static let memory = adaptive(dark: (0.76, 0.30, 0.94), light: (0.58, 0.16, 0.80))  // Vivid Purple
     static let network = adaptive(dark: (0.32, 0.82, 0.93), light: (0.04, 0.56, 0.69)) // Cyan
-    /// Storage identity is deliberately slate, not amber: amber is
-    /// reserved for the >=75% warning state (see diskUsageColor), so a
+    /// Storage identity is a saturated teal: alive beside the other
+    /// identity colors (not slate/disabled-looking), distinct from
+    /// Network cyan (bluer), good green (yellower), CPU azure, GPU
+    /// coral, and Memory purple. Amber/red stay reserved for the
+    /// >=75%/>=90% warning states (see diskUsageColor), so a
     /// normally-filled disk never reads as a warning.
-    static let storage = adaptive(dark: (0.62, 0.68, 0.78), light: (0.32, 0.40, 0.52)) // Slate
+    static let storage = adaptive(dark: (0.24, 0.84, 0.71), light: (0.02, 0.52, 0.46)) // Teal
     static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
     static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
@@ -133,6 +136,10 @@ extension NSTextField {
 extension NSView {
     func setToolTipIfChanged(_ text: String?) {
         if toolTip != text { toolTip = text }
+    }
+
+    func setAccessibilityLabelIfChanged(_ label: String) {
+        if accessibilityLabel() != label { setAccessibilityLabel(label) }
     }
 }
 
