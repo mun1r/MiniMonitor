@@ -70,9 +70,10 @@ enum Theme {
         let label = mm_thermal_state_label(Int32(state.rawValue))
             .map { String(cString: $0) } ?? "Unknown"
         switch state {
-        case .fair:             return (label, warn)
+        case .nominal:            return (label, .labelColor)
+        case .fair:               return (label, warn)
         case .serious, .critical: return (label, hot)
-        default:                return (label, secondaryText)
+        default:                  return (label, secondaryText)
         }
     }
 

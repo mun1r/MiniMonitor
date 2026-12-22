@@ -164,7 +164,7 @@ final class SystemDetailView: NSView {
         cpuPctLabel.alignment = .right
         cpuChart = SparklineView()
         cpuChart.lineColor = Theme.cpu
-        cpuChart.showSpanBadge = false
+        cpuChart.spanLabel = "2m"
         cpuChart.setAccessibilityLabel("CPU history")
 
         gpuBar = PillBarView()
@@ -175,7 +175,7 @@ final class SystemDetailView: NSView {
         gpuPctLabel.alignment = .right
         gpuChart = SparklineView()
         gpuChart.lineColor = Theme.gpu
-        gpuChart.showSpanBadge = false
+        gpuChart.spanLabel = "2m"
         gpuChart.setAccessibilityLabel("GPU history")
 
         pressureBadge = BadgePillView(text: "● Unknown", fontSize: 10, textColor: Theme.secondaryText)
@@ -195,7 +195,7 @@ final class SystemDetailView: NSView {
 
         memChart = SparklineView()
         memChart.lineColor = Theme.memory
-        memChart.showSpanBadge = true
+        memChart.spanLabel = "2m"
         memChart.setAccessibilityLabel("Memory history")
 
         uptimeLabel = makeLabel("Up for --", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
@@ -204,13 +204,8 @@ final class SystemDetailView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        let usageTitle = makeRow(
-            [makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
-                       color: Theme.secondaryText),
-             NSView(),
-             makeLabel("2m", font: .monospacedDigitSystemFont(ofSize: 10, weight: .medium),
-                       color: Theme.secondaryText)],
-            width: width)
+        let usageTitle = makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
+                                   color: Theme.secondaryText)
 
         let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12, weight: .medium))
         cpuLabel.constrain(width: 36)
@@ -556,7 +551,7 @@ final class CopyIPControl: NSView {
         label = makeLabel(
             "-",
             font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        label.alignment = .right
+        label.alignment = .left
         iconView = NSImageView()
         iconView.contentTintColor = Theme.secondaryText
         super.init(frame: frameRect)
@@ -566,8 +561,11 @@ final class CopyIPControl: NSView {
         focusRingType = .none
         label.translatesAutoresizingMaskIntoConstraints = false
         iconView.translatesAutoresizingMaskIntoConstraints = false
-        let stack = makeStack([label, iconView], orientation: .horizontal,
-                              alignment: .centerY, spacing: 5)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let stack = makeStack([label, spacer, iconView], orientation: .horizontal,
+                              alignment: .centerY, spacing: 6)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         // Padding and the glyph's 12pt slot are constant whether
@@ -860,7 +858,7 @@ final class NetworkDetailView: NSView {
         speedButton.isBordered = false
         speedButton.imagePosition = .imageLeading
         speedButton.font = .systemFont(ofSize: 11.5, weight: .medium)
-        speedButton.contentTintColor = .labelColor
+        speedButton.contentTintColor = Theme.network
         speedButton.horizontalPadding = 8
         speedButton.verticalPadding = 4
         speedButton.toolTip = "Run macOS built-in networkQuality speed test"
@@ -900,13 +898,13 @@ final class NetworkDetailView: NSView {
 
         dualChart.constrain(width: width, height: 64)
 
-        // "Local IPv4" title left, address rows stacked
-        // right-aligned; each available address carries the
-        // static copy glyph/background from CopyIPControl.
+        // "Local IPv4" title above full-width address rows with trailing
+        // copy icons so both rows align vertically and never compress.
         let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
-        let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 4)
-        let ipRow = makeRow([ipTitle, NSView(), ipRight], width: width)
-        ipRow.alignment = .top
+        ipEthControl.constrain(width: width)
+        ipWifiControl.constrain(width: width)
+        let ipRow = makeStack([ipTitle, ipEthControl, ipWifiControl],
+                              orientation: .vertical, alignment: .leading, spacing: 4)
 
         let speedRow = makeRow([speedButton, NSView(), speedResultLabel], width: width)
 
@@ -1752,9 +1750,9 @@ final class PowerDetailView: NSView {
         powerChart.autoScaleFloor = 5.0
         powerChart.showScaleLabel = true
         powerChart.scaleLabelFormatter = { format("%.1f W", $0) }
-        // Power points land on the 5-6 s power cadence (~5-6 min span,
-        // named in historyLabel), not the 2 s cadence behind "2m".
-        powerChart.showSpanBadge = false
+        // Power points land on the 5-6 s power cadence (~5-6 min span),
+        // shown in the same top-right chart slot as every other detail chart.
+        powerChart.spanLabel = "~5\u{2013}6m"
         powerChart.setAccessibilityLabel("Power history")
         powerChart.accessibilityValueFormatter = { format("%.1f W", $0) }
         breakdownTitleLabel = makeLabel("SoC breakdown", font: .systemFont(ofSize: 11, weight: .semibold),
@@ -1789,17 +1787,10 @@ final class PowerDetailView: NSView {
             key: "SoC die", fullKey: "SoC / PMU die", width: width)
         let (ssdRow, ssdLbl, ssdDetail) = makeThermalRow(
             key: "SSD", fullKey: "SSD", width: width)
-        // Averaging windows named once, aligned under the context
-        // column (56pt name + 8pt gap), instead of repeated per row.
-        let thermalFootnoteSpacer = NSView()
-        thermalFootnoteSpacer.constrain(width: 56)
-        let thermalFootnoteLabel = makeLabel(
+        // Averaging windows named once, left-aligned with the Thermal rows.
+        let thermalFootnote = makeLabel(
             "Hotspot avg \u{00B7} P 10s \u{00B7} E/GPU 5s",
             font: .systemFont(ofSize: 10), color: Theme.tertiaryText)
-        thermalFootnoteLabel.setAccessibilityElement(false)
-        let thermalFootnote = makeRow(
-            [thermalFootnoteSpacer, thermalFootnoteLabel, NSView()],
-            width: width, spacing: 8)
         thermalFootnote.setAccessibilityElement(false)
         pTempRow = pRow
         pTempLabel = pLbl

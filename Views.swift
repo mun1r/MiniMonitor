@@ -17,8 +17,8 @@ final class SparklineView: NSView {
     var autoScaleFloor = 10_240.0 {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
-    var showSpanBadge = true {
-        didSet { if showSpanBadge != oldValue { needsDisplay = true } }
+    var spanLabel: String? = "2m" {
+        didSet { if spanLabel != oldValue { needsDisplay = true } }
     }
     var showScaleLabel = false {
         didSet { if showScaleLabel != oldValue { needsDisplay = true } }
@@ -261,21 +261,26 @@ final class SparklineView: NSView {
             context.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
         }
 
-        // "2m" span badge drawn on a subtle translucent pill so high curves never obscure it.
-        if showSpanBadge, bounds.height >= 28 {
-            let spanText = "2m" as NSString
+        // Top-right time-span label, matching DualSparklineView's font/position.
+        // When there is no dedicated scale header strip (!drawsScale), draw a
+        // subtle translucent backdrop so high curves never obscure the label.
+        if let span = spanLabel, !span.isEmpty, bounds.height >= 28 {
+            let spanText = span as NSString
             let spanAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
                 .foregroundColor: Theme.secondaryText,
             ]
             let textSize = spanText.size(withAttributes: spanAttrs)
-            let badgeRect = CGRect(x: 3, y: bounds.height - textSize.height - 3,
-                                   width: textSize.width + 5, height: textSize.height + 1)
-            context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(
-                Theme.contrastAlpha(normal: 0.68, increased: 0.92)).cgColor)
-            context.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
-            context.fillPath()
-            spanText.draw(at: CGPoint(x: badgeRect.minX + 2.5, y: badgeRect.minY + 0.5), withAttributes: spanAttrs)
+            let drawOrigin = CGPoint(x: width - textSize.width - 5, y: bounds.height - 13)
+            if !drawsScale {
+                let badgeRect = CGRect(x: drawOrigin.x - 2.5, y: drawOrigin.y - 0.5,
+                                       width: textSize.width + 5, height: textSize.height + 1)
+                context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(
+                    Theme.contrastAlpha(normal: 0.68, increased: 0.92)).cgColor)
+                context.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
+                context.fillPath()
+            }
+            spanText.draw(at: drawOrigin, withAttributes: spanAttrs)
         }
     }
 

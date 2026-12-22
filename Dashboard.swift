@@ -376,7 +376,7 @@ final class DashboardViewController: NSViewController {
 
         let sparkline = SparklineView()
         sparkline.lineColor = color
-        sparkline.showSpanBadge = false
+        sparkline.spanLabel = nil
         sparkline.setAccessibilityLabel("\(title) history")
         sparkline.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -644,7 +644,7 @@ final class DashboardViewController: NSViewController {
         if !m.cpuAvailable {
             cpuText = "N/A"
         } else if let temp = m.cpuHotspotTempC {
-            cpuText = format("%.0f%% · %.0f°C", m.cpuUsage, temp)
+            cpuText = format("%.0f%% · %.0f °C", m.cpuUsage, temp)
         } else {
             cpuText = format("%.0f%%", m.cpuUsage)
         }
@@ -655,7 +655,7 @@ final class DashboardViewController: NSViewController {
         let gpuText: String
         if m.gpuAvailable {
             gpuText = m.gpuHotspot.available
-                ? format("%.0f%% · %.0f°C", m.gpuUsage, m.gpuHotspot.celsius)
+                ? format("%.0f%% · %.0f °C", m.gpuUsage, m.gpuHotspot.celsius)
                 : format("%.0f%%", m.gpuUsage)
             gpuValueLabel.setText(gpuText)
             gpuValueLabel.setColor(.labelColor)
