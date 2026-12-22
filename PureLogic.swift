@@ -145,7 +145,7 @@ func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
 // row, plus the fuller spoken form for the row's accessibility
 // value. The headline hotspot is a trailing mean; its window is
 // named once in the section footnote and spelled out in the spoken
-// form, while the visible column carries median/peak, PMU2,
+// form, while the visible column carries median/now, PMU2,
 // fallback source, or unavailable reason in short form that fits
 // the 286pt popover without reaching the value column. Source raw
 // values match MM_TEMP_SOURCE_* in SystemMonitor.h (none 0,
@@ -201,9 +201,9 @@ func hotspotThermalDetail(available: Bool,
             + format("%.0f°", representativeCelsius)
         : "representative median unavailable"
     return ThermalDetailText(
-        visible: "\(median) · peak \(format("%.0f°", rawCelsius))",
+        visible: "\(median) · now \(format("%.0f°", rawCelsius))",
         spoken: "\(spokenAverage), \(spokenMedian), "
-            + "current raw peak \(format("%.0f°", rawCelsius))")
+            + "current raw maximum \(format("%.0f°", rawCelsius))")
 }
 
 func socThermalDetail(available: Bool,

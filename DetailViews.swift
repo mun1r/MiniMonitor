@@ -100,7 +100,7 @@ private func makeKeyValueRow(key: String, value: String, width: CGFloat)
 /// secondary name, 11.5pt medium tabular value right-aligned in the
 /// watt column, and the parent stack's 4.5pt row rhythm. The only
 /// addition is a small dim context column starting at x=64pt
-/// (56pt name column + 8pt gap) for median/peak, PMU2, fallback
+/// (56pt name column + 8pt gap) for median/now, PMU2, fallback
 /// source, or unavailable reason — visible text, never tooltip-only.
 /// Children are not separate accessibility elements so VoiceOver
 /// reads one row once, under the sensor's full name.
@@ -1927,7 +1927,7 @@ final class PowerDetailView: NSView {
 
         // Honest one-line temperature rows: smoothed cluster
         // hotspots, SoC/PMU die median, SSD median. The visible
-        // middle column names median/peak, PMU2, fallback source, or
+        // middle column names median/now, PMU2, fallback source, or
         // proven unavailability reason; the accessibility value spells
         // out the averaging window and full source, and the tooltip
         // only defines terms.
@@ -1967,7 +1967,7 @@ final class PowerDetailView: NSView {
                                   lastText: "middle-tier median"),
             definition: "Headline is the 10-second trailing average of "
                 + "the P hotspot tier; med is the representative-tier "
-                + "median and peak the current raw (unsmoothed) maximum.")
+                + "median and now the current raw (unsmoothed) maximum.")
         setThermalRow(
             eTempRow, eTempLabel, eTempDetailLabel,
             value: m.eCoreHotspot.tempText,
@@ -1977,7 +1977,7 @@ final class PowerDetailView: NSView {
                                   lastText: "representative median"),
             definition: "Headline is the 5-second trailing average of "
                 + "the E hotspot tier; med is the representative-tier "
-                + "median and peak the current raw (unsmoothed) maximum.")
+                + "median and now the current raw (unsmoothed) maximum.")
         setThermalRow(
             gpuTempRow, gpuTempLabel, gpuTempDetailLabel,
             value: m.gpuHotspot.tempText,
@@ -1987,7 +1987,7 @@ final class PowerDetailView: NSView {
                                   lastText: "representative median"),
             definition: "Headline is the 5-second trailing average of "
                 + "the GPU hotspot tier; med is the representative-tier "
-                + "median and peak the current raw (unsmoothed) maximum.")
+                + "median and now the current raw (unsmoothed) maximum.")
         setThermalRow(
             socTempRow, socTempLabel, socTempDetailLabel,
             value: m.socDie.tempText,

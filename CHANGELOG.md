@@ -2,6 +2,9 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Thermal context reads `med · now` instead of `med · peak`, because the
+  smoothed headline can sit above the current raw maximum.
+
 - Visual polish: "Local IPv4" moves above full-width address rows so the
   link speed is no longer clipped; dashed placeholder lines are removed
   from partially filled charts; the Memory chart's "2m" label moves to
