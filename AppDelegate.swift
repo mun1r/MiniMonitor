@@ -465,8 +465,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// affordances always offer identical items and state.
     func showOptionsMenu(anchoredTo anchor: NSView) {
         let menu = NSMenu()
-        _ = menu.addItem(withTitle: "Open MiniMonitor",
-                     action: #selector(togglePopover(_:)), keyEquivalent: "")
+        if !popover.isShown {
+            _ = menu.addItem(withTitle: "Open MiniMonitor",
+                             action: #selector(togglePopover(_:)), keyEquivalent: "")
+        }
         let modeTitle = "Detailed Menu Bar (Network)"
         let modeItem = menu.addItem(withTitle: modeTitle,
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
