@@ -1537,7 +1537,7 @@ final class DiskDetailView: NSView {
         writeRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
         ioChart = DualSparklineView()
         ioChart.primaryColor = Theme.cpu
-        ioChart.secondaryColor = Theme.gpu
+        ioChart.secondaryColor = Theme.good
         ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
@@ -1592,7 +1592,7 @@ final class DiskDetailView: NSView {
                        orientation: .vertical, alignment: .leading, spacing: 1)],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let writeCol = makeStack(
-            [Symbol.iconView(name: "arrow.up", color: Theme.gpu, size: 12),
+            [Symbol.iconView(name: "arrow.up", color: Theme.good, size: 12),
              makeStack([writeRateLabel,
                         makeLabel("Write", font: .systemFont(ofSize: 10), color: Theme.secondaryText)],
                        orientation: .vertical, alignment: .leading, spacing: 1)],

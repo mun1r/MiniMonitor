@@ -150,7 +150,7 @@ build output and a build never dirties the working tree.
   showing a blank address. Chart ceiling labels are prefixed `≤`
   because they are the scale ceiling, not the peak; the memory chart
   carries an explicit `2m` span badge, and each Thermal temperature
-  row's middle column reads e.g. `med 41° · peak 56°`
+  row's middle column reads e.g. `med 41° · now 56°`
   (representative-tier median · raw hotspot peak; the headline is a
   trailing average, named in the `Hotspot avg · P 10s · E/GPU 5s`
   footnote), with fallback/unavailable reasons visible in place.
@@ -175,7 +175,7 @@ build output and a build never dirties the working tree.
   probing all 1369 SMC keys and 40 IOHID temperature services across
   idle/gpu/disk/cpu phases. CPU P/E and GPU cards show the smoothed
   hotspot tier (SMC `Tp`/`Te`/`Tg`) with the representative-tier
-  median and current raw peak (shown as `peak`) in the row's middle
+  median and current raw peak (shown as `now`) in the row's middle
   column and the averaging window in the section footnote;
   SoC/PMU die is the median of IOHID
   `PMU tdie*` (not a CPU temperature); SSD is the median of NAND + `TH*`.

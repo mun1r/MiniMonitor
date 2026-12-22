@@ -107,10 +107,10 @@ enum PureTests {
                 fallbackText: "TCMz fallback",
                 lastText: "middle-tier median")
               == ThermalDetailText(
-                    visible: "med 41° · peak 56°",
+                    visible: "med 41° · now 56°",
                     spoken: "10-second trailing average, "
                         + "representative median 41°, "
-                        + "current raw peak 56°"),
+                        + "current raw maximum 56°"),
               "thermal P detail")
         check(hotspotThermalDetail(
                 available: true, sourceRawValue: 1, validCount: 9,
@@ -120,10 +120,10 @@ enum PureTests {
                 fallbackText: "representative median",
                 lastText: "representative median")
               == ThermalDetailText(
-                    visible: "med -- · peak 47°",
+                    visible: "med -- · now 47°",
                     spoken: "5-second trailing average, "
                         + "representative median unavailable, "
-                        + "current raw peak 47°"),
+                        + "current raw maximum 47°"),
               "thermal GPU detail median unavailable")
         check(hotspotThermalDetail(
                 available: true, sourceRawValue: 2, validCount: 1,
@@ -294,12 +294,12 @@ enum PureTests {
               "overview power critical visible")
         check(overviewPowerText(available: false, sourceLabel: "Power",
                                 wattsText: "--W", thermalRawValue: 0,
-                                thermalLabel: "Normal") == "--W",
+                                thermalLabel: "Normal") == "-- W",
               "overview power unavailable")
         check(overviewPowerText(available: false, sourceLabel: "Power",
                                 wattsText: "--W", thermalRawValue: 2,
                                 thermalLabel: "Serious")
-              == "--W · Serious",
+              == "-- W · Serious",
               "overview power unavailable serious visible")
 
         // Detailed menu-bar compact rates: 1024-based bands mirroring
