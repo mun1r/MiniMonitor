@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Overview Power value reads `3.2 W`, matching the detail page.
+- Power history subtitle no longer repeats the time span already shown
+  in the chart header.
+- Slightly stronger background for the `APFS` / `Internal` badges.
+
 ## 0.4.0 (build 11) — 2026-12-22
 
 - Final UI & core cleanup: removed the top-processes drawer and

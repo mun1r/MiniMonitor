@@ -750,7 +750,7 @@ final class DashboardViewController: NSViewController {
         powerValueLabel.setText(overviewPowerText(
             available: power.available,
             sourceLabel: power.label,
-            wattsText: format("%.1fW", power.watts),
+            wattsText: format("%.1f W", power.watts),
             thermalRawValue: thermalState.rawValue,
             thermalLabel: thermal.label))
         // Non-nominal thermal colors the whole value (the label is

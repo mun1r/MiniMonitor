@@ -26,7 +26,7 @@ enum DetailPage: Equatable {
 private final class BadgePillView: NSView {
     private var accessibilityObserver: NSObjectProtocol?
     let label: NSTextField
-    var pillColor: NSColor = NSColor.labelColor.withAlphaComponent(0.10) {
+    var pillColor: NSColor = NSColor.labelColor.withAlphaComponent(0.14) {
         didSet { updateColors() }
     }
 

@@ -293,11 +293,11 @@ enum PureTests {
               == "System 9.0W · Critical",
               "overview power critical visible")
         check(overviewPowerText(available: false, sourceLabel: "Power",
-                                wattsText: "--W", thermalRawValue: 0,
+                                wattsText: "-- W", thermalRawValue: 0,
                                 thermalLabel: "Normal") == "-- W",
               "overview power unavailable")
         check(overviewPowerText(available: false, sourceLabel: "Power",
-                                wattsText: "--W", thermalRawValue: 2,
+                                wattsText: "-- W", thermalRawValue: 2,
                                 thermalLabel: "Serious")
               == "-- W · Serious",
               "overview power unavailable serious visible")

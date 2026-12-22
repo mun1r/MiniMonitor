@@ -117,7 +117,7 @@ static void test_power_presentation(void) {
     assert(p.available && p.source == MM_POWER_SOURCE_SYSTEM_SMC);
     assert_near(p.watts, 65.0, 1e-9);
 
-    // History labels name the chart source and its ~5-6 min span.
+    // History labels name the chart source; the chart itself shows the span.
     assert(strstr(mm_power_history_label(MM_POWER_SOURCE_SYSTEM_SMC),
                   "System") != NULL);
     assert(strstr(mm_power_history_label(MM_POWER_SOURCE_SOC_IOREPORT),

@@ -249,9 +249,9 @@ const char *mm_power_source_label(int source) {
 const char *mm_power_history_label(int source) {
     switch (source) {
         case MM_POWER_SOURCE_SYSTEM_SMC:
-            return "History \xC2\xB7 System \xC2\xB7 ~5\xE2\x80\x93" "6 min";
+            return "History \xC2\xB7 System";
         case MM_POWER_SOURCE_SOC_IOREPORT:
-            return "History \xC2\xB7 SoC package \xC2\xB7 ~5\xE2\x80\x93" "6 min";
+            return "History \xC2\xB7 SoC package";
         default:
             return "History \xC2\xB7 unavailable";
     }

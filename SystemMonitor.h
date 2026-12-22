@@ -297,7 +297,7 @@ MMPowerPresentation mm_power_presentation(bool has_smc_system_power,
 // "System" / "SoC" / "Power" (unavailable). Unknown sources map to
 // the unavailable label.
 const char *mm_power_source_label(int source);
-// Visible Power-detail chart label, including its approximate span.
+// Visible Power-detail source label; the chart shows the span.
 // Power points are pushed only on actual power updates (about every
 // 5 s with the popover open, 6 s in background light sampling), so 60
 // points span roughly 5-6 minutes, not the 2 minutes of the 2 s charts.
