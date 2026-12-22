@@ -83,53 +83,55 @@ private func makeDetailDivider(width: CGFloat) -> HairlineView {
     return line
 }
 
-private func makeKeyValueRow(key: String, value: String, width: CGFloat,
-                             emphasized: Bool = false)
+private func makeKeyValueRow(key: String, value: String, width: CGFloat)
     -> (NSStackView, NSTextField) {
-    // Emphasized rows share the Thermal grid: primary-weight label and
-    // value, so Fan/Thermal pressure sit in the same rhythm as the
-    // two-line temperature rows above them.
     let keyLabel = makeLabel(
-        key,
-        font: .systemFont(ofSize: 11.5, weight: emphasized ? .medium : .regular),
-        color: emphasized ? .labelColor : Theme.secondaryText)
+        key, font: .systemFont(ofSize: 11.5),
+        color: Theme.secondaryText)
     let valLabel = makeLabel(
         value,
-        font: .monospacedDigitSystemFont(ofSize: emphasized ? 12 : 11.5,
-                                         weight: emphasized ? .semibold : .medium))
+        font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
     valLabel.alignment = .right
     let row = makeRow([keyLabel, NSView(), valLabel], width: width)
     return (row, valLabel)
 }
 
-/// Two-line Thermal row: a tight left block (primary name, then a
-/// clearly smaller/dimmer context line 1pt under it: averaging window,
-/// median, peak, fallback source, or unavailable reason) with the
-/// tabular value right-aligned and vertically centered on the block.
-/// The context is visible text and the row's accessibility value,
-/// never tooltip-only; the tooltip only adds the full definition.
+/// One-line Thermal row on the exact SoC-breakdown grid: 11.5pt
+/// secondary name, 11.5pt medium tabular value right-aligned in the
+/// watt column, and the parent stack's 4.5pt row rhythm. The only
+/// addition is a small dim context column starting at x=64pt
+/// (56pt name column + 8pt gap) for median/peak, PMU2, fallback
+/// source, or unavailable reason — visible text, never tooltip-only.
 /// Children are not separate accessibility elements so VoiceOver
-/// reads one row once.
-private func makeThermalRow(key: String, width: CGFloat)
+/// reads one row once, under the sensor's full name.
+private func makeThermalRow(key: String, fullKey: String, width: CGFloat)
     -> (NSStackView, NSTextField, NSTextField) {
-    let keyLabel = makeLabel(key, font: .systemFont(ofSize: 11.5, weight: .medium))
-    let valLabel = makeLabel("-- °C",
-                             font: .monospacedDigitSystemFont(ofSize: 12,
-                                                              weight: .semibold))
-    valLabel.alignment = .right
+    let keyLabel = makeLabel(
+        key, font: .systemFont(ofSize: 11.5),
+        color: Theme.secondaryText)
+    keyLabel.constrain(width: 56)
     let detailLabel = makeLabel(
         "unavailable",
-        font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+        font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
         color: Theme.tertiaryText)
-    let leftBlock = makeStack([keyLabel, detailLabel], orientation: .vertical,
-                              alignment: .leading, spacing: 1)
-    let row = makeRow([leftBlock, NSView(), valLabel], width: width)
+    detailLabel.lineBreakMode = .byTruncatingTail
+    detailLabel.setContentCompressionResistancePriority(
+        .defaultLow, for: .horizontal)
+    let valLabel = makeLabel(
+        "-- °C",
+        font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+    valLabel.alignment = .right
+    valLabel.setContentHuggingPriority(.required, for: .horizontal)
+    valLabel.setContentCompressionResistancePriority(
+        .required, for: .horizontal)
+    let row = makeRow([keyLabel, detailLabel, NSView(), valLabel],
+                      width: width, spacing: 8)
     keyLabel.setAccessibilityElement(false)
     valLabel.setAccessibilityElement(false)
     detailLabel.setAccessibilityElement(false)
     row.setAccessibilityElement(true)
     row.setAccessibilityRole(.staticText)
-    row.setAccessibilityLabel(key)
+    row.setAccessibilityLabel(fullKey)
     row.setAccessibilityValue("-- °C, unavailable")
     return (row, valLabel, detailLabel)
 }
@@ -1501,11 +1503,28 @@ final class PowerDetailView: NSView {
 
         let thermalTitle = makeLabel("Thermal", font: .systemFont(ofSize: 11, weight: .semibold),
                                      color: Theme.secondaryText)
-        let (pRow, pLbl, pDetail) = makeThermalRow(key: "CPU P hotspot", width: width)
-        let (eRow, eLbl, eDetail) = makeThermalRow(key: "CPU E hotspot", width: width)
-        let (gRow, gLbl, gDetail) = makeThermalRow(key: "GPU hotspot", width: width)
-        let (sRow, sLbl, sDetail) = makeThermalRow(key: "SoC / PMU die", width: width)
-        let (ssdRow, ssdLbl, ssdDetail) = makeThermalRow(key: "SSD", width: width)
+        let (pRow, pLbl, pDetail) = makeThermalRow(
+            key: "CPU P", fullKey: "CPU P hotspot", width: width)
+        let (eRow, eLbl, eDetail) = makeThermalRow(
+            key: "CPU E", fullKey: "CPU E hotspot", width: width)
+        let (gRow, gLbl, gDetail) = makeThermalRow(
+            key: "GPU", fullKey: "GPU hotspot", width: width)
+        let (sRow, sLbl, sDetail) = makeThermalRow(
+            key: "SoC die", fullKey: "SoC / PMU die", width: width)
+        let (ssdRow, ssdLbl, ssdDetail) = makeThermalRow(
+            key: "SSD", fullKey: "SSD", width: width)
+        // Averaging windows named once, aligned under the context
+        // column (56pt name + 8pt gap), instead of repeated per row.
+        let thermalFootnoteSpacer = NSView()
+        thermalFootnoteSpacer.constrain(width: 56)
+        let thermalFootnoteLabel = makeLabel(
+            "P 10s avg \u{00B7} E/GPU 5s avg",
+            font: .systemFont(ofSize: 10), color: Theme.tertiaryText)
+        thermalFootnoteLabel.setAccessibilityElement(false)
+        let thermalFootnote = makeRow(
+            [thermalFootnoteSpacer, thermalFootnoteLabel, NSView()],
+            width: width, spacing: 8)
+        thermalFootnote.setAccessibilityElement(false)
         pTempRow = pRow
         pTempLabel = pLbl
         pTempDetailLabel = pDetail
@@ -1523,10 +1542,10 @@ final class PowerDetailView: NSView {
         ssdTempDetailLabel = ssdDetail
 
         let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM",
-                                               width: width, emphasized: true)
+                                               width: width)
         let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure",
                                                    value: "Unknown",
-                                                   width: width, emphasized: true)
+                                                   width: width)
         fanValueLabel = fanLbl
         thermalValueLabel = thermLbl
 
@@ -1550,20 +1569,15 @@ final class PowerDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 7)
         let adapterRow = makeRow([adapterLeft, NSView(), adapterValueLabel], width: width)
 
-        // Thermal keeps its own rhythm: 6pt between rows, clearly more
-        // than the 1pt gap inside each two-line row, so each detail
-        // line groups with its name. A wider 10pt gap separates the
-        // temperatures from Fan/Thermal pressure on the same grid.
-        let thermalStack = makeStack(
-            [pRow, eRow, gRow, sRow, ssdRow, fanRow, thermRow],
-            orientation: .vertical, alignment: .leading, spacing: 6)
-        thermalStack.setCustomSpacing(10, after: ssdRow)
+        // One stack, one 4.5pt rhythm: Thermal rows, footnote, Fan,
+        // and Thermal pressure align with SoC breakdown exactly.
         let stack = makeStack(
             [sysHeader, powerChart, makeDetailDivider(width: width),
              breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow,
              makeDetailDivider(width: width), adapterRow,
              makeDetailDivider(width: width),
-             thermalTitle, thermalStack],
+             thermalTitle, pRow, eRow, gRow, sRow, ssdRow,
+             thermalFootnote, fanRow, thermRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
@@ -1627,23 +1641,25 @@ final class PowerDetailView: NSView {
             adapterValueLabel.setText("--")
         }
 
-        // Honest two-line temperature rows: smoothed cluster hotspots,
-        // SoC/PMU die median, SSD median. The visible second line names
-        // the averaging window / median / peak, PMU2, fallback
-        // source, or proven unavailability reason; the same text is the
-        // row's accessibility value, and the tooltip only defines terms.
+        // Honest one-line temperature rows: smoothed cluster
+        // hotspots, SoC/PMU die median, SSD median. The visible
+        // middle column names median/peak, PMU2, fallback source, or
+        // proven unavailability reason; the accessibility value spells
+        // out the averaging window and full source, and the tooltip
+        // only defines terms.
         func setThermalRow(_ row: NSStackView, _ valueLabel: NSTextField,
                            _ detailLabel: NSTextField, value: String,
-                           detail: String, definition: String) {
+                           detail: ThermalDetailText,
+                           definition: String) {
             valueLabel.setText(value)
-            detailLabel.setText(detail)
-            row.setAccessibilityValue("\(value), \(detail)")
+            detailLabel.setText(detail.visible)
+            row.setAccessibilityValue("\(value), \(detail.spoken)")
             if row.toolTip != definition { row.toolTip = definition }
         }
         func hotspotDetail(_ reading: MMTempReading,
                            _ representative: MMTempReading,
                            averageSeconds: Int, fallbackText: String,
-                           lastText: String) -> String {
+                           lastText: String) -> ThermalDetailText {
             hotspotThermalDetail(
                 available: reading.available,
                 sourceRawValue: reading.source,

@@ -2,14 +2,15 @@
 
 ## Unreleased (0.4.0 build 11)
 
-- Power detail Thermal temperatures are two-line rows: the headline
-  value stays right-aligned, and a visible secondary line names the
-  trailing-average window, representative median, and current raw
-  peak for hotspots (`10s avg · med 41° · peak 56°`), PMU2 for
-  SoC/PMU, the NAND + TH source for SSD, or the proven fallback
-  source / too-few-sensors reason when a reading is not primary.
-  The same text is each row's accessibility value; tooltips only
-  define the terms.
+- Power detail Thermal temperatures are one-line rows on the exact
+  SoC-breakdown grid (same label/value fonts, spacing, and right
+  value column): a small dim middle column names the representative
+  median and current raw peak for hotspots (`med 41° · peak 56°`),
+  PMU2 for SoC/PMU, the NAND + TH source for SSD, or the proven
+  fallback source / too-few-sensors reason when a reading is not
+  primary. The trailing-average windows are named once in a
+  `P 10s avg · E/GPU 5s avg` footnote and spelled out in each row's
+  accessibility value; tooltips only define the terms.
 
 - Honest unavailable handling across the sampler: network rates now
   use a per-interface state machine like disk I/O (first sample,

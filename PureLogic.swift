@@ -141,19 +141,32 @@ func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
 
 // MARK: - Thermal detail row text
 //
-// Visible second line under each Power-detail temperature. The
-// headline hotspot is a trailing mean, so the line names the averaging
-// window before the representative median and current raw peak
-// (shown as "peak"); fallback and
-// unavailable states name their proven source/reason instead of
-// hiding in a tooltip. Source raw values match MM_TEMP_SOURCE_* in
-// SystemMonitor.h (none 0, primary 1, fallback 2, last 3).
+// Visible middle column of each one-line Power-detail temperature
+// row, plus the fuller spoken form for the row's accessibility
+// value. The headline hotspot is a trailing mean; its window is
+// named once in the section footnote and spelled out in the spoken
+// form, while the visible column carries median/peak, PMU2,
+// fallback source, or unavailable reason in short form that fits
+// the 286pt popover without reaching the value column. Source raw
+// values match MM_TEMP_SOURCE_* in SystemMonitor.h (none 0,
+// primary 1, fallback 2, last 3).
+
+struct ThermalDetailText: Equatable {
+    let visible: String
+    let spoken: String
+}
 
 private func tempUnavailableDetail(validCount: Int32,
-                                   expectedCount: Int32) -> String {
-    expectedCount > 0
-        ? "unavailable · too few sensors (\(validCount)/\(expectedCount))"
-        : "unavailable"
+                                   expectedCount: Int32)
+    -> ThermalDetailText {
+    guard expectedCount > 0 else {
+        return ThermalDetailText(visible: "unavailable",
+                                 spoken: "unavailable")
+    }
+    return ThermalDetailText(
+        visible: "too few sensors \(validCount)/\(expectedCount)",
+        spoken: "unavailable, too few sensors "
+            + "(\(validCount) of \(expectedCount))")
 }
 
 func hotspotThermalDetail(available: Bool,
@@ -165,17 +178,32 @@ func hotspotThermalDetail(available: Bool,
                           representativeCelsius: Double,
                           rawCelsius: Double,
                           fallbackText: String,
-                          lastText: String) -> String {
+                          lastText: String) -> ThermalDetailText {
     guard available else {
         return tempUnavailableDetail(validCount: validCount,
                                      expectedCount: expectedCount)
     }
-    let average = "\(averageSeconds)s avg"
-    if sourceRawValue == 2 { return "\(average) · \(fallbackText)" }
-    if sourceRawValue == 3 { return "\(average) · \(lastText)" }
+    let spokenAverage = "\(averageSeconds)-second trailing average"
+    if sourceRawValue == 2 {
+        return ThermalDetailText(
+            visible: fallbackText,
+            spoken: "\(spokenAverage), \(fallbackText)")
+    }
+    if sourceRawValue == 3 {
+        return ThermalDetailText(
+            visible: lastText,
+            spoken: "\(spokenAverage), \(lastText)")
+    }
     let median = representativeAvailable
         ? format("med %.0f°", representativeCelsius) : "med --"
-    return "\(average) · \(median) · peak \(format("%.0f°", rawCelsius))"
+    let spokenMedian = representativeAvailable
+        ? "representative median "
+            + format("%.0f°", representativeCelsius)
+        : "representative median unavailable"
+    return ThermalDetailText(
+        visible: "\(median) · peak \(format("%.0f°", rawCelsius))",
+        spoken: "\(spokenAverage), \(spokenMedian), "
+            + "current raw peak \(format("%.0f°", rawCelsius))")
 }
 
 func socThermalDetail(available: Bool,
@@ -184,33 +212,47 @@ func socThermalDetail(available: Bool,
                       expectedCount: Int32,
                       pmu2Available: Bool,
                       pmu2SourceRawValue: Int32,
-                      pmu2Celsius: Double) -> String {
+                      pmu2Celsius: Double) -> ThermalDetailText {
     guard available else {
         return tempUnavailableDetail(validCount: validCount,
                                      expectedCount: expectedCount)
     }
-    let pmu2 = pmu2Available
+    let pmu2Visible = pmu2Available
         ? "PMU2 \(format("%.0f°", pmu2Celsius))"
-            + (pmu2SourceRawValue == 2 ? " · SMC TRD median" : "")
+            + (pmu2SourceRawValue == 2 ? " · TRD fallback" : "")
+        : "PMU2 --"
+    let pmu2Spoken = pmu2Available
+        ? "PMU2 \(format("%.0f°", pmu2Celsius))"
+            + (pmu2SourceRawValue == 2
+               ? ", SMC TRD median fallback" : "")
         : "PMU2 unavailable"
     if sourceRawValue == 2 {
-        return "fallback · SMC TPD median · \(pmu2)"
+        return ThermalDetailText(
+            visible: "TPD fallback · \(pmu2Visible)",
+            spoken: "SMC TPD median fallback, \(pmu2Spoken)")
     }
-    return pmu2
+    return ThermalDetailText(visible: pmu2Visible, spoken: pmu2Spoken)
 }
 
 func ssdThermalDetail(available: Bool,
                       sourceRawValue: Int32,
                       validCount: Int32,
-                      expectedCount: Int32) -> String {
+                      expectedCount: Int32) -> ThermalDetailText {
     guard available else {
         return tempUnavailableDetail(validCount: validCount,
                                      expectedCount: expectedCount)
     }
     switch sourceRawValue {
-    case 2: return "fallback · TH0p"
-    case 3: return "fallback · NAND only"
-    default: return "NAND + TH median"
+    case 2:
+        return ThermalDetailText(visible: "TH0p fallback",
+                                 spoken: "TH0p fallback")
+    case 3:
+        return ThermalDetailText(visible: "NAND only fallback",
+                                 spoken: "NAND only fallback")
+    default:
+        return ThermalDetailText(
+            visible: "NAND + TH",
+            spoken: "median of NAND and SMC TH sensors")
     }
 }
 
