@@ -403,13 +403,6 @@ static void test_formatters_and_labels(void) {
     mm_format_rate(1023.6, buf, sizeof(buf));
     assert(strcmp(buf, "1 KB/s") == 0);
 
-    mm_format_proc_mem(256.0, buf, sizeof(buf));
-    assert(strcmp(buf, "256M") == 0);
-    mm_format_proc_mem(1536.0, buf, sizeof(buf));
-    assert(strcmp(buf, "1.5G") == 0);
-    mm_format_proc_mem(1023.6, buf, sizeof(buf));
-    assert(strcmp(buf, "1.0G") == 0);
-
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureNormal), "Normal") == 0);
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureWarning), "Warning") == 0);
     assert(strcmp(mm_memory_pressure_label(MMMemoryPressureCritical), "Critical") == 0);
@@ -496,8 +489,6 @@ static void test_edge_cases(void) {
     assert(strcmp(buf, "0 B/s") == 0);
     mm_format_rate(NAN, buf, sizeof(buf));
     assert(strcmp(buf, "0 B/s") == 0);
-    mm_format_proc_mem(INFINITY, buf, sizeof(buf));
-    assert(strcmp(buf, "0M") == 0);
     assert(mm_energy_unit_scale("kJ") < 0.0);
     assert(mm_natural_cmp(NULL, NULL) == 0);
     assert(mm_natural_cmp(NULL, "a") < 0);
@@ -542,10 +533,6 @@ static void test_edge_cases(void) {
     assert(strlen(tiny) < sizeof(tiny));
     mm_format_rate(2048.0, NULL, 64);
     mm_format_rate(2048.0, buf, 0);
-    mm_format_proc_mem(-1.0, buf, sizeof(buf));
-    assert(strcmp(buf, "0M") == 0);
-    mm_format_proc_mem(NAN, buf, sizeof(buf));
-    assert(strcmp(buf, "0M") == 0);
 }
 
 static void test_extracted_formatters(void) {

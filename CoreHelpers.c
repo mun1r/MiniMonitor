@@ -521,16 +521,6 @@ void mm_format_bytes(uint64_t bytes, char *buf, size_t len) {
     }
 }
 
-void mm_format_proc_mem(double mb, char *buf, size_t len) {
-    if (!buf || len == 0) return;
-    if (!isfinite(mb) || mb < 0.0) mb = 0.0;
-    if (mb >= 1024.0 * 0.95) {
-        snprintf(buf, len, "%.1fG", mb / 1024.0);
-    } else {
-        snprintf(buf, len, "%.0fM", mb);
-    }
-}
-
 void mm_format_uptime(double seconds, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(seconds) || seconds < 0.0) seconds = 0.0;

@@ -4,11 +4,9 @@ import AppKit
 
 final class DashboardViewController: NSViewController {
     var onOpenActivityMonitor: (() -> Void)?
-    var onProcessesToggled: ((Bool) -> Void)?
     var onPageChanged: ((DetailPage) -> Void)?
     var onLayoutChanged: (() -> Void)?
 
-    private(set) var processesVisible = false
     private(set) var currentPage: DetailPage = .overview
 
     private let innerWidth: CGFloat = 286
@@ -22,7 +20,6 @@ final class DashboardViewController: NSViewController {
     private var detailHeaderLeft: NSStackView!
     private var detailTitleLabel: NSTextField!
     private var backButton: HoverButton!
-    private var listButton: HoverButton!
     private var systemSection: ClickableSectionView!
     private var networkSection: ClickableSectionView!
     private var storageSection: ClickableSectionView!
@@ -54,10 +51,6 @@ final class DashboardViewController: NSViewController {
     private var powerIcon: NSImageView!
     private var powerValueLabel: NSTextField!
 
-    private var processDrawer: NSStackView!
-    private var processStatusLabel: NSTextField!
-    private var cpuRows: [ProcessRow] = []
-    private var ramRows: [ProcessRow] = []
     private var focusModalityMonitor: Any?
     private var focusTransferGeneration = 0
 
@@ -143,23 +136,7 @@ final class DashboardViewController: NSViewController {
                                      orientation: .horizontal, alignment: .centerY, spacing: 8)
         detailHeaderLeft.isHidden = true
 
-        listButton = HoverButton(
-            title: "Processes",
-            image: Symbol.image(name: "list.bullet.rectangle", size: 11.5, weight: .medium) ?? NSImage(),
-            target: self,
-            action: #selector(toggleProcessesClicked))
-        listButton.isBordered = false
-        listButton.imagePosition = .imageLeading
-        listButton.font = .systemFont(ofSize: 11, weight: .medium)
-        listButton.horizontalPadding = 7
-        listButton.verticalPadding = 3
-        listButton.contentTintColor = .labelColor
-        listButton.toolTip = "Show/hide top CPU and memory processes"
-        listButton.setAccessibilityLabel("Top processes")
-        listButton.setAccessibilityHelp("Shows or hides the top CPU and memory processes")
-        updateProcessesToggleAccessibility()
-
-        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), listButton], width: innerWidth)
+        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView()], width: innerWidth)
 
         // 1: Single clickable System section (CPU + GPU + Memory) -> System detail
         // Matches storageSection's 6 pt gap + 8 pt chevron so right edges align vertically.
@@ -248,25 +225,6 @@ final class DashboardViewController: NSViewController {
         powerSection.setAccessibilityHelp("Opens power, fan, and thermal details")
         powerSection.setAccessibilityValueIfChanged("Power status unavailable")
 
-        // Top processes drawer (hidden by default: zero process syscalls)
-        let cpuColumn = processColumn(title: "TOP CPU", context: "Top CPU process", rows: &cpuRows)
-        let ramColumn = processColumn(title: "TOP MEMORY", context: "Top memory process", rows: &ramRows)
-        let processColumns = makeStack([cpuColumn, ramColumn],
-                                       orientation: .horizontal, alignment: .top, spacing: 12)
-        processColumns.distribution = .fillEqually
-        processColumns.translatesAutoresizingMaskIntoConstraints = false
-        processColumns.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
-
-        processStatusLabel = makeLabel(
-            "Your processes · collecting…",
-            font: .systemFont(ofSize: 10, weight: .medium),
-            color: Theme.secondaryText)
-        processStatusLabel.setAccessibilityLabel("Top processes status")
-        processDrawer = makeStack(
-            [makeDivider(), processStatusLabel, processColumns],
-            orientation: .vertical, alignment: .leading, spacing: 5)
-        processDrawer.isHidden = true
-
         // Footer
         let activityButton = HoverButton(
             title: "Activity Monitor",
@@ -292,8 +250,7 @@ final class DashboardViewController: NSViewController {
             [systemSection,
              makeDivider(), networkSection,
              makeDivider(), storageSection,
-             makeDivider(), powerSection,
-             processDrawer],
+             makeDivider(), powerSection],
             orientation: .vertical, alignment: .leading, spacing: 4)
         overviewBody.translatesAutoresizingMaskIntoConstraints = false
 
@@ -301,7 +258,7 @@ final class DashboardViewController: NSViewController {
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         detailContainer.isHidden = true
 
-        // Sticky chrome: header (Back/title/Processes) and footer
+        // Sticky chrome: header (Back/title) and footer
         // (Activity Monitor/Quit) live outside the scroll view so they
         // remain visible on short displays; only the page body scrolls.
         // Spacing/padding match the former single-scroll layout, so the
@@ -433,24 +390,6 @@ final class DashboardViewController: NSViewController {
         return makeRow([left, NSView(), sparkline], width: width)
     }
 
-    private func processColumn(title: String, context: String, rows: inout [ProcessRow]) -> NSStackView {
-        let header = makeLabel(title, font: .systemFont(ofSize: 10, weight: .bold),
-                               color: Theme.secondaryText)
-        let column = makeStack([header], orientation: .vertical, alignment: .leading, spacing: 2.5)
-        column.translatesAutoresizingMaskIntoConstraints = false
-
-        rows = (0..<5).map { _ in
-            let row = ProcessRow(context: context)
-            row.view.onPress = { [weak self] in self?.activityMonitorClicked() }
-            return row
-        }
-        for row in rows {
-            column.addArrangedSubview(row.view)
-            row.view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        }
-        return column
-    }
-
     // MARK: Actions & Navigation
 
     override func viewDidAppear() {
@@ -458,17 +397,16 @@ final class DashboardViewController: NSViewController {
         // Opening the popover with the mouse must not leave a blue focus
         // box on AppKit's initial first responder. Start with no control
         // focused and non-keyboard modality; the first Tab then enters
-        // the key-view loop at Processes and makes the ring visible.
+        // the key-view loop at the first section (or Back on detail pages)
+        // and makes the ring visible.
         KeyboardFocusVisibility.isKeyboard = false
         installFocusModalityMonitor()
         installAccessibilityObserver()
         refreshAccessibilityDisplay()
         if let window = view.window {
             window.autorecalculatesKeyViewLoop = true
-            // A restored detail page starts Tab at Back, not at the
-            // hidden Processes toggle.
             window.initialFirstResponder = currentPage == .overview
-                ? listButton : backButton
+                ? systemSection : backButton
             window.recalculateKeyViewLoop()
             window.makeFirstResponder(nil)
         }
@@ -534,10 +472,9 @@ final class DashboardViewController: NSViewController {
     /// Focus rings are focus-visible only: keyboard input shows them,
     /// mouse input hides them. The modality is shared so programmatic
     /// focus transfer after keyboard activation (section -> Back,
-    /// Back -> section, vanished process row -> Processes) keeps the
-    /// ring, while the same transfer after a mouse click does not
-    /// suddenly draw one. VoiceOver press sets non-keyboard modality
-    /// in `PressableView.accessibilityPerformPress()`.
+    /// Back -> section) keeps the ring, while the same transfer after
+    /// a mouse click does not suddenly draw one. VoiceOver press sets
+    /// non-keyboard modality in `PressableView.accessibilityPerformPress()`.
     private func installFocusModalityMonitor() {
         guard focusModalityMonitor == nil else { return }
         focusModalityMonitor = NSEvent.addLocalMonitorForEvents(
@@ -577,34 +514,6 @@ final class DashboardViewController: NSViewController {
         }
     }
 
-    private func updateProcessesToggleAccessibility() {
-        listButton.setAccessibilityExpanded(processesVisible)
-        listButton.setAccessibilityValue(processesVisible ? "expanded" : "collapsed")
-    }
-
-    /// Single state transition for the drawer so the visible drawer,
-    /// toggle affordance/accessibility state, and sampler flag cannot
-    /// drift apart. Entering a detail page closes the drawer; returning
-    /// to overview does not reopen it unexpectedly.
-    private func setProcessesVisible(_ visible: Bool) {
-        guard processesVisible != visible else {
-            updateProcessesToggleAccessibility()
-            return
-        }
-        processesVisible = visible
-        processDrawer.isHidden = !visible
-        listButton.isActive = visible
-        listButton.contentTintColor = visible ? Theme.cpu : .labelColor
-        updateProcessesToggleAccessibility()
-        onProcessesToggled?(visible)
-    }
-
-    @objc private func toggleProcessesClicked() {
-        setProcessesVisible(!processesVisible)
-        onLayoutChanged?()
-        view.window?.recalculateKeyViewLoop()
-    }
-
     @objc private func backClicked() {
         showPage(.overview)
     }
@@ -618,13 +527,6 @@ final class DashboardViewController: NSViewController {
         let previousPage = currentPage
         let isOverview = (page == .overview)
 
-        // Stop invisible process sampling before the detail page becomes
-        // visible. This also closes the drawer, so overview never comes
-        // back with a stale expanded state.
-        if !isOverview {
-            setProcessesVisible(false)
-        }
-
         // If keyboard focus is inside the side being hidden, move it to
         // the corresponding visible navigation control rather than
         // leaving first responder on a hidden view.
@@ -635,7 +537,6 @@ final class DashboardViewController: NSViewController {
                 ? focusedView.isDescendant(of: detailHeaderLeft)
                     || focusedView.isDescendant(of: detailContainer)
                 : focusedView.isDescendant(of: overviewHeaderLeft)
-                    || focusedView === listButton
                     || focusedView.isDescendant(of: overviewBody)
         } else {
             focusWillHide = false
@@ -643,7 +544,6 @@ final class DashboardViewController: NSViewController {
 
         currentPage = page
         overviewHeaderLeft.isHidden = !isOverview
-        listButton.isHidden = !isOverview
         detailHeaderLeft.isHidden = isOverview
         detailTitleLabel.setText(page.title)
 
@@ -697,7 +597,7 @@ final class DashboardViewController: NSViewController {
                 case .network: target = networkSection
                 case .disk: target = storageSection
                 case .power: target = powerSection
-                case .overview: target = listButton
+                case .overview: target = systemSection
                 }
             } else {
                 target = backButton
@@ -858,68 +758,6 @@ final class DashboardViewController: NSViewController {
                 ? format("%@ %.1f W", power.label, power.watts)
                 : "Power unavailable, SMC System and SoC package readings unavailable")
                 + ", \(fanText), thermal pressure \(thermal.label)")
-
-        // Top processes drawer: scope is honest (real UID unless
-        // root), CPU ranking waits for a valid delta, and an empty
-        // drawer always explains itself visually and to VoiceOver.
-        if processesVisible {
-            let scope = m.processesScopeAllUsers
-                ? "All processes" : "Your processes"
-            let status: String
-            if !m.processesAvailable {
-                status = "\(scope) · sampling unavailable"
-            } else if !m.processCPURankingAvailable {
-                status = "\(scope) · CPU ranking collecting…"
-            } else if m.topCPUProcesses.isEmpty && m.topRAMProcesses.isEmpty {
-                status = "\(scope) · no processes found"
-            } else {
-                status = scope
-            }
-            processStatusLabel.setText(status)
-            processStatusLabel.setAccessibilityValue(status)
-            updateRows(cpuRows, with: m.processesAvailable && m.processCPURankingAvailable ? m.topCPUProcesses : []) { item in
-                (format("%.1f%%", item.cpuPercent),
-                 item.cpuPercent >= 50 ? Theme.hot : Theme.cpu)
-            }
-            updateRows(ramRows, with: m.processesAvailable ? m.topRAMProcesses : []) { item in
-                (formatProcessMemory(item.memoryMB),
-                 item.memoryMB >= 2048 ? Theme.hot : Theme.memory)
-            }
-        }
-    }
-
-    private func updateRows(_ rows: [ProcessRow],
-                            with items: [MMProcessItem],
-                            value: (MMProcessItem) -> (String, NSColor)) {
-        for (index, row) in rows.enumerated() {
-            guard index < items.count else {
-                if !row.view.isHidden {
-                    let wasFocused = view.window?.firstResponder === row.view
-                    row.view.isHidden = true
-                    if wasFocused {
-                        let generation = focusTransferGeneration
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.currentPage == .overview,
-                                  self.processesVisible,
-                                  self.focusTransferGeneration == generation
-                            else { return }
-                            self.view.window?.makeFirstResponder(self.listButton)
-                        }
-                    }
-                }
-                continue
-            }
-            let item = items[index]
-            if row.view.isHidden { row.view.isHidden = false }
-            row.nameLabel.setText(item.processName)
-            let (text, color) = value(item)
-            row.valueLabel.setText(text)
-            row.valueLabel.setColor(color)
-            row.view.dynamicToolTip = "\(item.processName) (PID \(item.pid)) · Click for Activity Monitor"
-            row.view.setAccessibilityLabel("\(row.context): \(item.processName)")
-            row.view.setAccessibilityValueIfChanged(text)
-            row.view.setAccessibilityHelp("Opens Activity Monitor")
-        }
     }
 }
 
@@ -1313,86 +1151,6 @@ final class HoverButton: NSButton {
             }
             layer?.backgroundColor = color.cgColor
         }
-    }
-}
-
-/// Row view with hover highlight, pointing-hand cursor, and dynamic tooltip
-/// so the click target is discoverable and 2s refreshes never cancel tooltips.
-private final class ProcessRowView: PressableView, NSViewToolTipOwner {
-    var dynamicToolTip: String = ""
-    private var tipTag: NSView.ToolTipTag?
-    private var lastTipBounds: NSRect = .zero
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        hoverCornerRadius = 4
-        hoverAlpha = 0.08
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layout() {
-        super.layout()
-        if bounds != lastTipBounds {
-            if let tipTag { removeToolTip(tipTag) }
-            lastTipBounds = bounds
-            tipTag = bounds.isEmpty ? nil : addToolTip(bounds, owner: self, userData: nil)
-        }
-    }
-
-    func view(_ view: NSView,
-              stringForToolTip tag: NSView.ToolTipTag,
-              point: NSPoint,
-              userData data: UnsafeMutableRawPointer?) -> String {
-        dynamicToolTip
-    }
-}
-
-private final class ProcessRow {
-    let context: String
-    let view = ProcessRowView()
-    let nameLabel = makeLabel("", font: .systemFont(ofSize: 10.5))
-    let valueLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10, weight: .semibold))
-    let chevronLabel = makeLabel("›", font: .systemFont(ofSize: 11, weight: .semibold),
-                                 color: .tertiaryLabelColor)
-
-    init(context: String) {
-        self.context = context
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.setAccessibilityLabel(context)
-        view.setAccessibilityValue("Unavailable")
-        view.setAccessibilityHelp("Opens Activity Monitor")
-
-        nameLabel.lineBreakMode = .byTruncatingMiddle
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        nameLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(rawValue: 1), for: .horizontal)
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        valueLabel.alignment = .right
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        chevronLabel.translatesAutoresizingMaskIntoConstraints = false
-        chevronLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        view.addSubview(nameLabel)
-        view.addSubview(valueLabel)
-        view.addSubview(chevronLabel)
-        NSLayoutConstraint.activate([
-            view.heightAnchor.constraint(equalToConstant: 16.5),
-            nameLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            nameLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: valueLabel.leadingAnchor, constant: -4),
-            valueLabel.trailingAnchor.constraint(equalTo: chevronLabel.leadingAnchor, constant: -1),
-            valueLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            valueLabel.widthAnchor.constraint(equalToConstant: 42),
-            chevronLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -1),
-            chevronLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        ])
-        view.setAccessibilityChildren([])
     }
 }
 

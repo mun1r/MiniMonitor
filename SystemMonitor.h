@@ -11,8 +11,6 @@ extern "C" {
 #endif
 
 #define MM_HISTORY_LEN    60
-#define MM_MAX_TOP_PROCS  5
-#define MM_PROC_NAME_MAX  64
 
 typedef enum {
     MMMemoryPressureUnknown  = 0,
@@ -20,13 +18,6 @@ typedef enum {
     MMMemoryPressureWarning  = 2,
     MMMemoryPressureCritical = 4,
 } MMMemoryPressure;
-
-typedef struct {
-    pid_t  pid;
-    char   name[MM_PROC_NAME_MAX];
-    double memoryMB;
-    double cpuPercent;
-} MMProcessItem;
 
 // One temperature card reading. `celsius` is the display value (trailing-mean
 // smoothed for hotspots, the aggregate itself otherwise); `rawCelsius` is the
@@ -216,18 +207,6 @@ typedef struct {
     bool   hasFan;
     double fanRPM;
     double fanMaxRPM;
-
-    // Optional Top Processes (only sampled when user expands drawer).
-    // Scope is the real UID unless running as root; the CPU ranking is
-    // unavailable until a valid delta exists (first sample, wake, or
-    // an out-of-window interval), while the memory ranking can show.
-    bool          processesAvailable;
-    bool          processCPURankingAvailable;
-    bool          processesScopeAllUsers;
-    int           topCPUCount;
-    MMProcessItem topCPU[MM_MAX_TOP_PROCS];
-    int           topRAMCount;
-    MMProcessItem topRAM[MM_MAX_TOP_PROCS];
 } MMMonitorSnapshot;
 
 typedef struct MMSystemMonitor MMSystemMonitor;
@@ -259,12 +238,10 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
                              MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_full(MMSystemMonitor *m,
                             bool force_all,
-                            bool include_processes,
                             bool push_history,
                             int thermal_state_raw,
                             MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
-void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 // SMART attempts are throttled inside the sampler (60 s by attempt, first
 // attempt immediate); opening the Disk page never bypasses the throttle.
 void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
@@ -455,7 +432,6 @@ bool mm_speed_test_throughputs_valid(double download_bps, double upload_bps);
 // value never displays as 0). Invalid input formats as "--".
 void mm_format_mbps_value(double bits_per_second, char *buf, size_t len);
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len);
-void mm_format_proc_mem(double mb, char *buf, size_t len);
 // "1d 4h 26m" / "4h 26m" / "26m"; invalid input reads as "0m".
 void mm_format_uptime(double seconds, char *buf, size_t len);
 // Negotiated link speed as "1 Gbps" / "2.5 Gbps" / "100 Mbps"; invalid

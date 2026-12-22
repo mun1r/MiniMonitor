@@ -4,15 +4,14 @@ Lightweight macOS menu bar system monitor built specifically for a Mac mini
 M4 (arm64, macOS 15+). Swift + AppKit UI with a plain C sampler core.
 
 The popover opens on a compact overview (CPU, GPU, memory, network,
-storage, power/thermal, top processes). Network, storage, and power
+storage, power/thermal). Network, storage, and power
 are aligned one-line rows; normal secondary detail (Eth/Wi-Fi summary,
 fan RPM, thermal Normal) lives on the detail pages, while abnormal
 network/thermal states stay visible in the row. Each section is clickable and
 drills down into a detail page. Reopening within 30 seconds restores
-the last detail page (the process drawer always starts closed; sleep
-clears the restore). The header (Back/title/Processes) and footer
-(Activity Monitor/Quit) stay visible while only the page body scrolls
-on short displays.
+the last detail page (sleep clears the restore). The header (Back/title)
+and footer (Activity Monitor/Quit) stay visible while only the page body
+scrolls on short displays.
 
 - **System:** CPU P/E hotspot, GPU hotspot and SoC/PMU die temperature
   cards (plus SSD temperature), full-width CPU/GPU/memory charts,
@@ -139,10 +138,7 @@ build output and a build never dirties the working tree.
   rate `N/A` with a chart gap and a named reason while session totals
   keep accruing; address-lookup failure is distinguished from "no
   IPv4", and a connected interface without IPv4 says so instead of
-  showing a blank address. Top processes are labeled "Your processes"
-  (real-UID scope; "All processes" only when running as root), and
-  the first/post-wake CPU ranking shows "collecting" instead of an
-  unmeasured zero ranking. Chart ceiling labels are prefixed `≤`
+  showing a blank address. Chart ceiling labels are prefixed `≤`
   because they are the scale ceiling, not the peak; the memory chart
   carries an explicit `2m` span badge, and temperature sublabels read
   `med · peak` (representative-tier median · raw hotspot peak).
@@ -187,17 +183,15 @@ build output and a build never dirties the working tree.
   5 minutes; fallback/`Other` 15 s, invalidated on wake), so a
   USB/Thunderbolt Ethernet registered late by SystemConfiguration
   still appears, with Ethernet primary and Wi-Fi shown alongside.
-- Overview sections and top-process rows are single VoiceOver buttons
+- Overview sections are single VoiceOver buttons
   with current metric values, and are reachable with Full Keyboard
   Access (Tab focus with a keyboard-only focus ring — no ring on
-  mouse open/click — Space/Return to activate). The Processes toggle announces expanded/collapsed, the
+  mouse open/click — Space/Return to activate). The
   menu-bar item announces the expanded CPU/download/upload meaning
   of its compact title, and charts/bars announce labeled values with
   units (percent, B/s rates, W with power source, °C where shown),
   using N/A instead of a stale value when history is empty or a
-  reading is unavailable. Opening any detail page closes the process
-  drawer and stops process sampling; returning to overview does not
-  reopen it. Increase Contrast strengthens secondary text, borders,
+  reading is unavailable. Increase Contrast strengthens secondary text, borders,
   chart gridlines, and bar tracks; Differentiate Without Color draws
   the secondary series of dual charts dashed with a live-edge marker
   (and names the patterns in the VoiceOver label), while status and

@@ -4,7 +4,7 @@ import Foundation
 //
 // The sampler core stays in C (SystemMonitor.c): it is the hot path, it is
 // already audited, and a Swift port would mostly be unsafe-pointer plumbing
-// around IOKit, libproc and the private IOHID temperature API. Everything
+// around IOKit and the private IOHID/IOReport/AppleSMC APIs. Everything
 // above it is Swift. This file is the whole seam between the two: the C
 // struct's fixed-size arrays import into Swift as tuples, so they are
 // converted to ordinary Swift values here and nowhere else.
@@ -45,9 +45,6 @@ extension MMMonitorSnapshot {
     var powerThermalStates: [Int32] {
         tupleElements(powerHistoryThermalStates, count: powerHistoryCount)
     }
-
-    var topCPUProcesses: [MMProcessItem] { tupleElements(topCPU, count: topCPUCount) }
-    var topRAMProcesses: [MMProcessItem] { tupleElements(topRAM, count: topRAMCount) }
 
     /// Shared headline-power presentation (source selection and label
     /// from the pure C logic in CoreHelpers.c). Overview and Power
@@ -122,10 +119,6 @@ extension MMTempReading {
     }
 }
 
-extension MMProcessItem {
-    var processName: String { cString(name) }
-}
-
 // MARK: - C formatters (single source of truth for rate/memory strings)
 
 func formatRate(_ bytesPerSecond: Double) -> String {
@@ -165,14 +158,6 @@ func formatUptime(_ seconds: TimeInterval) -> String {
 func formatLinkSpeed(_ bitsPerSecond: Double) -> String {
     var buffer = [CChar](repeating: 0, count: 64)
     mm_format_link_speed(bitsPerSecond, &buffer, buffer.count)
-    buffer[buffer.count - 1] = 0
-    return String(cString: buffer)
-}
-
-func formatProcessMemory(_ megabytes: Double) -> String {
-    let safe = (megabytes.isFinite && megabytes > 0) ? megabytes : 0
-    var buffer = [CChar](repeating: 0, count: 64)
-    mm_format_proc_mem(safe, &buffer, buffer.count)
     buffer[buffer.count - 1] = 0
     return String(cString: buffer)
 }

@@ -12,7 +12,6 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <ifaddrs.h>
-#include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <math.h>
@@ -168,14 +167,6 @@ typedef struct {
     double   last_seen_uptime;
 } MMNetIfaceEntry;
 
-typedef struct {
-    pid_t    pid;
-    uint64_t start_abstime;
-    uint64_t total_mach_time;
-    uint32_t gen;
-    char     name[MM_PROC_NAME_MAX];
-} MMProcEntry;
-
 // One mapped SMC temperature key with its cached key-info, so periodic
 // reads need only the ReadKey command instead of GetKeyInfo + ReadKey.
 typedef struct {
@@ -201,8 +192,6 @@ struct MMSystemMonitor {
     double      vm_page_size;
     bool        vm_page_size_known;
     uint64_t    physical_memory_bytes;
-    bool        is_root;
-    uint32_t    current_uid;
 
     // CPU previous ticks
     processor_info_array_t prev_cpu_info;
@@ -216,16 +205,6 @@ struct MMSystemMonitor {
     MMNetworkState  network_state;
     double          last_net_uptime;
     double          last_ip_uptime;
-
-    // Optional process hash table (only allocated/used when drawer is opened)
-    MMProcEntry *proc_table;
-    size_t       proc_table_cap;
-    size_t       proc_table_used;
-    uint32_t     proc_gen;
-    pid_t       *pids_buf;
-    size_t       pids_buf_cap;
-    uint64_t     last_proc_mach_time;
-    double       last_proc_uptime;
 
     // Throttling timestamps (monotonic CLOCK_UPTIME_RAW)
     uint64_t light_tick_count;
@@ -903,91 +882,6 @@ static bool mm_enumerate_hid_temp(MMSystemMonitor *m) {
     return false;
 }
 
-// MARK: - Optional On-Demand Process Hash Table
-
-static inline size_t mm_pid_hash(pid_t pid, size_t mask) {
-    uint32_t x = (uint32_t)pid;
-    x = ((x >> 16) ^ x) * 0x45d9f3bu;
-    x = ((x >> 16) ^ x) * 0x45d9f3bu;
-    x = (x >> 16) ^ x;
-    return (size_t)x & mask;
-}
-
-static bool mm_proc_table_ensure(MMSystemMonitor *m) {
-    if (m->proc_table) return true;
-    m->proc_table = (MMProcEntry *)calloc(2048, sizeof(MMProcEntry));
-    if (!m->proc_table) return false;
-    m->proc_table_cap = 2048;
-    m->proc_table_used = 0;
-    m->proc_gen = 1;
-    return true;
-}
-
-static void mm_proc_table_rehash(MMSystemMonitor *m, size_t new_cap) {
-    MMProcEntry *nt = (MMProcEntry *)calloc(new_cap, sizeof(MMProcEntry));
-    if (!nt) return;
-    size_t mask = new_cap - 1;
-    uint32_t keep_a = m->proc_gen;
-    uint32_t keep_b = m->proc_gen > 0 ? m->proc_gen - 1 : 0;
-    size_t used = 0;
-
-    for (size_t i = 0; i < m->proc_table_cap; i++) {
-        MMProcEntry *e = &m->proc_table[i];
-        if (e->pid > 0 && (e->gen == keep_a || e->gen == keep_b)) {
-            size_t slot = mm_pid_hash(e->pid, mask);
-            while (nt[slot].pid != 0) slot = (slot + 1) & mask;
-            nt[slot] = *e;
-            used++;
-        }
-    }
-    free(m->proc_table);
-    m->proc_table = nt;
-    m->proc_table_cap = new_cap;
-    m->proc_table_used = used;
-}
-
-static MMProcEntry *mm_proc_table_upsert(MMSystemMonitor *m, pid_t pid, uint32_t curr_gen, uint32_t prev_gen, bool *out_found_prev) {
-    *out_found_prev = false;
-    if (!mm_proc_table_ensure(m)) return NULL;
-
-    if (m->proc_table_used * 10 >= m->proc_table_cap * 6) {
-        size_t live = 0;
-        for (size_t i = 0; i < m->proc_table_cap; i++) {
-            const MMProcEntry *e = &m->proc_table[i];
-            if (e->pid > 0 && (e->gen == curr_gen || e->gen == prev_gen)) live++;
-        }
-        size_t target_cap = (live * 10 >= m->proc_table_cap * 6)
-            ? (m->proc_table_cap * 2)
-            : m->proc_table_cap;
-        mm_proc_table_rehash(m, target_cap);
-    }
-
-    size_t mask = m->proc_table_cap - 1;
-    size_t slot = mm_pid_hash(pid, mask);
-    MMProcEntry *reusable = NULL;
-
-    for (size_t probe = 0; probe < m->proc_table_cap; probe++) {
-        MMProcEntry *e = &m->proc_table[slot];
-        if (e->pid == 0) {
-            MMProcEntry *dst = reusable ? reusable : e;
-            if (!reusable) m->proc_table_used++;
-            dst->pid = pid;
-            return dst;
-        }
-        if (e->pid == pid) {
-            if (e->gen == prev_gen) *out_found_prev = true;
-            return e;
-        }
-        if (!reusable && e->gen != curr_gen && e->gen != prev_gen) reusable = e;
-        slot = (slot + 1) & mask;
-    }
-    if (reusable) {
-        reusable->pid = pid;
-        return reusable;
-    }
-    return NULL;
-}
-
 // MARK: - Lifecycle
 
 static bool mm_read_disk_driver_samples(MMDiskDriverSample *samples,
@@ -998,8 +892,6 @@ MMSystemMonitor *mm_monitor_create(void) {
     if (!m) return NULL;
 
     m->host_port = mach_host_self();
-    m->is_root = (geteuid() == 0);
-    m->current_uid = (uint32_t)getuid();
 
     int ncpu = 1;
     size_t ncpu_sz = sizeof(ncpu);
@@ -1102,8 +994,6 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
     mm_teardown_ioreport(m);
     if (m->ioreport_lib) dlclose(m->ioreport_lib);
     free(m->net_sysctl_buf);
-    free(m->proc_table);
-    free(m->pids_buf);
     free(m);
 }
 
@@ -1189,10 +1079,6 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     mm_disk_io_state_invalidate_rate(&m->disk_io_state);
     m->snap.diskIORateAvailable = false;
     m->snap.diskIOUnavailableReason = MM_DISK_IO_REASON_BASELINE;
-    m->last_proc_mach_time = 0;
-    m->last_proc_uptime = 0.0;
-    m->snap.processCPURankingAvailable = false;
-    m->snap.topCPUCount = 0;
     m->last_temp_uptime = -1000.0;
     // Sensors may be recreated across sleep/wake: drop stale readings and
     // smoothing, and re-enumerate on the first post-wake temperature update.
@@ -1227,7 +1113,6 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     mm_setup_retry_force_due(&m->ioreport_setup_retry);
     m->ioreport_wake_recovery_pending = true;
     m->ioreport_sample_failures = 0;
-    m->proc_gen += 2;
     mm_monitor_reset_histories(m);
 }
 
@@ -3731,171 +3616,6 @@ finish_history:
         m->snap.netOutHistory[idx] = rate_ok ? m->snap.netOutBps : NAN;
     }
 }
-// MARK: - Top processes
-
-static void mm_insert_top(MMProcessItem *list, int *count, int limit, const MMProcessItem *item, bool by_cpu) {
-    double key = by_cpu ? item->cpuPercent : item->memoryMB;
-    if (*count == limit) {
-        double last_key = by_cpu ? list[*count - 1].cpuPercent : list[*count - 1].memoryMB;
-        if (key <= last_key) return;
-    }
-    int idx = *count;
-    for (int i = 0; i < *count; i++) {
-        double k = by_cpu ? list[i].cpuPercent : list[i].memoryMB;
-        if (key > k) { idx = i; break; }
-    }
-    int new_count = (*count < limit) ? (*count + 1) : limit;
-    if (idx < new_count - 1) {
-        memmove(&list[idx + 1], &list[idx], (size_t)(new_count - 1 - idx) * sizeof(MMProcessItem));
-    }
-    if (idx < limit) list[idx] = *item;
-    *count = new_count;
-}
-
-static bool mm_fetch_proc_name(pid_t pid, char *out, size_t out_len) {
-    out[0] = '\0';
-    char tmp[256] = {0};
-    proc_name(pid, tmp, (uint32_t)sizeof(tmp));
-    if (tmp[0] != '\0') {
-        strncpy(out, tmp, out_len - 1); out[out_len - 1] = '\0';
-        return true;
-    }
-    char path_buf[PROC_PIDPATHINFO_MAXSIZE];
-    int len = proc_pidpath(pid, path_buf, (uint32_t)sizeof(path_buf));
-    if (len > 0) {
-        path_buf[(size_t)len < sizeof(path_buf) ? (size_t)len : sizeof(path_buf) - 1] = '\0';
-        const char *slash = strrchr(path_buf, '/');
-        const char *base = slash ? (slash + 1) : path_buf;
-        if (base[0] != '\0') {
-            strncpy(out, base, out_len - 1); out[out_len - 1] = '\0';
-            return true;
-        }
-    }
-    return false;
-}
-
-// min_interval: a timer sample landing shortly after the drawer warmup
-// would replace its reading with a CPU% averaged over a fraction of a
-// second. Skipping it (baseline untouched) lets the next tick average over
-// the full elapsed time. Drawer/warmup calls pass a small minimum instead.
-static void mm_update_processes(MMSystemMonitor *m, double now_uptime, double min_interval) {
-    if (m->last_proc_uptime > 0.0 && (now_uptime - m->last_proc_uptime) < min_interval) return;
-    uint64_t now_mach = mach_absolute_time();
-    uint64_t prev_mach = m->last_proc_mach_time;
-    double elapsed_uptime = (m->last_proc_uptime > 0.0) ? (now_uptime - m->last_proc_uptime) : 0.0;
-    // Baselines advance only after proc_listpids succeeds below.
-
-    bool valid_delta = (prev_mach > 0 && now_mach > prev_mach && elapsed_uptime >= 0.1 && elapsed_uptime <= 15.0);
-    double dt_mach = valid_delta ? (double)(now_mach - prev_mach) : 0.0;
-
-    uint32_t list_type = m->is_root ? (uint32_t)PROC_ALL_PIDS : (uint32_t)PROC_UID_ONLY;
-    uint32_t list_arg  = m->is_root ? 0u : m->current_uid;
-
-    m->snap.processesScopeAllUsers = m->is_root;
-    int est_bytes = proc_listpids(list_type, list_arg, NULL, 0);
-    if (est_bytes <= 0) {
-        m->snap.processesAvailable = false;
-        m->snap.processCPURankingAvailable = false;
-        m->snap.topCPUCount = m->snap.topRAMCount = 0;
-        return;
-    }
-
-    size_t needed = ((size_t)est_bytes / sizeof(pid_t)) * 2;
-    if (needed < 64) needed = 64;
-    if (m->pids_buf_cap < needed) {
-        pid_t *nb = (pid_t *)realloc(m->pids_buf, needed * sizeof(pid_t));
-        if (!nb) {
-            m->snap.processesAvailable = false;
-            m->snap.processCPURankingAvailable = false;
-            m->snap.topCPUCount = m->snap.topRAMCount = 0;
-            return;
-        }
-        m->pids_buf = nb;
-        m->pids_buf_cap = needed;
-    }
-
-    int ret_bytes = proc_listpids(list_type, list_arg, m->pids_buf, (int)(m->pids_buf_cap * sizeof(pid_t)));
-    if (ret_bytes <= 0) {
-        m->snap.processesAvailable = false;
-        m->snap.processCPURankingAvailable = false;
-        m->snap.topCPUCount = m->snap.topRAMCount = 0;
-        return;
-    }
-    m->snap.processesAvailable = true;
-    m->last_proc_mach_time = now_mach;
-    m->last_proc_uptime = now_uptime;
-    size_t actual_count = (size_t)ret_bytes / sizeof(pid_t);
-    if (actual_count > m->pids_buf_cap) actual_count = m->pids_buf_cap;
-
-    uint32_t prev_gen = m->proc_gen;
-    uint32_t curr_gen = prev_gen + 1;
-    if (curr_gen == 0) curr_gen = 1;
-    m->proc_gen = curr_gen;
-
-    MMProcessItem top_cpu[MM_MAX_TOP_PROCS];
-    MMProcessItem top_ram[MM_MAX_TOP_PROCS];
-    int top_cpu_n = 0, top_ram_n = 0;
-    int measured_cpu_n = 0;
-    double max_cpu_pct = (double)m->snap.coreCount * 100.0;
-
-    for (size_t i = 0; i < actual_count; i++) {
-        pid_t pid = m->pids_buf[i];
-        if (pid <= 0) continue;
-
-        struct rusage_info_v4 ru;
-        if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&ru) != 0) continue;
-
-        uint64_t start_abstime = ru.ri_proc_start_abstime;
-        uint64_t total_mach = ru.ri_user_time + ru.ri_system_time;
-
-        bool found_prev = false;
-        MMProcEntry *entry = mm_proc_table_upsert(m, pid, curr_gen, prev_gen, &found_prev);
-        if (!entry) continue;
-
-        double cpu_pct = 0.0;
-        bool measured = false;
-        if (found_prev && entry->start_abstime == start_abstime) {
-            if (dt_mach > 0.0 && total_mach >= entry->total_mach_time) {
-                cpu_pct = mm_clamp(((double)(total_mach - entry->total_mach_time) / dt_mach) * 100.0, 0.0, max_cpu_pct);
-                measured = true;
-            }
-        } else if (entry->name[0] == '\0' || !found_prev) {
-            if (!mm_fetch_proc_name(pid, entry->name, sizeof(entry->name))) {
-                // Keep the process in the ranking under its PID rather
-                // than silently dropping it and biasing the top list.
-                snprintf(entry->name, sizeof(entry->name), "PID %d",
-                         (int)pid);
-            }
-        }
-        if (measured) measured_cpu_n++;
-
-        entry->start_abstime = start_abstime;
-        entry->total_mach_time = total_mach;
-        entry->gen = curr_gen;
-
-        uint64_t mem_bytes = (ru.ri_phys_footprint > 0) ? ru.ri_phys_footprint : ru.ri_resident_size;
-        MMProcessItem item;
-        item.pid = pid;
-        memcpy(item.name, entry->name, sizeof(item.name));
-        item.memoryMB = (double)mem_bytes / 1048576.0;
-        item.cpuPercent = cpu_pct;
-
-        mm_insert_top(top_cpu, &top_cpu_n, MM_MAX_TOP_PROCS, &item, true);
-        mm_insert_top(top_ram, &top_ram_n, MM_MAX_TOP_PROCS, &item, false);
-    }
-
-    // CPU ranking is unavailable until a valid delta measured at
-    // least one process; unmeasured zeros are not a ranking. Memory
-    // ranking remains available from the same sample.
-    m->snap.processCPURankingAvailable = valid_delta && measured_cpu_n > 0;
-    m->snap.topCPUCount = m->snap.processCPURankingAvailable ? top_cpu_n : 0;
-    if (m->snap.topCPUCount > 0) {
-        memcpy(m->snap.topCPU, top_cpu,
-               (size_t)m->snap.topCPUCount * sizeof(MMProcessItem));
-    }
-    m->snap.topRAMCount = top_ram_n;
-    if (top_ram_n > 0) memcpy(m->snap.topRAM, top_ram, (size_t)top_ram_n * sizeof(MMProcessItem));
-}
 
 // Record one power-history point for an actual power update. Callers
 // invoke this only when mm_update_power() just ran on a history-bearing
@@ -3942,7 +3662,7 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
     m->current_thermal_state = thermal_state_raw;
     double now = mm_uptime_seconds();
     // Keep all 4 sparkline histories continuously populated on the same 2s grid
-    // while skipping heavy/UI-only work (CoreWLAN, configd/IP, Disk, Processes).
+    // while skipping heavy/UI-only work (CoreWLAN, configd/IP, Disk).
     mm_update_cpu(m, true, now);
     mm_update_gpu(m, true);
     mm_update_memory(m, true);
@@ -3966,7 +3686,6 @@ void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
 
 void mm_monitor_sample_full(MMSystemMonitor *m,
                             bool force_all,
-                            bool include_processes,
                             bool push_history,
                             int thermal_state_raw,
                             MMMonitorSnapshot *out_snap) {
@@ -4004,9 +3723,6 @@ void mm_monitor_sample_full(MMSystemMonitor *m,
         mm_update_disk(m);
         m->last_disk_uptime = now;
     }
-    if (include_processes) {
-        mm_update_processes(m, now, 1.0);
-    }
 
     if (out_snap) *out_snap = m->snap;
 }
@@ -4016,13 +3732,6 @@ void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out
     double now = mm_uptime_seconds();
     // Update live net rate and overwrite the latest point in-place without adding extra points
     mm_update_network(m, false, false, true, false, now);
-    if (out_snap) *out_snap = m->snap;
-}
-
-void mm_monitor_sample_processes(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
-    if (!m) return;
-    double now = mm_uptime_seconds();
-    mm_update_processes(m, now, 0.1);
     if (out_snap) *out_snap = m->snap;
 }
 

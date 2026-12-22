@@ -11,7 +11,7 @@ import Darwin
 // - `popoverSession` is bumped on every popover open/close and on sleep, so
 //   an async completion from a previous open can never write into the
 //   current dashboard or restart its timer.
-// - `includeProcesses` is the one flag crossed between the two threads.
+// - `includeDiskDetail` is the one flag crossed between the two threads.
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
@@ -22,12 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var dashboard: DashboardViewController?
     private var sampleTimer: DispatchSourceTimer?
     private var netWarmup: DispatchWorkItem?
-    private var procWarmup: DispatchWorkItem?
     private var eventMonitor: Any?
 
     private var isPopoverOpen = false
     private var isSleeping = false
-    private let includeProcesses = AtomicFlag()
     private let includeDiskDetail = AtomicFlag()
     private static let detailedMenuBarKey = "detailedMenuBar"
     /// Thin space between menu-bar metric groups: visibly tighter than a
@@ -41,7 +39,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // In-memory only: reopening within 30 s restores the last detail
     // page (accidental close / quick check elsewhere). Wall-clock time
     // is used so sleep expires it; handleSleep also clears it outright.
-    // The process drawer is never restored.
     private static let pageRestoreWindowSeconds: TimeInterval = 30
     private var lastClosedPage: DetailPage = .overview
     private var lastClosedAt: Date?
@@ -215,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 ProcessInfo.processInfo.thermalState.rawValue)
             if open {
                 self.sampleWiFi()
-                mm_monitor_sample_full(monitor, true, self.includeProcesses.value, true, thermal, &snap)
+                mm_monitor_sample_full(monitor, true, true, thermal, &snap)
             } else {
                 mm_monitor_sample_light(monitor, true, thermal, &snap)
             }
@@ -278,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 ProcessInfo.processInfo.thermalState.rawValue)
             if fullMode {
                 self.sampleWiFi()
-                mm_monitor_sample_full(monitor, false, self.includeProcesses.value, true, thermal, &snap)
+                mm_monitor_sample_full(monitor, false, true, thermal, &snap)
                 if self.includeDiskDetail.value {
                     mm_monitor_sample_disk_detail(monitor, &snap)
                 }
@@ -323,32 +320,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         samplerQueue.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    /// Processes-only refresh 1.0s after baseline so initial top-CPU% is
-    /// steadier than a 0.5s window without touching chart history or timer phase.
-    private func scheduleProcWarmup(session: Int) {
-        procWarmup?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, let monitor = self.monitor, self.includeProcesses.value else { return }
-            var snap = MMMonitorSnapshot()
-            mm_monitor_sample_processes(monitor, &snap)
-            let snapshot = snap
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isPopoverOpen, !self.isSleeping,
-                      self.popoverSession == session, let dashboard = self.dashboard else { return }
-                self.latestSnapshot = snapshot
-                dashboard.update(with: snapshot)
-                self.resizePopoverToFit()
-            }
-        }
-        procWarmup = work
-        samplerQueue.asyncAfter(deadline: .now() + 1.0, execute: work)
-    }
-
     private func cancelWarmups() {
         netWarmup?.cancel()
         netWarmup = nil
-        procWarmup?.cancel()
-        procWarmup = nil
     }
 
     /// CoreWLAN read; must run on the sampler queue (cross-process IPC must
@@ -631,7 +605,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
 
-        includeProcesses.value = false
         includeDiskDetail.value = false
         popoverSession += 1
         let session = popoverSession
@@ -646,15 +619,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
-            // Defense in depth: Dashboard already closes the drawer and
-            // reports processes hidden before showing a detail page, but
-            // the sampler flag is forced off here too so no timer or
-            // warmup can request process syscalls for an invisible drawer.
-            if page != .overview {
-                self.includeProcesses.value = false
-                self.procWarmup?.cancel()
-                self.procWarmup = nil
-            }
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
             self.sampleAndRefresh(session: self.popoverSession) { monitor in
@@ -663,24 +627,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 mm_monitor_sample_disk_detail(monitor, &snap)
                 return snap
             }
-        }
-        viewController.onProcessesToggled = { [weak self] visible in
-            guard let self else { return }
-            let shouldSample = visible && self.dashboard?.currentPage == .overview
-            self.includeProcesses.value = shouldSample
-            self.procWarmup?.cancel()
-            self.procWarmup = nil
-            guard self.isPopoverOpen, shouldSample else { return }
-            let currentSession = self.popoverSession
-            let flag = self.includeProcesses
-            // Processes only: no chart point, no timer re-phasing.
-            self.sampleAndRefresh(session: currentSession) { monitor in
-                guard flag.value else { return nil }
-                var snap = MMMonitorSnapshot()
-                mm_monitor_sample_processes(monitor, &snap)
-                return snap
-            }
-            self.scheduleProcWarmup(session: currentSession)
         }
 
         dashboard = viewController
@@ -692,9 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // Instant first paint with the continuous 2-minute background history.
             viewController.update(with: initial)
         }
-        // Restore a recently closed detail page. The drawer starts
-        // closed in the fresh dashboard and showPage also forces it
-        // closed, so no process sampling resumes invisibly.
+        // Restore a recently closed detail page.
         let restoredPage: DetailPage
         if let lastClosedAt,
            mm_elapsed_within_window(lastClosedAt.timeIntervalSince1970,
@@ -722,12 +666,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         // Refresh UI-only sensors (CoreWLAN, IP, Disk) asynchronously without
         // resetting histories or pushing an off-cadence chart point.
-        let procFlag = includeProcesses
         sampleAndRefresh(session: session, checkSleeping: true, sample: { [weak self] monitor in
             let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
             self?.sampleWiFi()
             var snap = MMMonitorSnapshot()
-            mm_monitor_sample_full(monitor, true, procFlag.value, false, Int32(ProcessInfo.processInfo.thermalState.rawValue), &snap)
+            mm_monitor_sample_full(monitor, true, false, Int32(ProcessInfo.processInfo.thermalState.rawValue), &snap)
             return (snap, needsNetWarmup)
         }, onRefresh: { [weak self] snapshot, needsNetWarmup in
             guard let self else { return }
@@ -760,7 +703,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // the child exits adopts the cancelling run (no overlap, no
         // stale Running state).
         NetworkDetailView.cancelActiveSpeedTest()
-        includeProcesses.value = false
         includeDiskDetail.value = false
         cancelWarmups()
         stopEventMonitor()
