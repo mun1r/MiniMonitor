@@ -278,7 +278,11 @@ final class SystemDetailView: NSView {
                 ? format("%.0f MB", m.memCompressedGB * 1024.0)
                 : format("%.2f GB", m.memCompressedGB)) : "N/A")
         memCacheLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memCachedGB) : "N/A")
-        memSwapLabel.setToolTipIfChanged(m.swapAvailable ? nil : "Swap statistics unavailable")
+        memSwapLabel.setToolTipIfChanged(!m.swapAvailable
+            ? "Swap statistics unavailable"
+            : m.swapUsedGB > 0.001
+                ? "macOS may keep inactive pages in swap even while memory pressure is Normal"
+                : nil)
         memSwapLabel.setText(!m.swapAvailable ? "N/A"
             : m.swapUsedGB > 0.001
                 ? format("%.2f / %.1f GB", m.swapUsedGB, m.swapTotalGB)

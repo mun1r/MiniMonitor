@@ -252,7 +252,7 @@ final class DashboardViewController: NSViewController {
         activityButton.font = .systemFont(ofSize: 11.5)
         activityButton.horizontalPadding = 8
         activityButton.verticalPadding = 4
-        activityButton.contentTintColor = Theme.secondaryText
+        activityButton.contentTintColor = .labelColor
         activityButton.toolTip = "Open Activity Monitor"
 
         let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
@@ -260,7 +260,7 @@ final class DashboardViewController: NSViewController {
         quitButton.font = .systemFont(ofSize: 11.5)
         quitButton.horizontalPadding = 8
         quitButton.verticalPadding = 4
-        quitButton.contentTintColor = Theme.secondaryText
+        quitButton.contentTintColor = .labelColor
         quitButton.toolTip = "Quit MiniMonitor"
 
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
