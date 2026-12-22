@@ -107,7 +107,7 @@ enum PureTests {
                 fallbackText: "TCMz fallback",
                 lastText: "middle-tier median")
               == ThermalDetailText(
-                    visible: "med 41° · now 56°",
+                    visible: "med 41° · peak 56°",
                     spoken: "10-second trailing average, "
                         + "representative median 41°, "
                         + "current raw maximum 56°"),
@@ -120,7 +120,7 @@ enum PureTests {
                 fallbackText: "representative median",
                 lastText: "representative median")
               == ThermalDetailText(
-                    visible: "med -- · now 47°",
+                    visible: "med -- · peak 47°",
                     spoken: "5-second trailing average, "
                         + "representative median unavailable, "
                         + "current raw maximum 47°"),
@@ -228,6 +228,20 @@ enum PureTests {
               "ceiling above peak")
         check(ceilingLabel("5.6 W") == "≤5.6 W", "ceiling label prefix")
 
+        // CPU/GPU overview values retain a consistent temperature slot.
+        check(overviewUtilizationText(available: true, usage: 4.2,
+                                      temperatureCelsius: 49.6)
+              == "4% · 50 °C", "overview utilization with temperature")
+        check(overviewUtilizationText(available: true, usage: 12.6,
+                                      temperatureCelsius: nil)
+              == "13% · -- °C", "overview utilization missing temperature")
+        check(overviewUtilizationText(available: true, usage: 12.6,
+                                      temperatureCelsius: .nan)
+              == "13% · -- °C", "overview utilization rejects non-finite temperature")
+        check(overviewUtilizationText(available: false, usage: 12.6,
+                                      temperatureCelsius: 49)
+              == "N/A", "overview utilization unavailable")
+
         // One-line overview Network text: normal is rates only;
         // abnormal states stay visible concisely.
         func netText(counters: Bool = true, rate: Bool = true,
@@ -280,17 +294,17 @@ enum PureTests {
         // One-line overview Power text: nominal hides Normal text;
         // non-nominal thermal stays visible, unavailable is honest.
         check(overviewPowerText(available: true, sourceLabel: "System",
-                                wattsText: "4.9W", thermalRawValue: 0,
-                                thermalLabel: "Normal") == "System 4.9W",
+                                wattsText: "4.9 W", thermalRawValue: 0,
+                                thermalLabel: "Normal") == "System 4.9 W",
               "overview power nominal")
         check(overviewPowerText(available: true, sourceLabel: "SoC",
-                                wattsText: "1.6W", thermalRawValue: 1,
-                                thermalLabel: "Fair") == "SoC 1.6W · Fair",
+                                wattsText: "1.6 W", thermalRawValue: 1,
+                                thermalLabel: "Fair") == "SoC 1.6 W · Fair",
               "overview power fair visible")
         check(overviewPowerText(available: true, sourceLabel: "System",
-                                wattsText: "9.0W", thermalRawValue: 3,
+                                wattsText: "9.0 W", thermalRawValue: 3,
                                 thermalLabel: "Critical")
-              == "System 9.0W · Critical",
+              == "System 9.0 W · Critical",
               "overview power critical visible")
         check(overviewPowerText(available: false, sourceLabel: "Power",
                                 wattsText: "--W", thermalRawValue: 0,
