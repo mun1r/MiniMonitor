@@ -222,7 +222,7 @@ func hotspotThermalDetail(available: Bool,
             + format("%.0f°", representativeCelsius)
         : "representative median unavailable"
     return ThermalDetailText(
-        visible: "\(median) · now \(format("%.0f°", rawCelsius))",
+        visible: "\(median) · peak \(format("%.0f°", rawCelsius))",
         spoken: "\(spokenAverage), \(spokenMedian), "
             + "current raw maximum \(format("%.0f°", rawCelsius))")
 }
@@ -350,6 +350,19 @@ func compactMenuBarRate(_ bytesPerSecond: Double) -> String {
         return format("%.0fK", bytesPerSecond / 1024)
     }
     return format("%.0fB", bytesPerSecond)
+}
+
+/// Consistent compact CPU/GPU overview value. Utilization and
+/// temperature keep the same visual slot even when a temperature
+/// sensor is unavailable, so a missing reading is explicit rather
+/// than looking like a different row design.
+func overviewUtilizationText(available: Bool, usage: Double,
+                             temperatureCelsius: Double?) -> String {
+    guard available else { return "N/A" }
+    guard let temperatureCelsius, temperatureCelsius.isFinite else {
+        return format("%.0f%% · -- °C", usage)
+    }
+    return format("%.0f%% · %.0f °C", usage, temperatureCelsius)
 }
 
 // MARK: - One-line overview row text
