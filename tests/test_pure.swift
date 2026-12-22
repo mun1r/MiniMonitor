@@ -72,6 +72,79 @@ enum PureTests {
         check(thermalAccent(available: true, thermalRawValue: 99) == .neutral,
               "thermal unknown neutral")
 
+        // Thermal detail second lines: averaging window named,
+        // fallback/unavailable reasons visible, never tooltip-only.
+        check(hotspotThermalDetail(
+                available: true, sourceRawValue: 1, validCount: 14,
+                expectedCount: 14, averageSeconds: 10,
+                representativeAvailable: true,
+                representativeCelsius: 41.4, rawCelsius: 56.2,
+                fallbackText: "TCMz fallback",
+                lastText: "middle-tier median")
+              == "10s avg · med 41° · raw peak 56°",
+              "thermal P detail")
+        check(hotspotThermalDetail(
+                available: true, sourceRawValue: 1, validCount: 9,
+                expectedCount: 9, averageSeconds: 5,
+                representativeAvailable: false,
+                representativeCelsius: 0, rawCelsius: 47,
+                fallbackText: "representative median",
+                lastText: "representative median")
+              == "5s avg · med -- · raw peak 47°",
+              "thermal GPU detail median unavailable")
+        check(hotspotThermalDetail(
+                available: true, sourceRawValue: 2, validCount: 1,
+                expectedCount: 1, averageSeconds: 10,
+                representativeAvailable: true,
+                representativeCelsius: 41, rawCelsius: 52,
+                fallbackText: "TCMz fallback",
+                lastText: "middle-tier median")
+              == "10s avg · TCMz fallback",
+              "thermal hotspot fallback detail")
+        check(hotspotThermalDetail(
+                available: false, sourceRawValue: 0, validCount: 2,
+                expectedCount: 6, averageSeconds: 5,
+                representativeAvailable: false,
+                representativeCelsius: 0, rawCelsius: 0,
+                fallbackText: "middle-tier median",
+                lastText: "representative median")
+              == "unavailable · too few sensors (2/6)",
+              "thermal hotspot unavailable detail")
+        check(socThermalDetail(
+                available: true, sourceRawValue: 1, validCount: 14,
+                expectedCount: 14, pmu2Available: true,
+                pmu2SourceRawValue: 1, pmu2Celsius: 36.4)
+              == "PMU2 die 36°",
+              "thermal SoC detail")
+        check(socThermalDetail(
+                available: true, sourceRawValue: 2, validCount: 17,
+                expectedCount: 17, pmu2Available: true,
+                pmu2SourceRawValue: 2, pmu2Celsius: 36)
+              == "fallback · SMC TPD median · PMU2 die 36° · SMC TRD median",
+              "thermal SoC fallback detail")
+        check(socThermalDetail(
+                available: false, sourceRawValue: 0, validCount: 0,
+                expectedCount: 14, pmu2Available: false,
+                pmu2SourceRawValue: 0, pmu2Celsius: 0)
+              == "unavailable · too few sensors (0/14)",
+              "thermal SoC unavailable detail")
+        check(ssdThermalDetail(available: true, sourceRawValue: 1,
+                               validCount: 5, expectedCount: 5)
+              == "NAND + TH* median",
+              "thermal SSD detail")
+        check(ssdThermalDetail(available: true, sourceRawValue: 2,
+                               validCount: 1, expectedCount: 1)
+              == "fallback · TH0p",
+              "thermal SSD fallback detail")
+        check(ssdThermalDetail(available: true, sourceRawValue: 3,
+                               validCount: 1, expectedCount: 1)
+              == "fallback · NAND only",
+              "thermal SSD last detail")
+        check(ssdThermalDetail(available: false, sourceRawValue: 0,
+                               validCount: 1, expectedCount: 5)
+              == "unavailable · too few sensors (1/5)",
+              "thermal SSD unavailable detail")
+
         // Cmd+[: Caps Lock/Function are not inputs, so they cannot
         // reject; Shift/Option/Control do.
         check(isBackShortcut(command: true, shift: false, option: false,

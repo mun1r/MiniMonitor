@@ -91,23 +91,37 @@ private func makeKeyValueRow(key: String, value: String, width: CGFloat) -> (NSS
     return (row, valLabel)
 }
 
-/// Detail tooltip text for a hotspot row: representative-tier median plus the
-/// raw (unsmoothed) hotspot peak, or the fallback source when the primary
-/// tier is unavailable. Source ids are MM_TEMP_SOURCE_* from the sampler.
-private func hotspotSublabel(reading: MMTempReading, representative: MMTempReading,
-                             fallbackText: String, lastText: String) -> String {
-    guard reading.available else {
-        // validCount/expectedCount are from the last tier tried; the
-        // proven fact is only that too few sensors answered validly.
-        return reading.expectedCount > 0
-            ? "too few sensors (\(reading.validCount)/\(reading.expectedCount))"
-            : "unavailable"
-    }
-    if reading.source == MM_TEMP_SOURCE_FALLBACK { return fallbackText }
-    if reading.source == MM_TEMP_SOURCE_LAST { return lastText }
-    let median = representative.available
-        ? format("med %.0f°", representative.celsius) : "med --"
-    return "\(median) · peak \(format("%.0f°", reading.rawCelsius))"
+/// Two-line Thermal row: name + tabular value on the first line, a
+/// small secondary context line under it (averaging window, median,
+/// raw peak, fallback source, or unavailable reason). The context is
+/// visible text and the row's accessibility value, never tooltip-only;
+/// the tooltip only adds the full definition. Children are not
+/// separate accessibility elements so VoiceOver reads one row once.
+private func makeThermalRow(key: String, width: CGFloat)
+    -> (NSStackView, NSTextField, NSTextField) {
+    let keyLabel = makeLabel(key, font: .systemFont(ofSize: 11.5),
+                             color: Theme.secondaryText)
+    let valLabel = makeLabel("-- °C",
+                             font: .monospacedDigitSystemFont(ofSize: 11.5,
+                                                              weight: .medium))
+    valLabel.alignment = .right
+    let detailLabel = makeLabel(
+        "unavailable",
+        font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+        color: Theme.secondaryText)
+    let topRow = makeRow([keyLabel, NSView(), valLabel], width: width)
+    let row = makeStack([topRow, detailLabel], orientation: .vertical,
+                        alignment: .leading, spacing: 1)
+    row.translatesAutoresizingMaskIntoConstraints = false
+    row.widthAnchor.constraint(equalToConstant: width).isActive = true
+    keyLabel.setAccessibilityElement(false)
+    valLabel.setAccessibilityElement(false)
+    detailLabel.setAccessibilityElement(false)
+    row.setAccessibilityElement(true)
+    row.setAccessibilityRole(.staticText)
+    row.setAccessibilityLabel(key)
+    row.setAccessibilityValue("-- °C, unavailable")
+    return (row, valLabel, detailLabel)
 }
 
 // MARK: - 1. System detail view (charts, Memory breakdown, Uptime)
@@ -1420,14 +1434,19 @@ final class PowerDetailView: NSView {
     private let adapterValueLabel: NSTextField
     private let pTempRow: NSStackView
     private let pTempLabel: NSTextField
+    private let pTempDetailLabel: NSTextField
     private let eTempRow: NSStackView
     private let eTempLabel: NSTextField
+    private let eTempDetailLabel: NSTextField
     private let gpuTempRow: NSStackView
     private let gpuTempLabel: NSTextField
+    private let gpuTempDetailLabel: NSTextField
     private let socTempRow: NSStackView
     private let socTempLabel: NSTextField
+    private let socTempDetailLabel: NSTextField
     private let ssdTempRow: NSStackView
     private let ssdTempLabel: NSTextField
+    private let ssdTempDetailLabel: NSTextField
     private let fanValueLabel: NSTextField
     private let thermalValueLabel: NSTextField
 
@@ -1472,21 +1491,26 @@ final class PowerDetailView: NSView {
 
         let thermalTitle = makeLabel("Thermal", font: .systemFont(ofSize: 11, weight: .semibold),
                                      color: Theme.secondaryText)
-        let (pRow, pLbl) = makeKeyValueRow(key: "CPU P hotspot", value: "-- °C", width: width)
-        let (eRow, eLbl) = makeKeyValueRow(key: "CPU E hotspot", value: "-- °C", width: width)
-        let (gRow, gLbl) = makeKeyValueRow(key: "GPU hotspot", value: "-- °C", width: width)
-        let (sRow, sLbl) = makeKeyValueRow(key: "SoC / PMU die", value: "-- °C", width: width)
-        let (ssdRow, ssdLbl) = makeKeyValueRow(key: "SSD", value: "-- °C", width: width)
+        let (pRow, pLbl, pDetail) = makeThermalRow(key: "CPU P hotspot", width: width)
+        let (eRow, eLbl, eDetail) = makeThermalRow(key: "CPU E hotspot", width: width)
+        let (gRow, gLbl, gDetail) = makeThermalRow(key: "GPU hotspot", width: width)
+        let (sRow, sLbl, sDetail) = makeThermalRow(key: "SoC / PMU die", width: width)
+        let (ssdRow, ssdLbl, ssdDetail) = makeThermalRow(key: "SSD", width: width)
         pTempRow = pRow
         pTempLabel = pLbl
+        pTempDetailLabel = pDetail
         eTempRow = eRow
         eTempLabel = eLbl
+        eTempDetailLabel = eDetail
         gpuTempRow = gRow
         gpuTempLabel = gLbl
+        gpuTempDetailLabel = gDetail
         socTempRow = sRow
         socTempLabel = sLbl
+        socTempDetailLabel = sDetail
         ssdTempRow = ssdRow
         ssdTempLabel = ssdLbl
+        ssdTempDetailLabel = ssdDetail
 
         let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM", width: width)
         let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure", value: "Unknown", width: width)
@@ -1582,38 +1606,88 @@ final class PowerDetailView: NSView {
             adapterValueLabel.setText("--")
         }
 
-        // Honest temperature rows: smoothed cluster hotspots, SoC/PMU die
-        // median, SSD median. Secondary detail (med · peak, PMU2 die, or
-        // proven unavailability reason) lives in each row's tooltip.
-        func setRowTip(_ row: NSView, _ tip: String) {
-            if row.toolTip != tip { row.toolTip = tip }
+        // Honest two-line temperature rows: smoothed cluster hotspots,
+        // SoC/PMU die median, SSD median. The visible second line names
+        // the averaging window / median / raw peak, PMU2 die, fallback
+        // source, or proven unavailability reason; the same text is the
+        // row's accessibility value, and the tooltip only defines terms.
+        func setThermalRow(_ row: NSStackView, _ valueLabel: NSTextField,
+                           _ detailLabel: NSTextField, value: String,
+                           detail: String, definition: String) {
+            valueLabel.setText(value)
+            detailLabel.setText(detail)
+            row.setAccessibilityValue("\(value), \(detail)")
+            if row.toolTip != definition { row.toolTip = definition }
         }
-        pTempLabel.setText(m.pCoreHotspot.tempText)
-        setRowTip(pTempRow, hotspotSublabel(
-            reading: m.pCoreHotspot, representative: m.pCoreRepresentative,
-            fallbackText: "TCMz fallback", lastText: "middle-tier median"))
-        eTempLabel.setText(m.eCoreHotspot.tempText)
-        setRowTip(eTempRow, hotspotSublabel(
-            reading: m.eCoreHotspot, representative: m.eCoreRepresentative,
-            fallbackText: "middle-tier median", lastText: "representative median"))
-        gpuTempLabel.setText(m.gpuHotspot.tempText)
-        setRowTip(gpuTempRow, hotspotSublabel(
-            reading: m.gpuHotspot, representative: m.gpuRepresentative,
-            fallbackText: "representative median", lastText: "representative median"))
-        socTempLabel.setText(m.socDie.tempText)
-        setRowTip(socTempRow, !m.socDie.available
-            ? (m.socDie.expectedCount > 0
-                ? "too few sensors (\(m.socDie.validCount)/\(m.socDie.expectedCount))"
-                : "unavailable")
-            : m.socDie.source == MM_TEMP_SOURCE_FALLBACK ? "SMC TPD median"
-            : m.pmu2Die.available ? format("PMU2 die %.0f°", m.pmu2Die.celsius)
-            : "PMU tdie median")
-        ssdTempLabel.setText(m.ssdTemp.tempText)
-        setRowTip(ssdTempRow, m.ssdTemp.available
-            ? "NAND + TH* sensor median"
-            : m.ssdTemp.expectedCount > 0
-                ? "too few sensors (\(m.ssdTemp.validCount)/\(m.ssdTemp.expectedCount))"
-                : "unavailable")
+        func hotspotDetail(_ reading: MMTempReading,
+                           _ representative: MMTempReading,
+                           averageSeconds: Int, fallbackText: String,
+                           lastText: String) -> String {
+            hotspotThermalDetail(
+                available: reading.available,
+                sourceRawValue: reading.source,
+                validCount: reading.validCount,
+                expectedCount: reading.expectedCount,
+                averageSeconds: averageSeconds,
+                representativeAvailable: representative.available,
+                representativeCelsius: representative.celsius,
+                rawCelsius: reading.rawCelsius,
+                fallbackText: fallbackText, lastText: lastText)
+        }
+        setThermalRow(
+            pTempRow, pTempLabel, pTempDetailLabel,
+            value: m.pCoreHotspot.tempText,
+            detail: hotspotDetail(m.pCoreHotspot, m.pCoreRepresentative,
+                                  averageSeconds: 10,
+                                  fallbackText: "TCMz fallback",
+                                  lastText: "middle-tier median"),
+            definition: "Headline is the 10-second trailing average of "
+                + "the P hotspot tier; med is the representative-tier "
+                + "median and raw peak the current unsmoothed maximum.")
+        setThermalRow(
+            eTempRow, eTempLabel, eTempDetailLabel,
+            value: m.eCoreHotspot.tempText,
+            detail: hotspotDetail(m.eCoreHotspot, m.eCoreRepresentative,
+                                  averageSeconds: 5,
+                                  fallbackText: "middle-tier median",
+                                  lastText: "representative median"),
+            definition: "Headline is the 5-second trailing average of "
+                + "the E hotspot tier; med is the representative-tier "
+                + "median and raw peak the current unsmoothed maximum.")
+        setThermalRow(
+            gpuTempRow, gpuTempLabel, gpuTempDetailLabel,
+            value: m.gpuHotspot.tempText,
+            detail: hotspotDetail(m.gpuHotspot, m.gpuRepresentative,
+                                  averageSeconds: 5,
+                                  fallbackText: "representative median",
+                                  lastText: "representative median"),
+            definition: "Headline is the 5-second trailing average of "
+                + "the GPU hotspot tier; med is the representative-tier "
+                + "median and raw peak the current unsmoothed maximum.")
+        setThermalRow(
+            socTempRow, socTempLabel, socTempDetailLabel,
+            value: m.socDie.tempText,
+            detail: socThermalDetail(
+                available: m.socDie.available,
+                sourceRawValue: m.socDie.source,
+                validCount: m.socDie.validCount,
+                expectedCount: m.socDie.expectedCount,
+                pmu2Available: m.pmu2Die.available,
+                pmu2SourceRawValue: m.pmu2Die.source,
+                pmu2Celsius: m.pmu2Die.celsius),
+            definition: "Median of IOHID PMU tdie sensors (SMC TPD "
+                + "median as fallback). PMU2 is a separate die family, "
+                + "never mixed into the headline.")
+        setThermalRow(
+            ssdTempRow, ssdTempLabel, ssdTempDetailLabel,
+            value: m.ssdTemp.tempText,
+            detail: ssdThermalDetail(
+                available: m.ssdTemp.available,
+                sourceRawValue: m.ssdTemp.source,
+                validCount: m.ssdTemp.validCount,
+                expectedCount: m.ssdTemp.expectedCount),
+            definition: "Median of the NAND sensor and SMC TH* sensors; "
+                + "TH0p alone, then NAND alone, are labeled fallbacks.")
 
         if m.hasFan {
             fanValueLabel.setText(m.fanMaxRPM > 0
