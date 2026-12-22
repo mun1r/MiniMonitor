@@ -117,6 +117,27 @@ func boundedDetail(_ text: String) -> String? {
     return String(trimmed.prefix(200))
 }
 
+// MARK: - Popover geometry stability
+
+/// Height applied to the popover while one page stays open. Refresh
+/// ticks may grow it when content genuinely needs more room, but a
+/// smaller fitting measurement never shrinks it again until a page
+/// change or another structural reset. That breaks the grow/shrink
+/// oscillation that made the whole popover jitter every refresh.
+func stablePopoverHeight(current: Double, measured: Double,
+                         reset: Bool) -> Double {
+    reset || current <= 0 ? measured : max(current, measured)
+}
+
+/// Status-item length while the popover is anchored to it. A wider
+/// title (100%, a two-digit-M rate) may expand the item once, but it
+/// must not shrink back on the next refresh and drag the popover's
+/// anchor with it. Closing the popover releases the hold.
+func stableStatusItemLength(current: Double, measured: Double,
+                            popoverOpen: Bool) -> Double {
+    popoverOpen ? max(current, measured) : measured
+}
+
 // MARK: - Thermal accent decision
 
 /// Power accent from Apple's official thermal state, never wattage.

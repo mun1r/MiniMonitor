@@ -43,6 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastClosedPage: DetailPage = .overview
     private var lastClosedAt: Date?
     private var lastMenuTitle = ""
+    /// Applied popover height held stable for the current page;
+    /// refresh ticks may grow it, never shrink it (see
+    /// stablePopoverHeight). Reset on page/structural changes.
+    private var stablePopoverHeightValue: CGFloat = 0
+    private var stablePopoverPage: DetailPage?
     private var lastStatusAccessibilityValue = ""
     // Monitor-create retry state (sampler queue only for the attempt;
     // counters are touched there and in the launch block below).
@@ -224,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if self.isPopoverOpen, let dashboard = self.dashboard,
                    self.popoverSession == session {
                     dashboard.update(with: snapshot)
-                    self.resizePopoverToFit()
+                    self.resizePopoverToFit(resetStableHeight: true)
                     self.startTimer(interval: 2, leeway: 0.25, fullMode: true)
                     self.scheduleNetWarmup(session: session)
                 } else if !self.isPopoverOpen {
@@ -391,7 +396,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let imageWidth = button.image?.size.width ?? 0
         // 4 pt covers the icon/title adjacency plus a small edge
         // allowance; the previous 6 pt read as loose spacing.
-        let targetLength = ceil(imageWidth + textWidth + 4)
+        let measuredLength = ceil(imageWidth + textWidth + 4)
+        // While the popover is anchored to this item, never shrink
+        // it back after a wider title expanded it: the anchor (and
+        // the whole popover) would jump on every such refresh.
+        let targetLength = CGFloat(stableStatusItemLength(
+            current: Double(statusItem.length),
+            measured: Double(measuredLength),
+            popoverOpen: isPopoverOpen || popover.isShown))
         if statusItem.length != targetLength {
             statusItem.length = targetLength
         }
@@ -540,12 +552,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return NSSize(width: fitting.width, height: min(fitting.height, maxHeight))
     }
 
-    private func resizePopoverToFit() {
+    /// Refit after a refresh or a structural layout change.
+    /// Ordinary refresh ticks (`resetStableHeight == false`) may
+    /// only grow the applied height for the current page; a
+    /// smaller fitting measurement is held until the page changes
+    /// or a structural change (speed-test row) resets it. Width is
+    /// constant by construction. This stops the grow/shrink
+    /// oscillation that made the popover jitter every refresh.
+    private func resizePopoverToFit(resetStableHeight: Bool = false) {
         guard let dashboard = dashboard, popover.isShown else { return }
         let fitted = fittedPopoverSize(for: dashboard)
-        if abs(fitted.width - popover.contentSize.width) > 0.5 ||
-            abs(fitted.height - popover.contentSize.height) > 0.5 {
-            popover.contentSize = fitted
+        let reset = resetStableHeight
+            || stablePopoverPage != dashboard.currentPage
+        stablePopoverHeightValue = CGFloat(stablePopoverHeight(
+            current: Double(stablePopoverHeightValue),
+            measured: Double(fitted.height),
+            reset: reset))
+        stablePopoverPage = dashboard.currentPage
+        let target = NSSize(width: fitted.width,
+                            height: stablePopoverHeightValue)
+        if abs(target.width - popover.contentSize.width) > 0.5 ||
+            abs(target.height - popover.contentSize.height) > 0.5 {
+            popover.contentSize = target
         }
     }
 
@@ -614,7 +642,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.openActivityMonitor()
         }
         viewController.onLayoutChanged = { [weak self] in
-            self?.resizePopoverToFit()
+            // Page changes and speed-test row height changes are
+            // structural: allow the held height to reset.
+            self?.resizePopoverToFit(resetStableHeight: true)
         }
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
@@ -656,7 +686,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 viewController.update(with: initial)
             }
         }
-        popover.contentSize = fittedPopoverSize(for: viewController)
+        let initialSize = fittedPopoverSize(for: viewController)
+        stablePopoverHeightValue = initialSize.height
+        stablePopoverPage = viewController.currentPage
+        popover.contentSize = initialSize
 
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -690,6 +723,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
+        stablePopoverHeightValue = 0
+        stablePopoverPage = nil
+        // Release the status-item length held while the popover was
+        // anchored to it.
+        updateStatusItemLength(for: lastMenuTitle.isEmpty
+                               ? nil : lastMenuTitle)
         popoverSession += 1
         if suppressRestoreOnClose || isSleeping {
             lastClosedPage = .overview

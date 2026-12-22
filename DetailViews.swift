@@ -251,12 +251,12 @@ final class SystemDetailView: NSView {
     func update(with m: MMMonitorSnapshot) {
         cpuBar.update(progress: m.cpuUsage / 100.0, available: m.cpuAvailable)
         cpuPctLabel.setText(m.cpuAvailable ? format("%.1f%%", m.cpuUsage) : "N/A")
-        cpuPctLabel.toolTip = m.cpuAvailable ? nil : "CPU counters unavailable"
+        cpuPctLabel.setToolTipIfChanged(m.cpuAvailable ? nil : "CPU counters unavailable")
         cpuChart.update(values: m.cpuPoints)
 
         gpuBar.update(progress: m.gpuUsage / 100.0, available: m.gpuAvailable)
         gpuPctLabel.setText(m.gpuAvailable ? format("%.0f%%", m.gpuUsage) : "N/A")
-        gpuPctLabel.toolTip = m.gpuAvailable ? nil : "GPU utilization unavailable"
+        gpuPctLabel.setToolTipIfChanged(m.gpuAvailable ? nil : "GPU utilization unavailable")
         gpuChart.update(values: m.gpuPoints)
 
         let pressure = m.memoryAvailable ? m.memoryPressureText : "Unavailable"
@@ -265,8 +265,8 @@ final class SystemDetailView: NSView {
             : pressure == "Critical" ? Theme.hot
             : pressure == "Warning" ? Theme.warn : Theme.good
         pressureBadge.label.setText("● \(pressure)")
-        pressureBadge.toolTip = m.memoryAvailable
-            ? nil : "Memory statistics unavailable"
+        pressureBadge.setToolTipIfChanged(m.memoryAvailable
+            ? nil : "Memory statistics unavailable")
         pressureBadge.label.setColor(pColor)
         pressureBadge.pillColor = pColor.withAlphaComponent(0.16)
 
@@ -279,7 +279,7 @@ final class SystemDetailView: NSView {
                 ? format("%.0f MB", m.memCompressedGB * 1024.0)
                 : format("%.2f GB", m.memCompressedGB)) : "N/A")
         memCacheLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memCachedGB) : "N/A")
-        memSwapLabel.toolTip = m.swapAvailable ? nil : "Swap statistics unavailable"
+        memSwapLabel.setToolTipIfChanged(m.swapAvailable ? nil : "Swap statistics unavailable")
         memSwapLabel.setText(!m.swapAvailable ? "N/A"
             : m.swapUsedGB > 0.001
                 ? format("%.2f / %.1f GB", m.swapUsedGB, m.swapTotalGB)
@@ -946,11 +946,11 @@ final class NetworkDetailView: NSView {
         let rateOK = m.networkAvailable && m.networkRateAvailable
         downValueLabel.setText(rateOK ? formatRate(m.netInBps) : "N/A")
         upValueLabel.setText(rateOK ? formatRate(m.netOutBps) : "N/A")
-        downValueLabel.toolTip = !m.networkAvailable
+        downValueLabel.setToolTipIfChanged(!m.networkAvailable
             ? "Network counters unavailable"
             : m.networkRateAvailable ? nil
-            : "Rate unavailable: \(networkUnavailableLabel(m.networkUnavailableReason))"
-        upValueLabel.toolTip = downValueLabel.toolTip
+            : "Rate unavailable: \(networkUnavailableLabel(m.networkUnavailableReason))")
+        upValueLabel.setToolTipIfChanged(downValueLabel.toolTip)
         dualChart.update(primary: m.netInPoints, secondary: m.netOutPoints)
         sessionLabel.setText(m.networkAvailable
             ? "↓ \(formatBytes(m.netSessionInBytes))   ↑ \(formatBytes(m.netSessionOutBytes))"
@@ -1324,6 +1324,10 @@ final class NetworkDetailView: NSView {
     }
 
     private func setSpeedMessage(_ message: String, tooltip: String? = nil) {
+        // The retained-result age re-renders every refresh; only a
+        // real text change can change the row height, so only then
+        // ask the popover to refit.
+        let textChanged = speedResultLabel.stringValue != message
         speedResultLabel.setText(message)
         if speedResultLabel.toolTip != tooltip {
             speedResultLabel.toolTip = tooltip
@@ -1332,7 +1336,7 @@ final class NetworkDetailView: NSView {
         if speedResultLabel.accessibilityLabel() != spoken {
             speedResultLabel.setAccessibilityLabel(spoken)
         }
-        onLayoutChanged?()
+        if textChanged { onLayoutChanged?() }
     }
 
     private func retainedAgeText(_ result: RetainedSpeedResult) -> String {
@@ -1624,7 +1628,7 @@ final class DiskDetailView: NSView {
         locationBadge.label.setText(m.diskVolumeIsInternal ? "Internal" : "External")
         locationBadge.isHidden = !m.diskVolumeInternalKnown
         usageBar.update(progress: m.diskPercent / 100.0, available: m.diskAvailable)
-        usageBar.toolTip = m.diskAvailable ? nil : "Root volume statistics unavailable"
+        usageBar.setToolTipIfChanged(m.diskAvailable ? nil : "Root volume statistics unavailable")
         usageBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
         usedPctLabel.setText(m.diskAvailable ? format("%.0f%% used", m.diskPercent) : "N/A")
         availLabel.setText(m.diskAvailable ? format("%.0f GB available", m.diskFreeGB) : "N/A")
@@ -1643,16 +1647,16 @@ final class DiskDetailView: NSView {
         let ioReason = diskIOUnavailableLabel(m.diskIOUnavailableReason)
         if m.diskIORateAvailable {
             ioTitleLabel.setText("Live activity · all physical drives")
-            readRateLabel.toolTip = nil
-            writeRateLabel.toolTip = nil
+            readRateLabel.setToolTipIfChanged(nil)
+            writeRateLabel.setToolTipIfChanged(nil)
         } else if m.diskIOAvailable {
             ioTitleLabel.setText("All drives · rate N/A (\(ioReason))")
-            readRateLabel.toolTip = "Rate unavailable: \(ioReason)"
-            writeRateLabel.toolTip = readRateLabel.toolTip
+            readRateLabel.setToolTipIfChanged("Rate unavailable: \(ioReason)")
+            writeRateLabel.setToolTipIfChanged(readRateLabel.toolTip)
         } else {
             ioTitleLabel.setText("Live activity unavailable (\(ioReason))")
-            readRateLabel.toolTip = "Disk I/O unavailable: \(ioReason)"
-            writeRateLabel.toolTip = readRateLabel.toolTip
+            readRateLabel.setToolTipIfChanged("Disk I/O unavailable: \(ioReason)")
+            writeRateLabel.setToolTipIfChanged(readRateLabel.toolTip)
         }
         ioChart.update(primary: m.diskReadPoints, secondary: m.diskWritePoints)
         sessionIOLabel.setText(m.diskIOAvailable
@@ -1664,7 +1668,7 @@ final class DiskDetailView: NSView {
             ? "SMART · Internal SSD"
             : "SMART · Internal SSD · \(model.count > 28 ? String(model.prefix(27)) + "…" : model)")
         if m.hasSmart {
-            smartStatusLabel.toolTip = nil
+            smartStatusLabel.setToolTipIfChanged(nil)
             if m.smartStatusOK {
                 smartStatusLabel.setText("OK")
             } else if m.smartCriticalWarning != 0 {
@@ -1687,7 +1691,7 @@ final class DiskDetailView: NSView {
             // generic Unavailable: no internal candidate, ambiguous
             // internal drives, search failure, or SMART read failure.
             smartStatusLabel.setText(smartUnavailableLabel(m.smartUnavailableReason))
-            smartStatusLabel.toolTip = "SMART is bound to the internal SSD only"
+            smartStatusLabel.setToolTipIfChanged("SMART is bound to the internal SSD only")
             smartStatusLabel.setColor(Theme.secondaryText)
             smartWrittenLabel.setText("--")
             smartReadLabel.setText("--")
@@ -1867,8 +1871,8 @@ final class PowerDetailView: NSView {
             ? format("%.1f W", power.watts) : "-- W")
         systemIcon.setTint(powerAccent)
         powerChart.lineColor = powerAccent
-        systemValueLabel.toolTip = power.available ? nil
-            : "SMC System and SoC package readings unavailable"
+        systemValueLabel.setToolTipIfChanged(power.available ? nil
+            : "SMC System and SoC package readings unavailable")
         historyLabel.setText(m.powerHistoryLabel)
         let powerChartLabel = m.powerHistoryLabel
             + ", color shows thermal pressure "
@@ -1888,8 +1892,8 @@ final class PowerDetailView: NSView {
             : m.hasSoCPackagePower
                 ? "SoC breakdown · partial"
                 : "SoC breakdown · unavailable")
-        breakdownTitleLabel.toolTip = m.hasSoCBreakdown ? nil
-            : "Missing components are unavailable, never shown as 0 W"
+        breakdownTitleLabel.setToolTipIfChanged(m.hasSoCBreakdown ? nil
+            : "Missing components are unavailable, never shown as 0 W")
         socTotalLabel.setText(m.hasSoCPackagePower
             ? format("%.2f W", m.socPackagePowerW) : "--")
         cpuPowerLabel.setText(m.hasCPUPower
@@ -1902,8 +1906,8 @@ final class PowerDetailView: NSView {
             ? format("%.2f W", m.dramPowerW) : "--")
 
         adapterSublabel.setText(m.adapterPowerLabel)
-        adapterValueLabel.toolTip = m.hasAdapterPower ? nil
-            : "No positive adapter reading; plug state unknown"
+        adapterValueLabel.setToolTipIfChanged(m.hasAdapterPower ? nil
+            : "No positive adapter reading; plug state unknown")
         adapterIcon.setTint(Theme.secondaryText)
         if m.hasAdapterPower {
             adapterValueLabel.setText(format("%.1f W", m.adapterPowerW))
@@ -1923,7 +1927,7 @@ final class PowerDetailView: NSView {
                            definition: String) {
             valueLabel.setText(value)
             detailLabel.setText(detail.visible)
-            detailLabel.toolTip = detail.spoken
+            detailLabel.setToolTipIfChanged(detail.spoken)
             let spokenValue = "\(value), \(detail.spoken)"
             if row.accessibilityValue() as? String != spokenValue {
                 row.setAccessibilityValue(spokenValue)
@@ -2004,10 +2008,10 @@ final class PowerDetailView: NSView {
             fanValueLabel.setText(m.fanMaxRPM > 0
                                   ? format("%.0f / %.0f RPM", m.fanRPM, m.fanMaxRPM)
                                   : format("%.0f RPM", m.fanRPM))
-            fanValueLabel.toolTip = nil
+            fanValueLabel.setToolTipIfChanged(nil)
         } else {
             fanValueLabel.setText("--")
-            fanValueLabel.toolTip = "Fan reading unavailable"
+            fanValueLabel.setToolTipIfChanged("Fan reading unavailable")
         }
 
         let thermal = Theme.thermalStatus(thermalState)

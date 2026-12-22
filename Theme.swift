@@ -121,6 +121,12 @@ extension NSTextField {
     }
 }
 
+extension NSView {
+    func setToolTipIfChanged(_ text: String?) {
+        if toolTip != text { toolTip = text }
+    }
+}
+
 extension NSImageView {
     func setTint(_ color: NSColor) {
         if contentTintColor !== color { contentTintColor = color }
