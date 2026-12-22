@@ -87,7 +87,9 @@ final class SparklineView: NSView {
             ? chartCeiling(values: points, floor: autoScaleFloor) : 100.0
 
         let drawsScale = showScaleLabel && autoScale && bounds.height >= 36
-        let padTop: CGFloat = drawsScale ? 14.0 : 3.0
+        let drawsSpan = (spanLabel?.isEmpty == false) && bounds.height >= 28
+        let hasHeaderStrip = drawsScale || drawsSpan
+        let padTop: CGFloat = hasHeaderStrip ? 14.0 : 3.0
         let padBottom: CGFloat = 3.0
         let usableHeight = max(bounds.height - padTop - padBottom, 1)
         let width = bounds.width
@@ -116,14 +118,14 @@ final class SparklineView: NSView {
         if !currentSegment.isEmpty { segments.append(currentSegment) }
         let latestPoint = points.last?.isFinite == true ? segments.last?.last : nil
 
-        // Subtle chart frame + faint baseline/mid gridlines and optional ceiling scale.
+        // Subtle chart frame + faint baseline/mid gridlines and optional ceiling/span header strip.
         let bgPath = CGPath(roundedRect: bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
         context.setFillColor(NSColor.labelColor.withAlphaComponent(
             Theme.contrastAlpha(normal: 0.04, increased: 0.09)).cgColor)
         context.addPath(bgPath)
         context.fillPath()
 
-        if drawsScale {
+        if hasHeaderStrip {
             let topY = padBottom + usableHeight
             context.saveGState()
             context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
@@ -135,13 +137,22 @@ final class SparklineView: NSView {
             context.strokePath()
             context.restoreGState()
 
-            let scaleString = ceilingLabel(
-                scaleLabelFormatter?(maxValue) ?? formatRate(maxValue))
-            let scaleAttrs: [NSAttributedString.Key: Any] = [
+            let headerAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
                 .foregroundColor: Theme.secondaryText,
             ]
-            (scaleString as NSString).draw(at: CGPoint(x: 5, y: bounds.height - 13), withAttributes: scaleAttrs)
+            if drawsScale {
+                let scaleString = ceilingLabel(
+                    scaleLabelFormatter?(maxValue) ?? formatRate(maxValue))
+                (scaleString as NSString).draw(at: CGPoint(x: 5, y: bounds.height - 13),
+                                               withAttributes: headerAttrs)
+            }
+            if drawsSpan, let span = spanLabel {
+                let spanNS = span as NSString
+                let spanSize = spanNS.size(withAttributes: headerAttrs)
+                spanNS.draw(at: CGPoint(x: width - spanSize.width - 5, y: bounds.height - 13),
+                            withAttributes: headerAttrs)
+            }
         }
 
         context.setStrokeColor(NSColor.labelColor.withAlphaComponent(
@@ -243,28 +254,6 @@ final class SparklineView: NSView {
                 ? pointColors[pointColors.count - 1] : lineColor
             context.setFillColor(dotColor.cgColor)
             context.fillEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
-        }
-
-        // Top-right time-span label, matching DualSparklineView's font/position.
-        // When there is no dedicated scale header strip (!drawsScale), draw a
-        // subtle translucent backdrop so high curves never obscure the label.
-        if let span = spanLabel, !span.isEmpty, bounds.height >= 28 {
-            let spanText = span as NSString
-            let spanAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
-                .foregroundColor: Theme.secondaryText,
-            ]
-            let textSize = spanText.size(withAttributes: spanAttrs)
-            let drawOrigin = CGPoint(x: width - textSize.width - 5, y: bounds.height - 13)
-            if !drawsScale {
-                let badgeRect = CGRect(x: drawOrigin.x - 2.5, y: drawOrigin.y - 0.5,
-                                       width: textSize.width + 5, height: textSize.height + 1)
-                context.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(
-                    Theme.contrastAlpha(normal: 0.68, increased: 0.92)).cgColor)
-                context.addPath(CGPath(roundedRect: badgeRect, cornerWidth: 3, cornerHeight: 3, transform: nil))
-                context.fillPath()
-            }
-            spanText.draw(at: drawOrigin, withAttributes: spanAttrs)
         }
     }
 

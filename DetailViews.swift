@@ -204,22 +204,19 @@ final class SystemDetailView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        let usageTitle = makeLabel("Hardware usage", font: .systemFont(ofSize: 11, weight: .semibold),
-                                   color: Theme.secondaryText)
-
         let cpuLabel = makeLabel("CPU", font: .systemFont(ofSize: 12, weight: .medium))
         cpuLabel.constrain(width: 36)
         cpuBar.constrain(width: width - 102, height: 6)
         let cpuBarRow = makeRow([cpuLabel, cpuBar, NSView(), cpuPctLabel], width: width, spacing: 6)
 
-        cpuChart.constrain(width: width, height: 36)
+        cpuChart.constrain(width: width, height: 44)
 
         let gpuLabel = makeLabel("GPU", font: .systemFont(ofSize: 12, weight: .medium))
         gpuLabel.constrain(width: 36)
         gpuBar.constrain(width: width - 102, height: 6)
         let gpuBarRow = makeRow([gpuLabel, gpuBar, NSView(), gpuPctLabel], width: width, spacing: 6)
 
-        gpuChart.constrain(width: width, height: 36)
+        gpuChart.constrain(width: width, height: 44)
 
         let memTitle = makeLabel("Memory", font: .systemFont(ofSize: 11, weight: .semibold),
                                  color: Theme.secondaryText)
@@ -229,14 +226,14 @@ final class SystemDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let memTopRow = makeRow([memPressureLeft, NSView(), memTotalLabel], width: width)
 
-        memChart.constrain(width: width, height: 34)
+        memChart.constrain(width: width, height: 42)
 
         let uptimeRow = makeStack(
             [Symbol.iconView(name: "clock", color: Theme.secondaryText, size: 12), uptimeLabel],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
 
         let stack = makeStack(
-            [usageTitle, cpuBarRow, cpuChart, gpuBarRow, gpuChart, makeDetailDivider(width: width),
+            [cpuBarRow, cpuChart, gpuBarRow, gpuChart, makeDetailDivider(width: width),
              memTitle, memTopRow, appRow, wiredRow, compRow, cacheRow, swapRow, memChart,
              makeDetailDivider(width: width), uptimeRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
