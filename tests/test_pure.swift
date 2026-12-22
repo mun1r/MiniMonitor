@@ -81,7 +81,7 @@ enum PureTests {
                 representativeCelsius: 41.4, rawCelsius: 56.2,
                 fallbackText: "TCMz fallback",
                 lastText: "middle-tier median")
-              == "10s avg · med 41° · raw peak 56°",
+              == "10s avg · med 41° · peak 56°",
               "thermal P detail")
         check(hotspotThermalDetail(
                 available: true, sourceRawValue: 1, validCount: 9,
@@ -90,7 +90,7 @@ enum PureTests {
                 representativeCelsius: 0, rawCelsius: 47,
                 fallbackText: "representative median",
                 lastText: "representative median")
-              == "5s avg · med -- · raw peak 47°",
+              == "5s avg · med -- · peak 47°",
               "thermal GPU detail median unavailable")
         check(hotspotThermalDetail(
                 available: true, sourceRawValue: 2, validCount: 1,
@@ -114,13 +114,13 @@ enum PureTests {
                 available: true, sourceRawValue: 1, validCount: 14,
                 expectedCount: 14, pmu2Available: true,
                 pmu2SourceRawValue: 1, pmu2Celsius: 36.4)
-              == "PMU2 die 36°",
+              == "PMU2 36°",
               "thermal SoC detail")
         check(socThermalDetail(
                 available: true, sourceRawValue: 2, validCount: 17,
                 expectedCount: 17, pmu2Available: true,
                 pmu2SourceRawValue: 2, pmu2Celsius: 36)
-              == "fallback · SMC TPD median · PMU2 die 36° · SMC TRD median",
+              == "fallback · SMC TPD median · PMU2 36° · SMC TRD median",
               "thermal SoC fallback detail")
         check(socThermalDetail(
                 available: false, sourceRawValue: 0, validCount: 0,
@@ -130,7 +130,7 @@ enum PureTests {
               "thermal SoC unavailable detail")
         check(ssdThermalDetail(available: true, sourceRawValue: 1,
                                validCount: 5, expectedCount: 5)
-              == "NAND + TH* median",
+              == "NAND + TH median",
               "thermal SSD detail")
         check(ssdThermalDetail(available: true, sourceRawValue: 2,
                                validCount: 1, expectedCount: 1)

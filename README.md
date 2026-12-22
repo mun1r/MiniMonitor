@@ -29,7 +29,7 @@ scrolls on short displays.
   history chart, SoC breakdown, adapter power, and a compact Thermal
   section (CPU P/E hotspot, GPU hotspot, SoC/PMU die, and SSD
   temperatures as two-line rows whose second line names the averaging
-  window, median/raw peak, PMU2 die, fallback source, or unavailable
+  window, median/peak, PMU2, fallback source, or unavailable
   reason, plus fan speed and thermal state).
 
 ## Build
@@ -144,7 +144,7 @@ build output and a build never dirties the working tree.
   showing a blank address. Chart ceiling labels are prefixed `≤`
   because they are the scale ceiling, not the peak; the memory chart
   carries an explicit `2m` span badge, and each Thermal temperature
-  row's second line reads e.g. `10s avg · med 41° · raw peak 56°`
+  row's second line reads e.g. `10s avg · med 41° · peak 56°`
   (trailing-average headline · representative-tier median · raw
   hotspot peak), with fallback/unavailable reasons visible in place.
 - Disk I/O identity is per `IOBlockStorageDriver` registry entry: live
@@ -168,7 +168,8 @@ build output and a build never dirties the working tree.
   probing all 1369 SMC keys and 40 IOHID temperature services across
   idle/gpu/disk/cpu phases. CPU P/E and GPU cards show the smoothed
   hotspot tier (SMC `Tp`/`Te`/`Tg`) with the averaging window,
-  representative-tier median, and raw peak on the row's second line;
+  representative-tier median, and current raw peak (shown as `peak`)
+  on the row's second line;
   SoC/PMU die is the median of IOHID
   `PMU tdie*` (not a CPU temperature); SSD is the median of NAND + `TH*`.
   Power-gated GPU sentinels and constant/calibration sensors are

@@ -4,9 +4,9 @@
 
 - Power detail Thermal temperatures are two-line rows: the headline
   value stays right-aligned, and a visible secondary line names the
-  trailing-average window, representative median, and raw peak for
-  hotspots (`10s avg · med 41° · raw peak 56°`), PMU2 die for
-  SoC/PMU, the NAND + TH* source for SSD, or the proven fallback
+  trailing-average window, representative median, and current raw
+  peak for hotspots (`10s avg · med 41° · peak 56°`), PMU2 for
+  SoC/PMU, the NAND + TH source for SSD, or the proven fallback
   source / too-few-sensors reason when a reading is not primary.
   The same text is each row's accessibility value; tooltips only
   define the terms.

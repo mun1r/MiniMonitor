@@ -143,7 +143,8 @@ func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
 //
 // Visible second line under each Power-detail temperature. The
 // headline hotspot is a trailing mean, so the line names the averaging
-// window before the representative median and raw peak; fallback and
+// window before the representative median and current raw peak
+// (shown as "peak"); fallback and
 // unavailable states name their proven source/reason instead of
 // hiding in a tooltip. Source raw values match MM_TEMP_SOURCE_* in
 // SystemMonitor.h (none 0, primary 1, fallback 2, last 3).
@@ -174,7 +175,7 @@ func hotspotThermalDetail(available: Bool,
     if sourceRawValue == 3 { return "\(average) · \(lastText)" }
     let median = representativeAvailable
         ? format("med %.0f°", representativeCelsius) : "med --"
-    return "\(average) · \(median) · raw peak \(format("%.0f°", rawCelsius))"
+    return "\(average) · \(median) · peak \(format("%.0f°", rawCelsius))"
 }
 
 func socThermalDetail(available: Bool,
@@ -189,7 +190,7 @@ func socThermalDetail(available: Bool,
                                      expectedCount: expectedCount)
     }
     let pmu2 = pmu2Available
-        ? "PMU2 die \(format("%.0f°", pmu2Celsius))"
+        ? "PMU2 \(format("%.0f°", pmu2Celsius))"
             + (pmu2SourceRawValue == 2 ? " · SMC TRD median" : "")
         : "PMU2 unavailable"
     if sourceRawValue == 2 {
@@ -209,7 +210,7 @@ func ssdThermalDetail(available: Bool,
     switch sourceRawValue {
     case 2: return "fallback · TH0p"
     case 3: return "fallback · NAND only"
-    default: return "NAND + TH* median"
+    default: return "NAND + TH median"
     }
 }
 

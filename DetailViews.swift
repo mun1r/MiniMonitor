@@ -83,37 +83,47 @@ private func makeDetailDivider(width: CGFloat) -> HairlineView {
     return line
 }
 
-private func makeKeyValueRow(key: String, value: String, width: CGFloat) -> (NSStackView, NSTextField) {
-    let keyLabel = makeLabel(key, font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
-    let valLabel = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+private func makeKeyValueRow(key: String, value: String, width: CGFloat,
+                             emphasized: Bool = false)
+    -> (NSStackView, NSTextField) {
+    // Emphasized rows share the Thermal grid: primary-weight label and
+    // value, so Fan/Thermal pressure sit in the same rhythm as the
+    // two-line temperature rows above them.
+    let keyLabel = makeLabel(
+        key,
+        font: .systemFont(ofSize: 11.5, weight: emphasized ? .medium : .regular),
+        color: emphasized ? .labelColor : Theme.secondaryText)
+    let valLabel = makeLabel(
+        value,
+        font: .monospacedDigitSystemFont(ofSize: emphasized ? 12 : 11.5,
+                                         weight: emphasized ? .semibold : .medium))
     valLabel.alignment = .right
     let row = makeRow([keyLabel, NSView(), valLabel], width: width)
     return (row, valLabel)
 }
 
-/// Two-line Thermal row: name + tabular value on the first line, a
-/// small secondary context line under it (averaging window, median,
-/// raw peak, fallback source, or unavailable reason). The context is
-/// visible text and the row's accessibility value, never tooltip-only;
-/// the tooltip only adds the full definition. Children are not
-/// separate accessibility elements so VoiceOver reads one row once.
+/// Two-line Thermal row: a tight left block (primary name, then a
+/// clearly smaller/dimmer context line 1pt under it: averaging window,
+/// median, peak, fallback source, or unavailable reason) with the
+/// tabular value right-aligned and vertically centered on the block.
+/// The context is visible text and the row's accessibility value,
+/// never tooltip-only; the tooltip only adds the full definition.
+/// Children are not separate accessibility elements so VoiceOver
+/// reads one row once.
 private func makeThermalRow(key: String, width: CGFloat)
     -> (NSStackView, NSTextField, NSTextField) {
-    let keyLabel = makeLabel(key, font: .systemFont(ofSize: 11.5),
-                             color: Theme.secondaryText)
+    let keyLabel = makeLabel(key, font: .systemFont(ofSize: 11.5, weight: .medium))
     let valLabel = makeLabel("-- °C",
-                             font: .monospacedDigitSystemFont(ofSize: 11.5,
-                                                              weight: .medium))
+                             font: .monospacedDigitSystemFont(ofSize: 12,
+                                                              weight: .semibold))
     valLabel.alignment = .right
     let detailLabel = makeLabel(
         "unavailable",
-        font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-        color: Theme.secondaryText)
-    let topRow = makeRow([keyLabel, NSView(), valLabel], width: width)
-    let row = makeStack([topRow, detailLabel], orientation: .vertical,
-                        alignment: .leading, spacing: 1)
-    row.translatesAutoresizingMaskIntoConstraints = false
-    row.widthAnchor.constraint(equalToConstant: width).isActive = true
+        font: .monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+        color: Theme.tertiaryText)
+    let leftBlock = makeStack([keyLabel, detailLabel], orientation: .vertical,
+                              alignment: .leading, spacing: 1)
+    let row = makeRow([leftBlock, NSView(), valLabel], width: width)
     keyLabel.setAccessibilityElement(false)
     valLabel.setAccessibilityElement(false)
     detailLabel.setAccessibilityElement(false)
@@ -1512,8 +1522,11 @@ final class PowerDetailView: NSView {
         ssdTempLabel = ssdLbl
         ssdTempDetailLabel = ssdDetail
 
-        let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM", width: width)
-        let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure", value: "Unknown", width: width)
+        let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM",
+                                               width: width, emphasized: true)
+        let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure",
+                                                   value: "Unknown",
+                                                   width: width, emphasized: true)
         fanValueLabel = fanLbl
         thermalValueLabel = thermLbl
 
@@ -1537,12 +1550,20 @@ final class PowerDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 7)
         let adapterRow = makeRow([adapterLeft, NSView(), adapterValueLabel], width: width)
 
+        // Thermal keeps its own rhythm: 6pt between rows, clearly more
+        // than the 1pt gap inside each two-line row, so each detail
+        // line groups with its name. A wider 10pt gap separates the
+        // temperatures from Fan/Thermal pressure on the same grid.
+        let thermalStack = makeStack(
+            [pRow, eRow, gRow, sRow, ssdRow, fanRow, thermRow],
+            orientation: .vertical, alignment: .leading, spacing: 6)
+        thermalStack.setCustomSpacing(10, after: ssdRow)
         let stack = makeStack(
             [sysHeader, powerChart, makeDetailDivider(width: width),
              breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow,
              makeDetailDivider(width: width), adapterRow,
              makeDetailDivider(width: width),
-             thermalTitle, pRow, eRow, gRow, sRow, ssdRow, fanRow, thermRow],
+             thermalTitle, thermalStack],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
@@ -1608,7 +1629,7 @@ final class PowerDetailView: NSView {
 
         // Honest two-line temperature rows: smoothed cluster hotspots,
         // SoC/PMU die median, SSD median. The visible second line names
-        // the averaging window / median / raw peak, PMU2 die, fallback
+        // the averaging window / median / peak, PMU2, fallback
         // source, or proven unavailability reason; the same text is the
         // row's accessibility value, and the tooltip only defines terms.
         func setThermalRow(_ row: NSStackView, _ valueLabel: NSTextField,
@@ -1643,7 +1664,7 @@ final class PowerDetailView: NSView {
                                   lastText: "middle-tier median"),
             definition: "Headline is the 10-second trailing average of "
                 + "the P hotspot tier; med is the representative-tier "
-                + "median and raw peak the current unsmoothed maximum.")
+                + "median and peak the current raw (unsmoothed) maximum.")
         setThermalRow(
             eTempRow, eTempLabel, eTempDetailLabel,
             value: m.eCoreHotspot.tempText,
@@ -1653,7 +1674,7 @@ final class PowerDetailView: NSView {
                                   lastText: "representative median"),
             definition: "Headline is the 5-second trailing average of "
                 + "the E hotspot tier; med is the representative-tier "
-                + "median and raw peak the current unsmoothed maximum.")
+                + "median and peak the current raw (unsmoothed) maximum.")
         setThermalRow(
             gpuTempRow, gpuTempLabel, gpuTempDetailLabel,
             value: m.gpuHotspot.tempText,
@@ -1663,7 +1684,7 @@ final class PowerDetailView: NSView {
                                   lastText: "representative median"),
             definition: "Headline is the 5-second trailing average of "
                 + "the GPU hotspot tier; med is the representative-tier "
-                + "median and raw peak the current unsmoothed maximum.")
+                + "median and peak the current raw (unsmoothed) maximum.")
         setThermalRow(
             socTempRow, socTempLabel, socTempDetailLabel,
             value: m.socDie.tempText,
