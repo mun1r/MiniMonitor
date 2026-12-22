@@ -138,6 +138,51 @@ func stableStatusItemLength(current: Double, measured: Double,
     popoverOpen ? max(current, measured) : measured
 }
 
+// MARK: - Number formatting rules
+//
+// Overview is the glanceable surface: integer percents, one-decimal
+// memory. Detail pages are the precise surface: one-decimal percents
+// for both CPU and GPU, two-decimal memory. Units always carry a
+// space ("3.2 W") on both surfaces, and accessibility values use
+// these same strings so VoiceOver never disagrees with the screen.
+
+func percentText(_ value: Double, detail: Bool) -> String {
+    detail ? format("%.1f%%", value) : format("%.0f%%", value)
+}
+
+func memoryText(usedGB: Double, totalGB: Double, detail: Bool) -> String {
+    detail
+        ? format("%.2f / %.0f GB", usedGB, totalGB)
+        : format("%.1f / %.0f GB", usedGB, totalGB)
+}
+
+func wattsText(_ watts: Double) -> String {
+    format("%.1f W", watts)
+}
+
+/// Package power not accounted for by the named CPU/GPU/ANE/DRAM
+/// rails (DCS/media/fabric and other unlisted SoC blocks). Nil when
+/// any input is non-finite or the components exceed the package by
+/// more than the sampler's plausibility tolerance, so the UI shows
+/// "--" instead of inventing a negative remainder.
+func socOtherPowerW(packageW: Double, cpuW: Double, gpuW: Double,
+                    aneW: Double, dramW: Double) -> Double? {
+    let values = [packageW, cpuW, gpuW, aneW, dramW]
+    guard values.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
+    let remainder = packageW - (cpuW + gpuW + aneW + dramW)
+    guard remainder >= -0.05 else { return nil }
+    return max(0, remainder)
+}
+
+/// Visible Power-history subtitle: the chart's top-right span label
+/// already names the ~5-6 min window, so the subtitle only names
+/// the locked source. The full label stays for accessibility.
+func powerHistoryVisibleLabel(_ fullLabel: String) -> String {
+    if fullLabel.contains("SoC package") { return "History \u{00B7} SoC package" }
+    if fullLabel.contains("System") { return "History \u{00B7} System" }
+    return "History \u{00B7} unavailable"
+}
+
 // MARK: - Thermal accent decision
 
 /// Power accent from Apple's official thermal state, never wattage.

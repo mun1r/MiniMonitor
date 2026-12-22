@@ -26,23 +26,25 @@ enum DetailPage: Equatable {
 private final class BadgePillView: NSView {
     private var accessibilityObserver: NSObjectProtocol?
     let label: NSTextField
-    var pillColor: NSColor = NSColor.labelColor.withAlphaComponent(0.10) {
+    var pillColor: NSColor = NSColor.labelColor.withAlphaComponent(Theme.pillRestingAlpha) {
         didSet { updateColors() }
     }
 
     init(text: String, fontSize: CGFloat = 9.5, textColor: NSColor = Theme.secondaryText) {
+        // One badge token: same radius/padding family as the copy
+        // rows and header/footer buttons.
         label = makeLabel(text, font: .systemFont(ofSize: fontSize, weight: .medium), color: textColor)
         label.translatesAutoresizingMaskIntoConstraints = false
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 5
+        layer?.cornerRadius = Theme.pillCornerRadius
         translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
         ])
         updateColors()
         accessibilityObserver = NSWorkspace.shared.notificationCenter
@@ -178,7 +180,7 @@ final class SystemDetailView: NSView {
         gpuChart.spanLabel = "2m"
         gpuChart.setAccessibilityLabel("GPU history")
 
-        pressureBadge = BadgePillView(text: "● Unknown", fontSize: 10, textColor: Theme.secondaryText)
+        pressureBadge = BadgePillView(text: "● Unknown", textColor: Theme.secondaryText)
         memTotalLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         memTotalLabel.alignment = .right
 
@@ -218,8 +220,7 @@ final class SystemDetailView: NSView {
 
         gpuChart.constrain(width: width, height: 44)
 
-        let memTitle = makeLabel("Memory", font: .systemFont(ofSize: 11, weight: .semibold),
-                                 color: Theme.secondaryText)
+        let memTitle = makeSectionTitle("Memory")
         let memPressureLeft = makeStack(
             [makeLabel("Pressure", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText),
              pressureBadge],
@@ -247,12 +248,12 @@ final class SystemDetailView: NSView {
 
     func update(with m: MMMonitorSnapshot) {
         cpuBar.update(progress: m.cpuUsage / 100.0, available: m.cpuAvailable)
-        cpuPctLabel.setText(m.cpuAvailable ? format("%.1f%%", m.cpuUsage) : "N/A")
+        cpuPctLabel.setText(m.cpuAvailable ? percentText(m.cpuUsage, detail: true) : "N/A")
         cpuPctLabel.setToolTipIfChanged(m.cpuAvailable ? nil : "CPU counters unavailable")
         cpuChart.update(values: m.cpuPoints)
 
         gpuBar.update(progress: m.gpuUsage / 100.0, available: m.gpuAvailable)
-        gpuPctLabel.setText(m.gpuAvailable ? format("%.0f%%", m.gpuUsage) : "N/A")
+        gpuPctLabel.setText(m.gpuAvailable ? percentText(m.gpuUsage, detail: true) : "N/A")
         gpuPctLabel.setToolTipIfChanged(m.gpuAvailable ? nil : "GPU utilization unavailable")
         gpuChart.update(values: m.gpuPoints)
 
@@ -268,7 +269,8 @@ final class SystemDetailView: NSView {
         pressureBadge.pillColor = pColor.withAlphaComponent(0.16)
 
         memTotalLabel.setText(m.memoryAvailable
-            ? format("%.2f / %.0f GB", m.memoryUsedGB, m.memoryTotalGB) : "N/A")
+            ? memoryText(usedGB: m.memoryUsedGB, totalGB: m.memoryTotalGB,
+                         detail: true) : "N/A")
         memAppLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memAppGB) : "N/A")
         memWiredLabel.setText(m.memoryAvailable ? format("%.2f GB", m.memWiredGB) : "N/A")
         memCompLabel.setText(m.memoryAvailable
@@ -554,7 +556,7 @@ final class CopyIPControl: NSView {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = Theme.pillCornerRadius
         focusRingType = .none
         label.translatesAutoresizingMaskIntoConstraints = false
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -571,9 +573,9 @@ final class CopyIPControl: NSView {
         // the glyph image and background come and go.
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor,
-                                           constant: 7),
+                                           constant: 8),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor,
-                                            constant: -7),
+                                            constant: -8),
             stack.topAnchor.constraint(equalTo: topAnchor,
                                        constant: 4.5),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor,
@@ -703,7 +705,8 @@ final class CopyIPControl: NSView {
     /// state exists, so nothing here runs on mouse movement.
     private func updateBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let alpha = Theme.contrastAlpha(normal: 0.055, increased: 0.13)
+            let alpha = Theme.contrastAlpha(normal: Theme.pillRestingAlpha,
+                                            increased: 0.13)
             layer?.backgroundColor = isCopyEnabled
                 ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
                 : NSColor.clear.cgColor
@@ -832,8 +835,8 @@ final class NetworkDetailView: NSView {
     private var copyFeedbackWifiWorkItem: DispatchWorkItem?
 
     init(width: CGFloat) {
-        downValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
-        upValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
+        downValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14.5, weight: .bold))
+        upValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14.5, weight: .bold))
 
         dualChart = DualSparklineView()
         dualChart.primaryColor = Theme.cpu
@@ -855,7 +858,10 @@ final class NetworkDetailView: NSView {
         speedButton.isBordered = false
         speedButton.imagePosition = .imageLeading
         speedButton.font = .systemFont(ofSize: 11.5, weight: .medium)
-        speedButton.contentTintColor = Theme.network
+        // Same neutral chrome as Back/footer; the gauge glyph and
+        // pill carry the affordance, not a lone colored label.
+        // The active (running) state keeps its tinted background.
+        speedButton.contentTintColor = .labelColor
         speedButton.horizontalPadding = 8
         speedButton.verticalPadding = 4
         speedButton.toolTip = "Run macOS built-in networkQuality speed test"
@@ -893,11 +899,11 @@ final class NetworkDetailView: NSView {
         ratesRow.distribution = .fillEqually
         ratesRow.constrain(width: width)
 
-        dualChart.constrain(width: width, height: 64)
+        dualChart.constrain(width: width, height: 72)
 
         // "Local IPv4" title above full-width address rows with trailing
         // copy icons so both rows align vertically and never compress.
-        let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
+        let ipTitle = makeSectionTitle("Local IPv4")
         ipEthControl.constrain(width: width)
         ipWifiControl.constrain(width: width)
         let ipRow = makeStack([ipTitle, ipEthControl, ipWifiControl],
@@ -910,7 +916,7 @@ final class NetworkDetailView: NSView {
              sessionRow, makeDetailDivider(width: width),
              ipRow, makeDetailDivider(width: width),
              speedRow],
-            orientation: .vertical, alignment: .leading, spacing: 7)
+            orientation: .vertical, alignment: .leading, spacing: 6)
         addSubview(stack)
         stack.pinToEdges(of: self)
 
@@ -1530,24 +1536,22 @@ final class DiskDetailView: NSView {
         purgeableLabel = makeLabel("Purgeable N/A", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular), color: Theme.secondaryText)
         purgeableLabel.alignment = .right
 
-        readRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
-        writeRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
+        readRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14.5, weight: .bold))
+        writeRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14.5, weight: .bold))
         ioChart = DualSparklineView()
         ioChart.primaryColor = Theme.cpu
         ioChart.secondaryColor = Theme.good
         ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
-        ioChart.spanLabel = "Live · 2m"
+        ioChart.spanLabel = "2m"
         ioChart.accessibilityBaseLabel = "Disk I/O history, all physical drives"
-        ioTitleLabel = makeLabel("Live activity · all physical drives", font: .systemFont(ofSize: 11, weight: .semibold),
-                                color: Theme.secondaryText)
+        ioTitleLabel = makeSectionTitle("Live activity · all physical drives")
 
         let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "N/A", width: width)
         sessionIOLabel = sessLbl
 
-        smartTitleLabel = makeLabel("SMART · Internal SSD", font: .systemFont(ofSize: 11, weight: .semibold),
-                                    color: Theme.secondaryText)
+        smartTitleLabel = makeSectionTitle("SMART · Internal SSD")
         let (statusRow, statusLbl) = makeKeyValueRow(key: "Status", value: "--", width: width)
         let (writtenRow, writtenLbl) = makeKeyValueRow(key: "Total written", value: "--", width: width)
         let (readRow, readLbl) = makeKeyValueRow(key: "Total read", value: "--", width: width)
@@ -1585,13 +1589,13 @@ final class DiskDetailView: NSView {
         let readCol = makeStack(
             [Symbol.iconView(name: "arrow.down", color: Theme.cpu, size: 12),
              makeStack([readRateLabel,
-                        makeLabel("Read", font: .systemFont(ofSize: 10), color: Theme.secondaryText)],
+                        makeLabel("Read", font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)],
                        orientation: .vertical, alignment: .leading, spacing: 1)],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let writeCol = makeStack(
             [Symbol.iconView(name: "arrow.up", color: Theme.good, size: 12),
              makeStack([writeRateLabel,
-                        makeLabel("Write", font: .systemFont(ofSize: 10), color: Theme.secondaryText)],
+                        makeLabel("Write", font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)],
                        orientation: .vertical, alignment: .leading, spacing: 1)],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let ioRates = makeStack([readCol, writeCol], orientation: .horizontal, alignment: .centerY, spacing: 12)
@@ -1716,6 +1720,7 @@ final class PowerDetailView: NSView {
     private let gpuPowerLabel: NSTextField
     private let anePowerLabel: NSTextField
     private let dramPowerLabel: NSTextField
+    private let otherPowerLabel: NSTextField
     private let adapterIcon: NSImageView
     private let adapterSublabel: NSTextField
     private let adapterValueLabel: NSTextField
@@ -1756,19 +1761,24 @@ final class PowerDetailView: NSView {
         powerChart.spanLabel = "~5\u{2013}6m"
         powerChart.setAccessibilityLabel("Power history")
         powerChart.accessibilityValueFormatter = { format("%.1f W", $0) }
-        breakdownTitleLabel = makeLabel("SoC breakdown", font: .systemFont(ofSize: 11, weight: .semibold),
-                                       color: Theme.secondaryText)
+        breakdownTitleLabel = makeSectionTitle("SoC breakdown")
 
         let (socRow, socLbl) = makeKeyValueRow(key: "SoC package", value: "-- W", width: width)
         let (cpuRow, cpuLbl) = makeKeyValueRow(key: "CPU", value: "-- W", width: width)
         let (gpuRow, gpuLbl) = makeKeyValueRow(key: "GPU", value: "-- W", width: width)
         let (aneRow, aneLbl) = makeKeyValueRow(key: "ANE", value: "-- W", width: width)
         let (dramRow, dramLbl) = makeKeyValueRow(key: "DRAM", value: "-- W", width: width)
+        // Package minus the named rails: DCS/media/fabric and other
+        // unlisted SoC blocks. Named honestly instead of leaving
+        // the package total unexplained beside its components.
+        let (otherRow, otherLbl) = makeKeyValueRow(key: "Other SoC", value: "-- W", width: width)
+        otherRow.toolTip = "Package power outside CPU/GPU/ANE/DRAM (DCS, media, fabric, and other unlisted SoC blocks)"
         socTotalLabel = socLbl
         cpuPowerLabel = cpuLbl
         gpuPowerLabel = gpuLbl
         anePowerLabel = aneLbl
         dramPowerLabel = dramLbl
+        otherPowerLabel = otherLbl
 
         adapterIcon = Symbol.iconView(name: "powerplug.fill", color: Theme.secondaryText, size: 13.5)
         adapterSublabel = makeLabel("Power unavailable",
@@ -1776,8 +1786,7 @@ final class PowerDetailView: NSView {
         adapterValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold))
         adapterValueLabel.alignment = .right
 
-        let thermalTitle = makeLabel("Thermal", font: .systemFont(ofSize: 11, weight: .semibold),
-                                     color: Theme.secondaryText)
+        let thermalTitle = makeSectionTitle("Thermal")
         let (pRow, pLbl, pDetail) = makeThermalRow(
             key: "CPU P", fullKey: "CPU P hotspot", width: width)
         let (eRow, eLbl, eDetail) = makeThermalRow(
@@ -1827,7 +1836,7 @@ final class PowerDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let sysHeader = makeRow([sysLeft, NSView(), systemValueLabel], width: width)
 
-        powerChart.constrain(width: width, height: 56)
+        powerChart.constrain(width: width, height: 50)
 
         let adapterLeft = makeStack(
             [adapterIcon,
@@ -1841,7 +1850,7 @@ final class PowerDetailView: NSView {
         // and Thermal pressure align with SoC breakdown exactly.
         let stack = makeStack(
             [sysHeader, powerChart, makeDetailDivider(width: width),
-             breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow,
+             breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow, otherRow,
              makeDetailDivider(width: width), adapterRow,
              makeDetailDivider(width: width),
              thermalTitle, pRow, eRow, gRow, sRow, ssdRow,
@@ -1870,7 +1879,9 @@ final class PowerDetailView: NSView {
         powerChart.lineColor = powerAccent
         systemValueLabel.setToolTipIfChanged(power.available ? nil
             : "SMC System and SoC package readings unavailable")
-        historyLabel.setText(m.powerHistoryLabel)
+        // Span lives in the chart's top-right label; the subtitle
+        // only names the locked source (no duplicated ~5-6 min).
+        historyLabel.setText(powerHistoryVisibleLabel(m.powerHistoryLabel))
         let powerChartLabel = m.powerHistoryLabel
             + ", color shows thermal pressure "
             + "when each point was sampled, currently "
@@ -1901,6 +1912,12 @@ final class PowerDetailView: NSView {
             ? format("%.2f W", m.anePowerW) : "--")
         dramPowerLabel.setText(m.hasDRAMPower
             ? format("%.2f W", m.dramPowerW) : "--")
+        let otherW = m.hasSoCBreakdown
+            ? socOtherPowerW(packageW: m.socPackagePowerW,
+                             cpuW: m.cpuPowerW, gpuW: m.gpuPowerW,
+                             aneW: m.anePowerW, dramW: m.dramPowerW)
+            : nil
+        otherPowerLabel.setText(otherW.map { format("%.2f W", $0) } ?? "--")
 
         adapterSublabel.setText(m.adapterPowerLabel)
         adapterValueLabel.setToolTipIfChanged(m.hasAdapterPower ? nil

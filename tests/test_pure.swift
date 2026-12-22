@@ -82,6 +82,41 @@ enum PureTests {
                                      popoverOpen: false) == 72,
               "status length released when popover closed")
 
+        // Number rules: overview integer/one-decimal, detail
+        // one/two-decimal, watts always spaced.
+        check(percentText(5.14, detail: false) == "5%",
+              "overview percent integer")
+        check(percentText(5.14, detail: true) == "5.1%",
+              "detail percent one decimal")
+        check(percentText(10.04, detail: true) == "10.0%",
+              "detail GPU percent one decimal")
+        check(memoryText(usedGB: 10.224, totalGB: 16, detail: false)
+              == "10.2 / 16 GB", "overview memory one decimal")
+        check(memoryText(usedGB: 10.224, totalGB: 16, detail: true)
+              == "10.22 / 16 GB", "detail memory two decimals")
+        check(wattsText(3.24) == "3.2 W", "watts spaced")
+        // Other SoC: package remainder, tolerance-clamped, never
+        // invented when components exceed the package implausibly.
+        check(socOtherPowerW(packageW: 0.48, cpuW: 0.18, gpuW: 0.06,
+                             aneW: 0, dramW: 0.06)
+              .map { abs($0 - 0.18) < 0.0001 } == true,
+              "other SoC remainder")
+        check(socOtherPowerW(packageW: 0.30, cpuW: 0.18, gpuW: 0.06,
+                             aneW: 0, dramW: 0.08) == 0,
+              "other SoC tolerance clamps to zero")
+        check(socOtherPowerW(packageW: 0.20, cpuW: 0.18, gpuW: 0.06,
+                             aneW: 0, dramW: 0.06) == nil,
+              "other SoC implausible nil")
+        check(socOtherPowerW(packageW: .nan, cpuW: 0.18, gpuW: 0.06,
+                             aneW: 0, dramW: 0.06) == nil,
+              "other SoC NaN nil")
+        check(powerHistoryVisibleLabel("History \u{00B7} System \u{00B7} ~5\u{2013}6 min")
+              == "History \u{00B7} System",
+              "history visible label drops span")
+        check(powerHistoryVisibleLabel("History \u{00B7} unavailable")
+              == "History \u{00B7} unavailable",
+              "history visible label unavailable")
+
         // Thermal accent: unavailable overrides critical; unknown neutral.
         check(thermalAccent(available: true, thermalRawValue: 0) == .neutral,
               "thermal nominal neutral")
