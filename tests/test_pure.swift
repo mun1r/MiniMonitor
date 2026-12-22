@@ -135,7 +135,7 @@ enum PureTests {
                 expectedCount: 17, pmu2Available: true,
                 pmu2SourceRawValue: 2, pmu2Celsius: 36)
               == ThermalDetailText(
-                    visible: "TPD fallback · PMU2 36° · TRD fallback",
+                    visible: "TPD fallback · PMU2 36°",
                     spoken: "SMC TPD median fallback, PMU2 36°, "
                         + "SMC TRD median fallback"),
               "thermal SoC fallback detail")

@@ -454,6 +454,9 @@ final class DashboardViewController: NSViewController {
             if let hover = view as? HoverButton {
                 hover.refreshAccessibilityDisplay()
             }
+            if let copyIP = view as? CopyIPControl {
+                copyIP.refreshAccessibilityDisplay()
+            }
             view.needsDisplay = true
             for subview in view.subviews { refresh(subview) }
         }

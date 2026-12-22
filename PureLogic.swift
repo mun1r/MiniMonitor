@@ -227,8 +227,14 @@ func socThermalDetail(available: Bool,
                ? ", SMC TRD median fallback" : "")
         : "PMU2 unavailable"
     if sourceRawValue == 2 {
+        // Double fallback: the full visible form ("TPD fallback ·
+        // PMU2 55° · TRD fallback") truncates its tail in the
+        // context column, losing the reason. Keep the visible
+        // form short; the spoken form still names both fallbacks.
+        let pmu2Short = pmu2Available
+            ? "PMU2 \(format("%.0f°", pmu2Celsius))" : "PMU2 --"
         return ThermalDetailText(
-            visible: "TPD fallback · \(pmu2Visible)",
+            visible: "TPD fallback · \(pmu2Short)",
             spoken: "SMC TPD median fallback, \(pmu2Spoken)")
     }
     return ThermalDetailText(visible: pmu2Visible, spoken: pmu2Spoken)

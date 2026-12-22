@@ -541,16 +541,13 @@ private final class NetworkQualityRun {
 /// keyboard-only copy is no longer offered; VoiceOver press
 /// remains. With no address the glyph/background disappear and
 /// the text is static, so a placeholder can never be copied.
-private final class CopyIPControl: NSView {
+final class CopyIPControl: NSView {
     let label: NSTextField
     var onPress: (() -> Void)?
     private(set) var isCopyEnabled = false
 
     private let iconView: NSImageView
-    private var leadingPad: NSLayoutConstraint?
-    private var trailingPad: NSLayoutConstraint?
-    private var topPad: NSLayoutConstraint?
-    private var bottomPad: NSLayoutConstraint?
+    private var feedbackMinLabelWidth: NSLayoutConstraint?
     private var lastAccessibilityValue: String?
     private var lastAccessibilityLabel: String?
     private var lastAccessibilityHelp: String?
@@ -561,7 +558,6 @@ private final class CopyIPControl: NSView {
             font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         label.alignment = .right
         iconView = NSImageView()
-        iconView.image = Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
         iconView.contentTintColor = Theme.secondaryText
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
@@ -570,21 +566,23 @@ private final class CopyIPControl: NSView {
         focusRingType = .none
         label.translatesAutoresizingMaskIntoConstraints = false
         iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.isHidden = true
         let stack = makeStack([label, iconView], orientation: .horizontal,
                               alignment: .centerY, spacing: 5)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        let leading = stack.leadingAnchor.constraint(equalTo: leadingAnchor)
-        let trailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor)
-        let top = stack.topAnchor.constraint(equalTo: topAnchor)
-        let bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor)
-        leadingPad = leading
-        trailingPad = trailing
-        topPad = top
-        bottomPad = bottom
+        // Padding and the glyph's 12pt slot are constant whether
+        // or not an address is available, so the row never shifts
+        // or shrinks when an address appears or disappears; only
+        // the glyph image and background come and go.
         NSLayoutConstraint.activate([
-            leading, trailing, top, bottom,
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor,
+                                           constant: 7),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor,
+                                            constant: -7),
+            stack.topAnchor.constraint(equalTo: topAnchor,
+                                       constant: 4.5),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor,
+                                          constant: -4.5),
             iconView.widthAnchor.constraint(equalToConstant: 12),
             iconView.heightAnchor.constraint(equalToConstant: 12),
         ])
@@ -615,11 +613,10 @@ private final class CopyIPControl: NSView {
     func setCopyEnabled(_ enabled: Bool) {
         guard enabled != isCopyEnabled else { return }
         isCopyEnabled = enabled
-        iconView.isHidden = !enabled
-        leadingPad?.constant = enabled ? 7 : 0
-        trailingPad?.constant = enabled ? -7 : 0
-        topPad?.constant = enabled ? 2.5 : 0
-        bottomPad?.constant = enabled ? -2.5 : 0
+        iconView.image = enabled
+            ? Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
+            : nil
+        iconView.contentTintColor = Theme.secondaryText
         setAccessibilityRole(enabled ? .button : .staticText)
         updateBackground()
     }
@@ -657,14 +654,49 @@ private final class CopyIPControl: NSView {
         setAccessibilityHelp(help)
     }
 
-    func showFeedback(text: String, color: NSColor) {
+    /// Feedback swaps the glyph (checkmark / warning triangle,
+    /// tinted to match) and holds the label at least as wide as
+    /// the address text it replaced, so the pill does not jump
+    /// narrower for the feedback second. Still fully static:
+    /// nothing here responds to mouse movement.
+    func showFeedback(text: String, color: NSColor, iconName: String) {
+        let heldWidth = max(label.bounds.width,
+                            feedbackMinLabelWidth?.constant ?? 0)
+        if heldWidth > 0 {
+            if let feedbackMinLabelWidth {
+                feedbackMinLabelWidth.constant = heldWidth
+            } else {
+                let constraint = label.widthAnchor.constraint(
+                    greaterThanOrEqualToConstant: heldWidth)
+                constraint.isActive = true
+                feedbackMinLabelWidth = constraint
+            }
+        }
+        iconView.image = Symbol.image(name: iconName, size: 10,
+                                      weight: .medium)
+        iconView.contentTintColor = color
         label.setText(text)
         label.setColor(color)
     }
 
     func clearFeedback(displayText: String) {
+        feedbackMinLabelWidth?.isActive = false
+        feedbackMinLabelWidth = nil
+        iconView.image = isCopyEnabled
+            ? Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
+            : nil
+        iconView.contentTintColor = Theme.secondaryText
         label.setText(displayText)
-        label.setColor(.labelColor)
+        label.setColor(isCopyEnabled ? .labelColor : Theme.secondaryText)
+    }
+
+    /// Increase Contrast toggled while Network is open: the
+    /// background is a cgColor snapshot, so re-resolve it (and
+    /// the glyph tint) like the other controls' refresh path.
+    func refreshAccessibilityDisplay() {
+        updateBackground()
+        iconView.needsDisplay = true
+        needsDisplay = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -872,7 +904,7 @@ final class NetworkDetailView: NSView {
         // right-aligned; each available address carries the
         // static copy glyph/background from CopyIPControl.
         let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
-        let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 2)
+        let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 4)
         let ipRow = makeRow([ipTitle, NSView(), ipRight], width: width)
         ipRow.alignment = .top
 
@@ -1021,7 +1053,8 @@ final class NetworkDetailView: NSView {
         control.setCopyEnabled(hasIP)
         if !showingFeedback {
             control.label.setText(displayText)
-            control.label.setColor(.labelColor)
+            control.label.setColor(hasIP ? .labelColor
+                                         : Theme.secondaryText)
         }
         // Accessibility strings are written only on change, so a
         // refresh tick under a hovering cursor touches nothing.
@@ -1072,10 +1105,12 @@ final class NetworkDetailView: NSView {
             showingCopyFeedbackWifi = true
         }
         if copied {
-            control.showFeedback(text: "Copied \(ip)", color: Theme.good)
+            control.showFeedback(text: "Copied \(ip)", color: Theme.good,
+                                 iconName: "checkmark")
             control.setAccessibilityValueIfChanged("Copied \(ip)")
         } else {
-            control.showFeedback(text: "Copy failed", color: Theme.hot)
+            control.showFeedback(text: "Copy failed", color: Theme.hot,
+                                 iconName: "exclamationmark.triangle")
             control.setAccessibilityValueIfChanged("Copy failed for \(ip)")
         }
         let work = DispatchWorkItem { [weak self] in
@@ -1292,9 +1327,13 @@ final class NetworkDetailView: NSView {
 
     private func setSpeedMessage(_ message: String, tooltip: String? = nil) {
         speedResultLabel.setText(message)
-        speedResultLabel.toolTip = tooltip
-        speedResultLabel.setAccessibilityLabel(
-            message.replacingOccurrences(of: "\n", with: ", "))
+        if speedResultLabel.toolTip != tooltip {
+            speedResultLabel.toolTip = tooltip
+        }
+        let spoken = message.replacingOccurrences(of: "\n", with: ", ")
+        if speedResultLabel.accessibilityLabel() != spoken {
+            speedResultLabel.setAccessibilityLabel(spoken)
+        }
         onLayoutChanged?()
     }
 
@@ -1755,7 +1794,7 @@ final class PowerDetailView: NSView {
         let thermalFootnoteSpacer = NSView()
         thermalFootnoteSpacer.constrain(width: 56)
         let thermalFootnoteLabel = makeLabel(
-            "P 10s avg \u{00B7} E/GPU 5s avg",
+            "Hotspot avg \u{00B7} P 10s \u{00B7} E/GPU 5s",
             font: .systemFont(ofSize: 10), color: Theme.tertiaryText)
         thermalFootnoteLabel.setAccessibilityElement(false)
         let thermalFootnote = makeRow(
@@ -1840,10 +1879,13 @@ final class PowerDetailView: NSView {
         systemValueLabel.toolTip = power.available ? nil
             : "SMC System and SoC package readings unavailable"
         historyLabel.setText(m.powerHistoryLabel)
-        powerChart.setAccessibilityLabel(
-            m.powerHistoryLabel + ", color shows thermal pressure "
-                + "when each point was sampled, currently "
-                + Theme.thermalStatus(thermalState).label)
+        let powerChartLabel = m.powerHistoryLabel
+            + ", color shows thermal pressure "
+            + "when each point was sampled, currently "
+            + Theme.thermalStatus(thermalState).label
+        if powerChart.accessibilityLabel() != powerChartLabel {
+            powerChart.setAccessibilityLabel(powerChartLabel)
+        }
         powerChart.update(
             values: m.powerPoints,
             pointColors: m.powerThermalStates.map {
@@ -1890,7 +1932,10 @@ final class PowerDetailView: NSView {
                            definition: String) {
             valueLabel.setText(value)
             detailLabel.setText(detail.visible)
-            row.setAccessibilityValue("\(value), \(detail.spoken)")
+            let spokenValue = "\(value), \(detail.spoken)"
+            if row.accessibilityValue() as? String != spokenValue {
+                row.setAccessibilityValue(spokenValue)
+            }
             if row.toolTip != definition { row.toolTip = definition }
         }
         func hotspotDetail(_ reading: MMTempReading,

@@ -2,6 +2,15 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Aesthetics/usability polish from the PR #30 review: the Thermal
+  context column is more legible in Light mode, the SoC
+  double-fallback context no longer truncates, the averaging
+  footnote names its scope (`Hotspot avg · P 10s · E/GPU 5s`),
+  IPv4 copy rows keep one height/alignment whether or not an
+  address is available (unavailable text dimmed), copy feedback
+  swaps in a checkmark/warning glyph without the pill shrinking,
+  and the copy pill follows Increase Contrast toggles live.
+
 - Network IPv4 copy shows a static copy affordance (small
   `doc.on.doc` glyph and faint resting background, no hover or
   pressed state). The address is deliberately not a focusable
@@ -31,7 +40,7 @@
   PMU2 for SoC/PMU, the NAND + TH source for SSD, or the proven
   fallback source / too-few-sensors reason when a reading is not
   primary. The trailing-average windows are named once in a
-  `P 10s avg · E/GPU 5s avg` footnote and spelled out in each row's
+  `Hotspot avg · P 10s · E/GPU 5s` footnote and spelled out in each row's
   accessibility value; tooltips only define the terms.
 
 - Honest unavailable handling across the sampler: network rates now

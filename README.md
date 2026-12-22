@@ -152,7 +152,7 @@ build output and a build never dirties the working tree.
   carries an explicit `2m` span badge, and each Thermal temperature
   row's middle column reads e.g. `med 41° · peak 56°`
   (representative-tier median · raw hotspot peak; the headline is a
-  trailing average, named in the `P 10s avg · E/GPU 5s avg`
+  trailing average, named in the `Hotspot avg · P 10s · E/GPU 5s`
   footnote), with fallback/unavailable reasons visible in place.
 - Disk I/O identity is per `IOBlockStorageDriver` registry entry: live
   rate and session totals cover all physical non-virtual drives

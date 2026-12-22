@@ -94,8 +94,8 @@ enum Theme {
     static let tertiaryText = NSColor(name: nil) { appearance in
         let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(white: 1.0, alpha: increased ? 0.78 : 0.50)
-            : NSColor(white: 0.0, alpha: increased ? 0.72 : 0.46)
+            ? NSColor(white: 1.0, alpha: increased ? 0.78 : 0.52)
+            : NSColor(white: 0.0, alpha: increased ? 0.72 : 0.55)
     }
 
     private static func adaptive(dark: (CGFloat, CGFloat, CGFloat),
