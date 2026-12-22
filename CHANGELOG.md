@@ -2,6 +2,12 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Visual polish: "Local IPv4" moves above full-width address rows so the
+  link speed is no longer clipped; dashed placeholder lines are removed
+  from partially filled charts; the Memory chart's "2m" label moves to
+  its section header; Disk write uses the same green as Network upload;
+  watts read "3.2 W" everywhere.
+
 - Aesthetics/usability polish from the PR #30 review: the Thermal
   context column is more legible in Light mode, the SoC
   double-fallback context no longer truncates, the averaging

@@ -215,7 +215,7 @@ final class DashboardViewController: NSViewController {
         let powerTitle = makeLabel("Power", font: .systemFont(ofSize: 12.5, weight: .medium))
         powerTitle.translatesAutoresizingMaskIntoConstraints = false
         powerTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        powerValueLabel = makeLabel("--W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        powerValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         let powerLeft = makeStack([powerIcon, powerTitle, powerValueLabel],
                                   orientation: .horizontal, alignment: .centerY, spacing: 6)
         powerSection = ClickableSectionView(content: makeRow([powerLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
@@ -742,7 +742,7 @@ final class DashboardViewController: NSViewController {
         powerValueLabel.setText(overviewPowerText(
             available: power.available,
             sourceLabel: power.label,
-            wattsText: format("%.1fW", power.watts),
+            wattsText: format("%.1f W", power.watts),
             thermalRawValue: thermalState.rawValue,
             thermalLabel: thermal.label))
         // Non-nominal thermal colors the whole value (the label is

@@ -114,7 +114,6 @@ final class SparklineView: NSView {
             currentSegment.append(CGPoint(x: x, y: padBottom + CGFloat(norm) * usableHeight))
         }
         if !currentSegment.isEmpty { segments.append(currentSegment) }
-        let firstPoint = segments.first?.first
         let latestPoint = points.last?.isFinite == true ? segments.last?.last : nil
 
         // Subtle chart frame + faint baseline/mid gridlines and optional ceiling scale.
@@ -154,21 +153,6 @@ final class SparklineView: NSView {
             context.addLine(to: CGPoint(x: width - 4, y: y))
         }
         context.strokePath()
-
-        // Dashed placeholder track on the unfilled left side while
-        // history collects, at mid-height so it cannot read as zero.
-        if let first = firstPoint, first.x > 16 {
-            context.saveGState()
-            context.setStrokeColor(lineColor.withAlphaComponent(
-                Theme.contrastAlpha(normal: 0.28, increased: 0.55)).cgColor)
-            context.setLineWidth(1.0)
-            context.setLineDash(phase: 0, lengths: [2.5, 3.0])
-            let placeholderY = padBottom + usableHeight * 0.5
-            context.move(to: CGPoint(x: 4, y: placeholderY))
-            context.addLine(to: CGPoint(x: first.x, y: placeholderY))
-            context.strokePath()
-            context.restoreGState()
-        }
 
         // Draw each contiguous valid segment independently. This leaves a
         // visible gap wherever the sampler recorded an unavailable GPU sample.
@@ -572,32 +556,6 @@ final class DualSparklineView: NSView {
 
         let plotRight = width - 3
         let step = (plotRight - 3) / CGFloat(Self.historyLength - 1)
-
-        // Dashed placeholder based on the first finite point of either
-        // series, at mid-height: all-gap history shows no fake zero
-        // baseline, and unmeasured samples do not count as filled.
-        let firstFinite = [firstFiniteIndex(primaryPoints),
-                           firstFiniteIndex(secondaryPoints)]
-            .compactMap { $0 }.min()
-        let sampleCount = max(primaryPoints.count, secondaryPoints.count)
-        let startX: CGFloat
-        if let firstFinite, sampleCount > 1 {
-            startX = plotRight - CGFloat(sampleCount - 1 - firstFinite) * step
-        } else {
-            startX = 0
-        }
-        if startX > 16 {
-            context.saveGState()
-            context.setStrokeColor(primaryColor.withAlphaComponent(
-                Theme.contrastAlpha(normal: 0.24, increased: 0.48)).cgColor)
-            context.setLineWidth(1.0)
-            context.setLineDash(phase: 0, lengths: [2.5, 3.0])
-            let placeholderY = padBottom + usableHeight * 0.5
-            context.move(to: CGPoint(x: 4, y: placeholderY))
-            context.addLine(to: CGPoint(x: startX, y: placeholderY))
-            context.strokePath()
-            context.restoreGState()
-        }
 
         drawSeries(primaryPoints, color: primaryColor, maxValue: maxValue,
                    width: plotRight, step: step, padBottom: padBottom,

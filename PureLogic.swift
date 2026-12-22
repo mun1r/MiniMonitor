@@ -410,7 +410,7 @@ func overviewNetworkText(countersAvailable: Bool,
 }
 
 /// Visible one-line Power value beside the fixed "Power" title:
-/// source-labeled watts, honest "--W" when unavailable, and the
+/// source-labeled watts, honest "-- W" when unavailable, and the
 /// thermal label appended only when it is not nominal (raw 0), so
 /// Fair/Serious/Critical/Unknown stay visible without opening detail.
 func overviewPowerText(available: Bool,
@@ -418,7 +418,7 @@ func overviewPowerText(available: Bool,
                        wattsText: String,
                        thermalRawValue: Int,
                        thermalLabel: String) -> String {
-    let base = available ? "\(sourceLabel) \(wattsText)" : "--W"
+    let base = available ? "\(sourceLabel) \(wattsText)" : "-- W"
     guard thermalRawValue != 0 else { return base }
     return "\(base) · \(thermalLabel)"
 }

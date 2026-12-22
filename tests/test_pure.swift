@@ -270,12 +270,12 @@ enum PureTests {
               "overview power critical visible")
         check(overviewPowerText(available: false, sourceLabel: "Power",
                                 wattsText: "--W", thermalRawValue: 0,
-                                thermalLabel: "Normal") == "--W",
+                                thermalLabel: "Normal") == "-- W",
               "overview power unavailable")
         check(overviewPowerText(available: false, sourceLabel: "Power",
                                 wattsText: "--W", thermalRawValue: 2,
                                 thermalLabel: "Serious")
-              == "--W · Serious",
+              == "-- W · Serious",
               "overview power unavailable serious visible")
 
         // Detailed menu-bar compact rates: 1024-based bands mirroring

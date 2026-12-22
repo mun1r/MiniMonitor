@@ -195,7 +195,7 @@ final class SystemDetailView: NSView {
 
         memChart = SparklineView()
         memChart.lineColor = Theme.memory
-        memChart.showSpanBadge = true
+        memChart.showSpanBadge = false
         memChart.setAccessibilityLabel("Memory history")
 
         uptimeLabel = makeLabel("Up for --", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
@@ -226,8 +226,13 @@ final class SystemDetailView: NSView {
 
         gpuChart.constrain(width: width, height: 36)
 
-        let memTitle = makeLabel("Memory", font: .systemFont(ofSize: 11, weight: .semibold),
-                                 color: Theme.secondaryText)
+        let memTitle = makeRow(
+            [makeLabel("Memory", font: .systemFont(ofSize: 11, weight: .semibold),
+                       color: Theme.secondaryText),
+             NSView(),
+             makeLabel("2m", font: .monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+                       color: Theme.secondaryText)],
+            width: width)
         let memPressureLeft = makeStack(
             [makeLabel("Pressure", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText),
              pressureBadge],
@@ -556,7 +561,7 @@ final class CopyIPControl: NSView {
         label = makeLabel(
             "-",
             font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        label.alignment = .right
+        label.alignment = .left
         iconView = NSImageView()
         iconView.contentTintColor = Theme.secondaryText
         super.init(frame: frameRect)
@@ -900,13 +905,13 @@ final class NetworkDetailView: NSView {
 
         dualChart.constrain(width: width, height: 64)
 
-        // "Local IPv4" title left, address rows stacked
-        // right-aligned; each available address carries the
-        // static copy glyph/background from CopyIPControl.
+        // "Local IPv4" title above full-width address rows, so long
+        // values (link speed included) are never compressed.
         let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
-        let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 4)
-        let ipRow = makeRow([ipTitle, NSView(), ipRight], width: width)
-        ipRow.alignment = .top
+        ipEthControl.constrain(width: width)
+        ipWifiControl.constrain(width: width)
+        let ipRow = makeStack([ipTitle, ipEthControl, ipWifiControl],
+                              orientation: .vertical, alignment: .leading, spacing: 4)
 
         let speedRow = makeRow([speedButton, NSView(), speedResultLabel], width: width)
 
@@ -1535,7 +1540,7 @@ final class DiskDetailView: NSView {
         writeRateLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 14, weight: .bold))
         ioChart = DualSparklineView()
         ioChart.primaryColor = Theme.cpu
-        ioChart.secondaryColor = Theme.gpu
+        ioChart.secondaryColor = Theme.good
         ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
@@ -1590,7 +1595,7 @@ final class DiskDetailView: NSView {
                        orientation: .vertical, alignment: .leading, spacing: 1)],
             orientation: .horizontal, alignment: .centerY, spacing: 6)
         let writeCol = makeStack(
-            [Symbol.iconView(name: "arrow.up", color: Theme.gpu, size: 12),
+            [Symbol.iconView(name: "arrow.up", color: Theme.good, size: 12),
              makeStack([writeRateLabel,
                         makeLabel("Write", font: .systemFont(ofSize: 10), color: Theme.secondaryText)],
                        orientation: .vertical, alignment: .leading, spacing: 1)],
