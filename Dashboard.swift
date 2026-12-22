@@ -120,10 +120,11 @@ final class DashboardViewController: NSViewController {
     // MARK: Layout
 
     override func loadView() {
-        let root = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: innerWidth + 32, height: 280))
-        root.material = .popover
-        root.blendingMode = .behindWindow
-        root.state = .followsWindowActiveState
+        // Plain transparent root view: NSPopover already provides its own
+        // vibrant/Liquid Glass background across both the arrow and body.
+        // Nesting a second NSVisualEffectView here double-blends the body
+        // and creates a visible color seam at the base of the arrow.
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: innerWidth + 32, height: 280))
 
         // Header (Overview vs Detail with Back button)
         overviewHeaderLeft = makeStack(
