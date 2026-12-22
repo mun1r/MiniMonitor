@@ -1932,6 +1932,7 @@ final class PowerDetailView: NSView {
                            definition: String) {
             valueLabel.setText(value)
             detailLabel.setText(detail.visible)
+            detailLabel.toolTip = detail.spoken
             let spokenValue = "\(value), \(detail.spoken)"
             if row.accessibilityValue() as? String != spokenValue {
                 row.setAccessibilityValue(spokenValue)

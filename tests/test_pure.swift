@@ -120,8 +120,8 @@ enum PureTests {
                 fallbackText: "middle-tier median",
                 lastText: "representative median")
               == ThermalDetailText(
-                    visible: "too few sensors 2/6",
-                    spoken: "unavailable, too few sensors (2 of 6)"),
+                    visible: "Insufficient data",
+                    spoken: "unavailable; insufficient sensor data (2 of 6 sensors)"),
               "thermal hotspot unavailable detail")
         check(socThermalDetail(
                 available: true, sourceRawValue: 1, validCount: 14,
@@ -144,8 +144,8 @@ enum PureTests {
                 expectedCount: 14, pmu2Available: false,
                 pmu2SourceRawValue: 0, pmu2Celsius: 0)
               == ThermalDetailText(
-                    visible: "too few sensors 0/14",
-                    spoken: "unavailable, too few sensors (0 of 14)"),
+                    visible: "Insufficient data",
+                    spoken: "unavailable; insufficient sensor data (0 of 14 sensors)"),
               "thermal SoC unavailable detail")
         check(ssdThermalDetail(available: true, sourceRawValue: 1,
                                validCount: 5, expectedCount: 5)
@@ -166,8 +166,8 @@ enum PureTests {
         check(ssdThermalDetail(available: false, sourceRawValue: 0,
                                validCount: 1, expectedCount: 5)
               == ThermalDetailText(
-                    visible: "too few sensors 1/5",
-                    spoken: "unavailable, too few sensors (1 of 5)"),
+                    visible: "Insufficient data",
+                    spoken: "unavailable; insufficient sensor data (1 of 5 sensors)"),
               "thermal SSD unavailable detail")
 
         // Cmd+[: Caps Lock/Function are not inputs, so they cannot
