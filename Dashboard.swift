@@ -51,6 +51,7 @@ final class DashboardViewController: NSViewController {
     private var powerIcon: NSImageView!
     private var powerValueLabel: NSTextField!
 
+    private var verticalScrollingEnabled: Bool?
     private var focusModalityMonitor: Any?
     private var focusTransferGeneration = 0
 
@@ -98,9 +99,16 @@ final class DashboardViewController: NSViewController {
             scrollView.hasVerticalScroller = enabled
         }
         scrollView.verticalScrollElasticity = enabled ? .automatic : .none
-        if !enabled {
-            scrollView.contentView.scroll(to: .zero)
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+        // Only a real transition back to fitting content resets the
+        // scroll position. This runs on every refresh measurement;
+        // forcing scroll-to-zero each time fought the clip view and
+        // could shift the body under the cursor.
+        if verticalScrollingEnabled != enabled {
+            verticalScrollingEnabled = enabled
+            if !enabled {
+                scrollView.contentView.scroll(to: .zero)
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
         }
     }
 

@@ -58,6 +58,30 @@ enum PureTests {
         check(boundedDetail(String(repeating: "x", count: 300))?.count == 200,
               "detail bounded")
 
+        // Popover geometry: refresh measurements never oscillate the
+        // applied height or the anchored status-item length.
+        check(stablePopoverHeight(current: 0, measured: 400,
+                                  reset: false) == 400,
+              "popover height first measure")
+        check(stablePopoverHeight(current: 401, measured: 400,
+                                  reset: false) == 401,
+              "popover height never shrinks on refresh")
+        check(stablePopoverHeight(current: 400, measured: 430,
+                                  reset: false) == 430,
+              "popover height grows for taller content")
+        check(stablePopoverHeight(current: 430, measured: 360,
+                                  reset: true) == 360,
+              "popover height resets on page change")
+        check(stableStatusItemLength(current: 80, measured: 72,
+                                     popoverOpen: true) == 80,
+              "status length held while popover open")
+        check(stableStatusItemLength(current: 72, measured: 80,
+                                     popoverOpen: true) == 80,
+              "status length may expand while popover open")
+        check(stableStatusItemLength(current: 80, measured: 72,
+                                     popoverOpen: false) == 72,
+              "status length released when popover closed")
+
         // Thermal accent: unavailable overrides critical; unknown neutral.
         check(thermalAccent(available: true, thermalRawValue: 0) == .neutral,
               "thermal nominal neutral")

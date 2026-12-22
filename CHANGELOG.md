@@ -2,6 +2,15 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Popover no longer jitters on refresh: the applied height is
+  held stable for the current page (refresh ticks may grow it
+  for taller content, never shrink it back; page changes and
+  speed-test row changes reset it), the status item never
+  shrinks while the popover is anchored to it, scroll position
+  is reset only on a real scrolling transition, the retained
+  speed-test label only triggers a refit when its text changes,
+  and dynamic tooltips are written only when they change.
+
 - Aesthetics/usability polish from the PR #30 review: the Thermal
   context column is more legible in Light mode, the SoC
   double-fallback context no longer truncates, the averaging
