@@ -526,45 +526,40 @@ private final class NetworkQualityRun {
 }
 
 
-/// IPv4 address as a small pressable pill: the address text plus a
-/// copy glyph on the same resting pill HoverButton uses, so it reads
-/// as clickable before any hover or tooltip. Activation, cursor,
-/// hover/pressed states, keyboard-only focus ring, and the single
-/// accessibility button all come from PressableView. With no address
-/// the pill disables itself (static text, no icon, no cursor, not
-/// focusable) so a placeholder can never be copied.
+/// IPv4 address text with invisible copy activation. Khan asked
+/// for the visible affordance to return to the original: plain
+/// address text on the original Network layout, no pill, icon,
+/// hover/pressed background, or pointing-hand cursor. What stays
+/// new is only what cannot be seen at rest: one accessibility
+/// button, Tab + Space/Return, VoiceOver press, a keyboard-only
+/// focus ring, and honest pasteboard feedback. With no address
+/// the control disables itself (static text, not focusable) so a
+/// placeholder can never be copied.
 private final class CopyIPControl: PressableView {
     let label: NSTextField
-    private let iconView: NSImageView
 
     init() {
         label = makeLabel(
             "-",
             font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
         label.alignment = .right
-        iconView = Symbol.iconView(name: "doc.on.doc",
-                                   color: Theme.secondaryText, size: 10)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        showsRestingBackground = true
-        restingAlpha = 0.06
-        hoverAlpha = 0.14
-        hoverCornerRadius = 6
+        showsRestingBackground = false
+        showsHoverBackground = false
+        usesPointingHandCursor = false
         clearsHoverOnActivate = false
         isPressEnabled = false
-        let stack = makeStack([label, iconView], orientation: .horizontal,
-                              alignment: .centerY, spacing: 5)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.topAnchor.constraint(equalTo: topAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
         label.setAccessibilityElement(false)
-        iconView.setAccessibilityElement(false)
-        // Reassert after adding visual children: one button per IP.
+        // Reassert after adding the visual child: one button per IP.
         setAccessibilityChildren([])
     }
 
@@ -572,26 +567,14 @@ private final class CopyIPControl: PressableView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Show or hide the copy glyph. Hidden while unavailable; the
-    /// stack collapses its space so the text stays right-aligned.
-    func setShowsCopyIcon(_ shows: Bool) {
-        iconView.isHidden = !shows
-    }
-
-    func showFeedback(text: String, color: NSColor, symbol: String) {
+    func showFeedback(text: String, color: NSColor) {
         label.setText(text)
         label.setColor(color)
-        iconView.image = Symbol.image(name: symbol, size: 10, weight: .medium)
-        iconView.setTint(color)
-        iconView.isHidden = false
     }
 
     func clearFeedback(displayText: String) {
         label.setText(displayText)
         label.setColor(.labelColor)
-        iconView.image = Symbol.image(name: "doc.on.doc", size: 10,
-                                      weight: .medium)
-        iconView.setTint(Theme.secondaryText)
     }
 }
 
@@ -604,12 +587,8 @@ final class NetworkDetailView: NSView {
     private let upValueLabel: NSTextField
     private let dualChart: DualSparklineView
     private let sessionLabel: NSTextField
-    private let ipEthContextLabel: NSTextField
-    private let ipWifiContextLabel: NSTextField
     private let ipEthControl: CopyIPControl
     private let ipWifiControl: CopyIPControl
-    private let ipEthRow: NSStackView
-    private let ipWifiRow: NSStackView
     private let speedButton: HoverButton
     private let speedResultLabel: NSTextField
 
@@ -710,8 +689,8 @@ final class NetworkDetailView: NSView {
     private var lastWifiInterface = ""
     private var lastEthIP = ""
     private var lastWifiIP = ""
-    private var lastEthPillText = "-"
-    private var lastWifiPillText = "-"
+    private var lastEthDisplayText = "-"
+    private var lastWifiDisplayText = "-"
     private var lastEthUnavailableLabel = "Ethernet IPv4 unavailable"
     private var lastWifiUnavailableLabel = "Wi-Fi IPv4 unavailable"
     private var showingCopyFeedbackEth = false
@@ -732,20 +711,8 @@ final class NetworkDetailView: NSView {
         let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "N/A", width: width)
         sessionLabel = sessLbl
 
-        ipEthContextLabel = makeLabel(
-            "Ethernet", font: .systemFont(ofSize: 11.5),
-            color: Theme.secondaryText)
-        ipEthContextLabel.setAccessibilityElement(false)
-        ipWifiContextLabel = makeLabel(
-            "Wi-Fi", font: .systemFont(ofSize: 11.5),
-            color: Theme.secondaryText)
-        ipWifiContextLabel.setAccessibilityElement(false)
         ipEthControl = CopyIPControl()
         ipWifiControl = CopyIPControl()
-        ipEthRow = makeRow([ipEthContextLabel, NSView(), ipEthControl],
-                           width: width)
-        ipWifiRow = makeRow([ipWifiContextLabel, NSView(), ipWifiControl],
-                            width: width)
 
         speedButton = HoverButton(
             title: "Speed test",
@@ -795,19 +762,19 @@ final class NetworkDetailView: NSView {
 
         dualChart.constrain(width: width, height: 64)
 
-        // Interface rows on the detail key-value grid: secondary
-        // interface label left, copy pill right. The pill holds
-        // only the address, so its width stays compact.
-        let ipStack = makeStack([ipEthRow, ipWifiRow],
-                                orientation: .vertical,
-                                alignment: .leading, spacing: 2)
+        // Original layout: "Local IPv4" title left, plain address
+        // text stacked right-aligned. No visible copy affordance.
+        let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
+        let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 2)
+        let ipRow = makeRow([ipTitle, NSView(), ipRight], width: width)
+        ipRow.alignment = .top
 
         let speedRow = makeRow([speedButton, NSView(), speedResultLabel], width: width)
 
         let stack = makeStack(
             [ratesRow, dualChart, makeDetailDivider(width: width),
              sessionRow, makeDetailDivider(width: width),
-             ipStack, makeDetailDivider(width: width),
+             ipRow, makeDetailDivider(width: width),
              speedRow],
             orientation: .vertical, alignment: .leading, spacing: 7)
         addSubview(stack)
@@ -863,88 +830,88 @@ final class NetworkDetailView: NSView {
             // the lookup succeeds again.
             lastEthIP = ""
             lastWifiIP = ""
-            ipEthContextLabel.setText("Local IPv4")
-            lastEthPillText = "Address lookup failed"
+            lastEthDisplayText = "Address lookup failed"
             lastEthUnavailableLabel = "Local IPv4 address lookup failed"
             configureIPControl(ipEthControl, interfaceName: "Ethernet",
-                               ip: "", pillText: lastEthPillText,
+                               ip: "", displayText: lastEthDisplayText,
                                unavailableLabel: lastEthUnavailableLabel,
                                showingFeedback: showingCopyFeedbackEth)
-            ipEthRow.isHidden = false
-            ipWifiRow.isHidden = true
+            ipEthControl.isHidden = false
+            ipWifiControl.isHidden = true
         } else {
             if m.ethConnected {
                 let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
                 let ip = m.ethIPAddressText
                 let hasIP = ip != "-" && !ip.isEmpty
                 lastEthIP = hasIP ? ip : ""
-                ipEthContextLabel.setText("Ethernet\(speed)")
-                lastEthPillText = hasIP ? ip : "IPv4 unavailable"
+                lastEthDisplayText = hasIP
+                    ? "\(ip) (Ethernet\(speed))"
+                    : "Ethernet · IPv4 unavailable"
                 lastEthUnavailableLabel = "Ethernet IPv4 unavailable"
                 configureIPControl(ipEthControl, interfaceName: "Ethernet",
                                    ip: lastEthIP,
-                                   pillText: lastEthPillText,
+                                   displayText: lastEthDisplayText,
                                    unavailableLabel: lastEthUnavailableLabel,
                                    showingFeedback: showingCopyFeedbackEth)
-                ipEthRow.isHidden = false
+                ipEthControl.isHidden = false
             } else {
                 lastEthIP = ""
-                ipEthRow.isHidden = true
+                ipEthControl.isHidden = true
             }
 
             if m.wifiConnected {
                 let ip = m.wifiIPAddressText
                 let hasIP = ip != "-" && !ip.isEmpty
                 lastWifiIP = hasIP ? ip : ""
-                ipWifiContextLabel.setText("Wi-Fi · \(m.wifiRSSI) dBm")
-                lastWifiPillText = hasIP ? ip : "IPv4 unavailable"
+                lastWifiDisplayText = hasIP
+                    ? "\(ip) (Wi-Fi · \(m.wifiRSSI) dBm)"
+                    : "Wi-Fi · IPv4 unavailable"
                 lastWifiUnavailableLabel = "Wi-Fi IPv4 unavailable"
                 configureIPControl(ipWifiControl, interfaceName: "Wi-Fi",
                                    ip: lastWifiIP,
-                                   pillText: lastWifiPillText,
+                                   displayText: lastWifiDisplayText,
                                    unavailableLabel: lastWifiUnavailableLabel,
                                    showingFeedback: showingCopyFeedbackWifi)
-                ipWifiRow.isHidden = false
+                ipWifiControl.isHidden = false
             } else if !m.ethConnected {
                 lastWifiIP = ""
-                ipWifiContextLabel.setText("Local IPv4")
-                lastWifiPillText = !m.networkHasIPv4 && m.wifiPowerOn
+                lastWifiDisplayText = !m.networkHasIPv4 && m.wifiPowerOn
                     ? "No IPv4 address"
                     : m.wifiPowerOn
                         ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet"
-                lastWifiUnavailableLabel = lastWifiPillText
+                lastWifiUnavailableLabel = lastWifiDisplayText
                 configureIPControl(ipWifiControl, interfaceName: "Wi-Fi",
                                    ip: "",
-                                   pillText: lastWifiPillText,
+                                   displayText: lastWifiDisplayText,
                                    unavailableLabel: lastWifiUnavailableLabel,
                                    showingFeedback: showingCopyFeedbackWifi)
-                ipWifiRow.isHidden = false
+                ipWifiControl.isHidden = false
             } else {
                 lastWifiIP = ""
-                ipWifiRow.isHidden = true
+                ipWifiControl.isHidden = true
             }
         }
     }
 
-    /// One copy pill per interface. With an address it is an enabled
-    /// accessibility button ("Copy Ethernet IPv4 address", value the
-    /// address); without one it is disabled static text naming the
-    /// unavailable state, never a copyable placeholder. While copy
-    /// feedback is showing, the visible text/icon and accessibility
-    /// value stay on the feedback; the label still tracks the
-    /// current address if it changes underneath.
+    /// One invisible copy control per interface, showing the
+    /// original plain address text. With an address it is an
+    /// enabled accessibility button ("Copy Ethernet IPv4 address",
+    /// value the address); without one it is disabled static text
+    /// naming the unavailable state, never a copyable placeholder.
+    /// While copy feedback is showing, the visible text and
+    /// accessibility value stay on the feedback; the label still
+    /// tracks the current address if it changes underneath.
     private func configureIPControl(_ control: CopyIPControl,
                                     interfaceName: String,
                                     ip: String,
-                                    pillText: String,
+                                    displayText: String,
                                     unavailableLabel: String,
                                     showingFeedback: Bool) {
         let hasIP = !ip.isEmpty
         control.isPressEnabled = hasIP
         if !showingFeedback {
-            control.label.setText(pillText)
+            control.label.setText(displayText)
             control.label.setColor(.labelColor)
-            control.setShowsCopyIcon(hasIP)
         }
         control.toolTip = hasIP ? "Click to copy \(ip)" : nil
         if hasIP {
@@ -992,12 +959,10 @@ final class NetworkDetailView: NSView {
             showingCopyFeedbackWifi = true
         }
         if copied {
-            control.showFeedback(text: "Copied \(ip)", color: Theme.good,
-                                 symbol: "checkmark")
+            control.showFeedback(text: "Copied \(ip)", color: Theme.good)
             control.setAccessibilityValueIfChanged("Copied \(ip)")
         } else {
-            control.showFeedback(text: "Copy failed", color: Theme.hot,
-                                 symbol: "exclamationmark.triangle")
+            control.showFeedback(text: "Copy failed", color: Theme.hot)
             control.setAccessibilityValueIfChanged("Copy failed for \(ip)")
         }
         let work = DispatchWorkItem { [weak self] in
@@ -1006,8 +971,7 @@ final class NetworkDetailView: NSView {
                 self.showingCopyFeedbackEth = false
                 self.copyFeedbackEthWorkItem = nil
                 self.ipEthControl.clearFeedback(
-                    displayText: self.lastEthPillText)
-                self.ipEthControl.setShowsCopyIcon(!self.lastEthIP.isEmpty)
+                    displayText: self.lastEthDisplayText)
                 self.ipEthControl.setAccessibilityValueIfChanged(
                     self.lastEthIP.isEmpty
                         ? self.lastEthUnavailableLabel : self.lastEthIP)
@@ -1015,8 +979,7 @@ final class NetworkDetailView: NSView {
                 self.showingCopyFeedbackWifi = false
                 self.copyFeedbackWifiWorkItem = nil
                 self.ipWifiControl.clearFeedback(
-                    displayText: self.lastWifiPillText)
-                self.ipWifiControl.setShowsCopyIcon(!self.lastWifiIP.isEmpty)
+                    displayText: self.lastWifiDisplayText)
                 self.ipWifiControl.setAccessibilityValueIfChanged(
                     self.lastWifiIP.isEmpty
                         ? self.lastWifiUnavailableLabel : self.lastWifiIP)

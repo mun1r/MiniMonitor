@@ -780,20 +780,29 @@ class PressableView: NSView {
     var showsRestingBackground = false {
         didSet { updateHoverBackground() }
     }
-    /// Resting pill alpha when `showsRestingBackground` is on. The
-    /// overview rows keep the faint default; small standalone
-    /// controls (the IPv4 copy pills) match HoverButton's 0.06.
+    /// Resting background alpha when `showsRestingBackground` is on.
     var restingAlpha: CGFloat = 0.035 {
         didSet { updateHoverBackground() }
     }
     /// Overview rows clear hover on activation because the page
-    /// changes under the cursor. In-place controls (IPv4 copy)
-    /// keep hover while the cursor is still inside.
+    /// changes under the cursor. In-place controls keep hover
+    /// while the cursor is still inside.
     var clearsHoverOnActivate = true
+    /// Khan's exception for IPv4 copy: the address text looks
+    /// exactly as it did before (no pill, icon, hover/pressed
+    /// background, or pointing-hand cursor); only the invisible
+    /// accessibility/keyboard activation is new. The keyboard
+    /// focus ring still shows during keyboard navigation.
+    var showsHoverBackground = true {
+        didSet { updateHoverBackground() }
+    }
+    var usesPointingHandCursor = true {
+        didSet { window?.invalidateCursorRects(for: self) }
+    }
     /// Disabled pressables are plain static text: not focusable, no
-    /// pointing-hand cursor, no hover/resting pill, no activation.
-    /// Used by the IPv4 copy pills when no address is available, so
-    /// a placeholder can never be copied or Tabbed to as a button.
+    /// pointing-hand cursor, no hover/resting background, no
+    /// activation. Used by IPv4 copy when no address is available,
+    /// so a placeholder can never be copied or Tabbed to as a button.
     var isPressEnabled = true {
         didSet {
             guard isPressEnabled != oldValue else { return }
@@ -947,7 +956,7 @@ class PressableView: NSView {
     }
 
     override func resetCursorRects() {
-        if isPressEnabled {
+        if isPressEnabled, usesPointingHandCursor {
             addCursorRect(visibleRect, cursor: .pointingHand)
         }
     }
@@ -995,8 +1004,8 @@ class PressableView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        // Resting pills snapshot a cgColor, so repaint on appearance
-        // change even when not hovering.
+        // Resting backgrounds snapshot a cgColor, so repaint on
+        // appearance change even when not hovering.
         updateHoverBackground()
     }
 
@@ -1004,7 +1013,7 @@ class PressableView: NSView {
         wantsLayer = true
         layer?.cornerRadius = hoverCornerRadius
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            guard isPressEnabled else {
+            guard isPressEnabled, showsHoverBackground else {
                 layer?.backgroundColor = NSColor.clear.cgColor
                 return
             }
