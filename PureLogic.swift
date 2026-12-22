@@ -117,6 +117,51 @@ func boundedDetail(_ text: String) -> String? {
     return String(trimmed.prefix(200))
 }
 
+struct SpeedLatencySummary: Equatable {
+    /// Compact millisecond readout for the speed-test result line:
+    /// "+18 ms" (bufferbloat delta over idle RTT) when `base_rtt` is
+    /// present, or "71 ms" (loaded RTT) when idle RTT is absent.
+    let compact: String
+    /// Tooltip breakdown naming idle/loaded RTT, bufferbloat delta,
+    /// and RPM so the compact number is always verifiable.
+    let detail: String
+}
+
+/// Derives loaded latency and bufferbloat delta in milliseconds from
+/// `networkQuality -c` responsiveness (RPM) and optional `base_rtt` (ms).
+/// Returns nil when no valid positive responsiveness reading is present.
+func speedLatencySummary(responsivenessRPM: Double?,
+                         dlResponsivenessRPM: Double? = nil,
+                         ulResponsivenessRPM: Double? = nil,
+                         baseRttMs: Double?) -> SpeedLatencySummary? {
+    func validRPM(_ v: Double?) -> Double? {
+        guard let v, v.isFinite, v >= 1.0, v <= 1_000_000.0 else { return nil }
+        return v
+    }
+    let rpm: Double
+    if let primary = validRPM(responsivenessRPM) {
+        rpm = primary
+    } else {
+        let dir = [validRPM(dlResponsivenessRPM), validRPM(ulResponsivenessRPM)]
+            .compactMap { $0 }
+        guard let worst = dir.min() else { return nil }
+        rpm = worst
+    }
+    let loadedMs = 60_000.0 / rpm
+    guard loadedMs.isFinite else { return nil }
+
+    if let base = baseRttMs, base.isFinite, base >= 0, base <= 60_000.0 {
+        let deltaMs = max(0.0, loadedMs - base)
+        return SpeedLatencySummary(
+            compact: format("+%.0f ms", deltaMs),
+            detail: format("Idle %.0f ms \u{00B7} Loaded %.0f ms (+%.0f ms bufferbloat \u{00B7} %.0f RPM)",
+                           base, loadedMs, deltaMs, rpm))
+    }
+    return SpeedLatencySummary(
+        compact: format("%.0f ms", loadedMs),
+        detail: format("Loaded %.0f ms (%.0f RPM)", loadedMs, rpm))
+}
+
 // MARK: - Popover geometry stability
 
 /// Height applied to the popover while one page stays open. Refresh

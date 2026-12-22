@@ -58,6 +58,35 @@ enum PureTests {
         check(boundedDetail(String(repeating: "x", count: 300))?.count == 200,
               "detail bounded")
 
+        // Speed test bufferbloat (ms): derived from networkQuality RPM + base_rtt.
+        check(speedLatencySummary(responsivenessRPM: 2000, baseRttMs: 12)
+              == SpeedLatencySummary(
+                    compact: "+18 ms",
+                    detail: "Idle 12 ms · Loaded 30 ms (+18 ms bufferbloat · 2000 RPM)"),
+              "bufferbloat delta with base_rtt")
+        check(speedLatencySummary(responsivenessRPM: 6000, baseRttMs: 15)
+              == SpeedLatencySummary(
+                    compact: "+0 ms",
+                    detail: "Idle 15 ms · Loaded 10 ms (+0 ms bufferbloat · 6000 RPM)"),
+              "bufferbloat delta clamps negative jitter to zero")
+        check(speedLatencySummary(responsivenessRPM: 845, baseRttMs: nil)
+              == SpeedLatencySummary(
+                    compact: "71 ms",
+                    detail: "Loaded 71 ms (845 RPM)"),
+              "loaded latency without base_rtt has no fake plus")
+        check(speedLatencySummary(responsivenessRPM: nil,
+                                  dlResponsivenessRPM: 1200,
+                                  ulResponsivenessRPM: 600,
+                                  baseRttMs: 20)
+              == SpeedLatencySummary(
+                    compact: "+80 ms",
+                    detail: "Idle 20 ms · Loaded 100 ms (+80 ms bufferbloat · 600 RPM)"),
+              "directional fallback picks worse RPM")
+        check(speedLatencySummary(responsivenessRPM: 0, baseRttMs: 12) == nil,
+              "zero RPM yields nil")
+        check(speedLatencySummary(responsivenessRPM: .nan, baseRttMs: 12) == nil,
+              "NaN RPM yields nil")
+
         // Popover geometry: refresh measurements never oscillate the
         // applied height or the anchored status-item length.
         check(stablePopoverHeight(current: 0, measured: 400,

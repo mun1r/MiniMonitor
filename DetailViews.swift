@@ -784,6 +784,8 @@ final class NetworkDetailView: NSView {
     private struct RetainedSpeedResult {
         let summary: String
         let interfaceLabel: String
+        let latencyCompact: String?
+        let latencyDetail: String?
         let completedAt: Date
     }
     private static let retainedSpeedResultMaxAge: TimeInterval = 3600
@@ -1290,6 +1292,8 @@ final class NetworkDetailView: NSView {
             Self.retainedSpeedResult = RetainedSpeedResult(
                 summary: summary,
                 interfaceLabel: result.interfaceLabel ?? "interface unknown",
+                latencyCompact: result.latencyCompact,
+                latencyDetail: result.latencyDetail,
                 completedAt: Date())
             showingRetainedSpeedResult = false
             speedIdlePrefix = nil
@@ -1348,7 +1352,8 @@ final class NetworkDetailView: NSView {
 
     private func messageWithLast(_ state: String) -> String {
         guard let retained = Self.retainedSpeedResult else { return state }
-        return "\(state)\nlast \(retained.summary) · \(retainedAgeText(retained)) · \(retained.interfaceLabel)"
+        let latencySuffix = retained.latencyCompact.map { " · \($0)" } ?? ""
+        return "\(state)\nlast \(retained.summary)\(latencySuffix) · \(retainedAgeText(retained)) · \(retained.interfaceLabel)"
     }
 
     /// Idle label after a cancelled/failed run, or on reopen: the
@@ -1375,15 +1380,17 @@ final class NetworkDetailView: NSView {
             return
         }
         let age = retainedAgeText(retained)
+        let latencySuffix = retained.latencyCompact.map { " · \($0)" } ?? ""
+        let detailSuffix = retained.latencyDetail.map { " · \($0)" } ?? ""
+        let baseTooltip = "Last successful speed test via \(retained.interfaceLabel), \(age)\(detailSuffix)"
         if let prefix = speedIdlePrefix {
             setSpeedMessage(
-                "\(prefix)\nlast \(retained.summary) · \(age) · \(retained.interfaceLabel)",
-                tooltip: speedIdleTooltip
-                    ?? "Last successful speed test via \(retained.interfaceLabel), \(age)")
+                "\(prefix)\nlast \(retained.summary)\(latencySuffix) · \(age) · \(retained.interfaceLabel)",
+                tooltip: speedIdleTooltip ?? baseTooltip)
         } else {
             setSpeedMessage(
-                "last \(retained.summary)\n\(age) · \(retained.interfaceLabel)",
-                tooltip: "Last successful speed test via \(retained.interfaceLabel), \(age)")
+                "last \(retained.summary)\n\(age) · \(retained.interfaceLabel)\(latencySuffix)",
+                tooltip: baseTooltip)
         }
     }
 
@@ -1393,6 +1400,8 @@ final class NetworkDetailView: NSView {
         /// Non-nil only for a successful measurement.
         let summary: String?
         var interfaceLabel: String? = nil
+        var latencyCompact: String? = nil
+        var latencyDetail: String? = nil
     }
 
     private func classifySpeedOutcome(
@@ -1453,14 +1462,24 @@ final class NetworkDetailView: NSView {
         let interface = sanitizedInterfaceName(json["interface_name"])
         let interfaceLabel = interface.map { friendlyInterfaceLabel($0) }
             ?? "interface unknown"
-        // Summary carries throughput only; the interface label is
-        // stored/rendered separately so retained text never duplicates it.
+        let latency = speedLatencySummary(
+            responsivenessRPM: jsonNumber(json["responsiveness"]),
+            dlResponsivenessRPM: jsonNumber(json["dl_responsiveness"]),
+            ulResponsivenessRPM: jsonNumber(json["ul_responsiveness"]),
+            baseRttMs: jsonNumber(json["base_rtt"]))
+        // Summary carries throughput only; interface and latency are
+        // stored/rendered separately so retained text never duplicates them.
         let summary = "↓ \(formatMbpsValue(dlBps)) · ↑ \(formatMbpsValue(ulBps)) Mbps"
+        let secondLine = latency.map { "\(interfaceLabel) · \($0.compact)" } ?? interfaceLabel
+        let tooltip = latency.map { "networkQuality via \(interfaceLabel) · \($0.detail)" }
+            ?? "networkQuality via \(interfaceLabel)"
         return SpeedClassification(
-            text: "↓ \(formatMbpsValue(dlBps)) · ↑ \(formatMbpsValue(ulBps)) Mbps\n\(interfaceLabel)",
-            tooltip: "networkQuality via \(interfaceLabel)",
+            text: "\(summary)\n\(secondLine)",
+            tooltip: tooltip,
             summary: summary,
-            interfaceLabel: interfaceLabel)
+            interfaceLabel: interfaceLabel,
+            latencyCompact: latency?.compact,
+            latencyDetail: latency?.detail)
     }
 
     /// Friendly label only on an exact match with a currently connected
