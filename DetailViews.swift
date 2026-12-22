@@ -740,6 +740,14 @@ final class NetworkDetailView: NSView {
     private var speedIdleTooltip: String?
     private var lastEthInterface = ""
     private var lastWifiInterface = ""
+    private var lastEthIP = ""
+    private var lastWifiIP = ""
+    private var lastEthDisplayText = "-"
+    private var lastWifiDisplayText = "-"
+    private var showingCopiedEth = false
+    private var showingCopiedWifi = false
+    private var copiedEthWorkItem: DispatchWorkItem?
+    private var copiedWifiWorkItem: DispatchWorkItem?
 
     init(width: CGFloat) {
         downValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
@@ -786,6 +794,8 @@ final class NetworkDetailView: NSView {
 
         speedButton.target = self
         speedButton.action = #selector(toggleSpeedTest)
+        ipEthLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(copyEthIP)))
+        ipWifiLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(copyWifiIP)))
 
         let downCol = makeStack(
             [Symbol.iconView(name: "arrow.down", color: Theme.cpu, size: 12),
@@ -838,6 +848,8 @@ final class NetworkDetailView: NSView {
     }
 
     deinit {
+        copiedEthWorkItem?.cancel()
+        copiedWifiWorkItem?.cancel()
         speedTimeoutWorkItem?.cancel()
         speedRun?.requestStop(.closed)
     }
@@ -867,37 +879,100 @@ final class NetworkDetailView: NSView {
             // getifaddrs failed: one proven reason, not two duplicate
             // "IP unavailable" rows. Ethernet/Wi-Fi rows return when
             // the lookup succeeds again.
-            ipEthLabel.setText("Address lookup failed")
+            lastEthIP = ""
+            lastWifiIP = ""
+            lastEthDisplayText = "Address lookup failed"
+            if !showingCopiedEth { ipEthLabel.setText(lastEthDisplayText) }
+            ipEthLabel.toolTip = nil
             ipEthLabel.isHidden = false
+            ipWifiLabel.toolTip = nil
             ipWifiLabel.isHidden = true
         } else {
             if m.ethConnected {
                 let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
                 let ip = m.ethIPAddressText
-                ipEthLabel.setText(ip == "-" || ip.isEmpty
-                    ? "Ethernet · IPv4 unavailable"
-                    : "\(ip) (Ethernet\(speed))")
+                let hasIP = ip != "-" && !ip.isEmpty
+                lastEthIP = hasIP ? ip : ""
+                lastEthDisplayText = hasIP
+                    ? "\(ip) (Ethernet\(speed))"
+                    : "Ethernet · IPv4 unavailable"
+                if !showingCopiedEth { ipEthLabel.setText(lastEthDisplayText) }
+                ipEthLabel.toolTip = hasIP ? "Click to copy \(ip)" : nil
                 ipEthLabel.isHidden = false
             } else {
+                lastEthIP = ""
+                ipEthLabel.toolTip = nil
                 ipEthLabel.isHidden = true
             }
 
             if m.wifiConnected {
                 let ip = m.wifiIPAddressText
-                ipWifiLabel.setText(ip == "-" || ip.isEmpty
-                    ? "Wi-Fi · IPv4 unavailable"
-                    : "\(ip) (Wi-Fi · \(m.wifiRSSI) dBm)")
+                let hasIP = ip != "-" && !ip.isEmpty
+                lastWifiIP = hasIP ? ip : ""
+                lastWifiDisplayText = hasIP
+                    ? "\(ip) (Wi-Fi · \(m.wifiRSSI) dBm)"
+                    : "Wi-Fi · IPv4 unavailable"
+                if !showingCopiedWifi { ipWifiLabel.setText(lastWifiDisplayText) }
+                ipWifiLabel.toolTip = hasIP ? "Click to copy \(ip)" : nil
                 ipWifiLabel.isHidden = false
             } else if !m.ethConnected {
-                ipWifiLabel.setText(!m.networkHasIPv4 && m.wifiPowerOn
+                lastWifiIP = ""
+                lastWifiDisplayText = !m.networkHasIPv4 && m.wifiPowerOn
                     ? "No IPv4 address"
                     : m.wifiPowerOn
-                        ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet")
+                        ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet"
+                if !showingCopiedWifi { ipWifiLabel.setText(lastWifiDisplayText) }
+                ipWifiLabel.toolTip = nil
                 ipWifiLabel.isHidden = false
             } else {
+                lastWifiIP = ""
+                ipWifiLabel.toolTip = nil
                 ipWifiLabel.isHidden = true
             }
         }
+    }
+
+    @objc private func copyEthIP() {
+        copyIP(lastEthIP, label: ipEthLabel, isEth: true)
+    }
+
+    @objc private func copyWifiIP() {
+        copyIP(lastWifiIP, label: ipWifiLabel, isEth: false)
+    }
+
+    private func copyIP(_ ip: String, label: NSTextField, isEth: Bool) {
+        guard !ip.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(ip, forType: .string)
+        if isEth {
+            copiedEthWorkItem?.cancel()
+            showingCopiedEth = true
+        } else {
+            copiedWifiWorkItem?.cancel()
+            showingCopiedWifi = true
+        }
+        label.setText("Copied \(ip)")
+        label.setColor(Theme.good)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if isEth {
+                self.showingCopiedEth = false
+                self.copiedEthWorkItem = nil
+                self.ipEthLabel.setColor(.labelColor)
+                self.ipEthLabel.setText(self.lastEthDisplayText)
+            } else {
+                self.showingCopiedWifi = false
+                self.copiedWifiWorkItem = nil
+                self.ipWifiLabel.setColor(.labelColor)
+                self.ipWifiLabel.setText(self.lastWifiDisplayText)
+            }
+        }
+        if isEth {
+            copiedEthWorkItem = work
+        } else {
+            copiedWifiWorkItem = work
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
 
     @objc private func toggleSpeedTest() {

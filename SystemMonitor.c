@@ -2301,9 +2301,10 @@ static bool mm_read_smc_power(MMSystemMonitor *m) {
         m->snap.smcSystemPowerW = 0.0;
     }
     double pdtr = 0.0;
-    if (m->smc_conn != 0 &&
-        mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) &&
-        pdtr > 0.0 && pdtr < 500.0) {
+    bool got_adapter = m->smc_conn != 0 &&
+        ((mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) && pdtr > 0.0 && pdtr < 500.0) ||
+         (mm_smc_read_float(m->smc_conn, "PD0R", &pdtr) && pdtr > 0.0 && pdtr < 500.0));
+    if (got_adapter) {
         m->snap.hasAdapterPower = true;
         m->snap.adapterPowerW = pdtr;
         any = true;

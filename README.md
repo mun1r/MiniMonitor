@@ -208,4 +208,11 @@ build output and a build never dirties the working tree.
   failed, Wi-Fi off vs no Ethernet/Wi-Fi); elsewhere the wording stays
   honestly generic (for example "CPU counters unavailable") rather
   than inventing a cause.
+- **macOS 26+ Menu Bar visibility:** macOS 26 introduced a privacy toggle
+  under **System Settings → Menu Bar** that can hide third-party menu bar
+  icons by default. If MiniMonitor is running but its icon does not appear,
+  enable MiniMonitor there.
+- In the **Network** detail page, clicking an Ethernet or Wi-Fi IPv4 address
+  copies it to the clipboard. Adapter power reads SMC `PDTR` with `PD0R`
+  (DC In Rail Power) as fallback.
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.
