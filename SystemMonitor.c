@@ -2185,6 +2185,11 @@ static bool mm_read_smc_power(MMSystemMonitor *m) {
         m->snap.hasSmcSystemPower = false;
         m->snap.smcSystemPowerW = 0.0;
     }
+    // PD0R fallback: probed identical to PDTR on this Mac16,10
+    // (2026-12-22, idle/load/cooldown, ratio 1.000 in every sample),
+    // so it aliases the same adapter rail. It only helps if the
+    // PDTR key itself fails to read; a shared-source failure likely
+    // takes both keys down.
     double pdtr = 0.0;
     bool got_adapter = m->smc_conn != 0 &&
         ((mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) && pdtr > 0.0 && pdtr < 500.0) ||

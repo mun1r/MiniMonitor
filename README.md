@@ -28,7 +28,10 @@ scrolls on short displays.
 - **Power:** labeled System/SoC headline power with source-labeled
   history chart, SoC breakdown, adapter power, and a compact Thermal
   section (CPU P/E hotspot, GPU hotspot, SoC/PMU die, and SSD
-  temperatures with hover detail, fan speed, and thermal state).
+  temperatures as one-line rows on the SoC-breakdown grid, with a
+  small middle column naming median/peak, PMU2, fallback source, or
+  unavailable reason, a footnote naming the averaging windows, plus
+  fan speed and thermal state).
 
 ## Build
 
@@ -84,10 +87,15 @@ build output and a build never dirties the working tree.
   Apple's `ProcessInfo.ThermalState` (nominal neutral, fair amber,
   serious/critical red; unavailable secondary neutral), because Apple
   publishes no warning/hot watt thresholds for this machine. The
-  SoC breakdown (package + CPU/GPU/ANE/DRAM) and adapter power (SMC `PDTR`) are shown
-  separately on the Power detail page; the adapter reads "Plugged in"
-  only when a positive `PDTR` value proves it, otherwise "Power
-  unavailable" (a missing reading says nothing about the plug). The
+  SoC breakdown (package + CPU/GPU/ANE/DRAM) and adapter power (SMC
+  `PDTR`, with `PD0R` as fallback) are shown separately on the Power
+  detail page; the adapter reads "Plugged in" only when a positive
+  `PDTR`/`PD0R` value proves it, otherwise "Power unavailable" (a
+  missing reading says nothing about the plug). A 2026-12-22 probe on
+  this Mac16,10 found `PD0R` byte-identical to `PDTR` in every
+  idle/load/cooldown sample (ratio 1.000; idle median 3.557 W, load
+  median 12.470 W), so the fallback aliases the same rail and may not
+  help if their shared source fails. The
   power history chart locks to one labeled source (System preferred),
   pushes a point only on actual power updates (about every 5 s with
   the popover open, 6 s in background, so 60 points span roughly
@@ -141,8 +149,11 @@ build output and a build never dirties the working tree.
   IPv4", and a connected interface without IPv4 says so instead of
   showing a blank address. Chart ceiling labels are prefixed `≤`
   because they are the scale ceiling, not the peak; the memory chart
-  carries an explicit `2m` span badge, and temperature sublabels read
-  `med · peak` (representative-tier median · raw hotspot peak).
+  carries an explicit `2m` span badge, and each Thermal temperature
+  row's middle column reads e.g. `med 41° · peak 56°`
+  (representative-tier median · raw hotspot peak; the headline is a
+  trailing average, named in the `Hotspot avg · P 10s · E/GPU 5s`
+  footnote), with fallback/unavailable reasons visible in place.
 - Disk I/O identity is per `IOBlockStorageDriver` registry entry: live
   rate and session totals cover all physical non-virtual drives
   (external USB/Thunderbolt included, disk images excluded), baselined
@@ -163,8 +174,10 @@ build output and a build never dirties the working tree.
 - Temperatures use a sensor mapping measured on this Mac mini M4 by
   probing all 1369 SMC keys and 40 IOHID temperature services across
   idle/gpu/disk/cpu phases. CPU P/E and GPU cards show the smoothed
-  hotspot tier (SMC `Tp`/`Te`/`Tg`) with the representative-tier median
-  and raw peak as sublabel; SoC/PMU die is the median of IOHID
+  hotspot tier (SMC `Tp`/`Te`/`Tg`) with the representative-tier
+  median and current raw peak (shown as `peak`) in the row's middle
+  column and the averaging window in the section footnote;
+  SoC/PMU die is the median of IOHID
   `PMU tdie*` (not a CPU temperature); SSD is the median of NAND + `TH*`.
   Power-gated GPU sentinels and constant/calibration sensors are
   filtered out, and unavailable readings show `--`, never 0. The
@@ -207,7 +220,12 @@ build output and a build never dirties the working tree.
   under **System Settings → Menu Bar** that can hide third-party menu bar
   icons by default. If MiniMonitor is running but its icon does not appear,
   enable MiniMonitor there.
-- In the **Network** detail page, clicking an Ethernet or Wi-Fi IPv4 address
-  copies it to the clipboard. Adapter power reads SMC `PDTR` with `PD0R`
-  (DC In Rail Power) as fallback.
+- In the **Network** detail page, clicking an Ethernet or Wi-Fi IPv4
+  address (marked with a small copy glyph) copies exactly that
+  address to the clipboard; VoiceOver press works too, and "Copied"
+  shows only when the pasteboard write provably landed. The address
+  is not keyboard-focusable, so hovering it never disturbs window
+  focus. Adapter power reads SMC `PDTR` with
+  `PD0R` as fallback; on this Mac16,10 the two keys alias the same
+  rail (probed byte-identical, 2026-12-22).
 - See `REWRITE.md` for architecture notes and `CHANGELOG.md` for history.

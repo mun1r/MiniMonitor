@@ -83,31 +83,57 @@ private func makeDetailDivider(width: CGFloat) -> HairlineView {
     return line
 }
 
-private func makeKeyValueRow(key: String, value: String, width: CGFloat) -> (NSStackView, NSTextField) {
-    let keyLabel = makeLabel(key, font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
-    let valLabel = makeLabel(value, font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+private func makeKeyValueRow(key: String, value: String, width: CGFloat)
+    -> (NSStackView, NSTextField) {
+    let keyLabel = makeLabel(
+        key, font: .systemFont(ofSize: 11.5),
+        color: Theme.secondaryText)
+    let valLabel = makeLabel(
+        value,
+        font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
     valLabel.alignment = .right
     let row = makeRow([keyLabel, NSView(), valLabel], width: width)
     return (row, valLabel)
 }
 
-/// Detail tooltip text for a hotspot row: representative-tier median plus the
-/// raw (unsmoothed) hotspot peak, or the fallback source when the primary
-/// tier is unavailable. Source ids are MM_TEMP_SOURCE_* from the sampler.
-private func hotspotSublabel(reading: MMTempReading, representative: MMTempReading,
-                             fallbackText: String, lastText: String) -> String {
-    guard reading.available else {
-        // validCount/expectedCount are from the last tier tried; the
-        // proven fact is only that too few sensors answered validly.
-        return reading.expectedCount > 0
-            ? "too few sensors (\(reading.validCount)/\(reading.expectedCount))"
-            : "unavailable"
-    }
-    if reading.source == MM_TEMP_SOURCE_FALLBACK { return fallbackText }
-    if reading.source == MM_TEMP_SOURCE_LAST { return lastText }
-    let median = representative.available
-        ? format("med %.0f°", representative.celsius) : "med --"
-    return "\(median) · peak \(format("%.0f°", reading.rawCelsius))"
+/// One-line Thermal row on the exact SoC-breakdown grid: 11.5pt
+/// secondary name, 11.5pt medium tabular value right-aligned in the
+/// watt column, and the parent stack's 4.5pt row rhythm. The only
+/// addition is a small dim context column starting at x=64pt
+/// (56pt name column + 8pt gap) for median/peak, PMU2, fallback
+/// source, or unavailable reason — visible text, never tooltip-only.
+/// Children are not separate accessibility elements so VoiceOver
+/// reads one row once, under the sensor's full name.
+private func makeThermalRow(key: String, fullKey: String, width: CGFloat)
+    -> (NSStackView, NSTextField, NSTextField) {
+    let keyLabel = makeLabel(
+        key, font: .systemFont(ofSize: 11.5),
+        color: Theme.secondaryText)
+    keyLabel.constrain(width: 56)
+    let detailLabel = makeLabel(
+        "unavailable",
+        font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+        color: Theme.tertiaryText)
+    detailLabel.lineBreakMode = .byTruncatingTail
+    detailLabel.setContentCompressionResistancePriority(
+        .defaultLow, for: .horizontal)
+    let valLabel = makeLabel(
+        "-- °C",
+        font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+    valLabel.alignment = .right
+    valLabel.setContentHuggingPriority(.required, for: .horizontal)
+    valLabel.setContentCompressionResistancePriority(
+        .required, for: .horizontal)
+    let row = makeRow([keyLabel, detailLabel, NSView(), valLabel],
+                      width: width, spacing: 8)
+    keyLabel.setAccessibilityElement(false)
+    valLabel.setAccessibilityElement(false)
+    detailLabel.setAccessibilityElement(false)
+    row.setAccessibilityElement(true)
+    row.setAccessibilityRole(.staticText)
+    row.setAccessibilityLabel(fullKey)
+    row.setAccessibilityValue("-- °C, unavailable")
+    return (row, valLabel, detailLabel)
 }
 
 // MARK: - 1. System detail view (charts, Memory breakdown, Uptime)
@@ -499,6 +525,197 @@ private final class NetworkQualityRun {
     }
 }
 
+
+/// IPv4 address with a static copy affordance: a small
+/// `doc.on.doc` glyph and a faint resting background, drawn once
+/// and never changed by hover. Khan reported that hovering the
+/// address switched window focus even after hover tracking was
+/// removed from the previous focusable control, so this view is
+/// deliberately NOT a `PressableView` and NOT focusable: it
+/// refuses first responder, installs no tracking area or cursor
+/// rect, handles no keys, and carries no tooltip. Interaction is
+/// the original main-line basis — a click gesture on a
+/// non-focusable view — plus one accessibility button with
+/// VoiceOver press. The trade-off is Tab + Space/Return: a
+/// keyboard-focusable address is exactly what had to go, so
+/// keyboard-only copy is no longer offered; VoiceOver press
+/// remains. With no address the glyph/background disappear and
+/// the text is static, so a placeholder can never be copied.
+final class CopyIPControl: NSView {
+    let label: NSTextField
+    var onPress: (() -> Void)?
+    private(set) var isCopyEnabled = false
+
+    private let iconView: NSImageView
+    private var feedbackMinLabelWidth: NSLayoutConstraint?
+    private var lastAccessibilityValue: String?
+    private var lastAccessibilityLabel: String?
+    private var lastAccessibilityHelp: String?
+
+    override init(frame frameRect: NSRect) {
+        label = makeLabel(
+            "-",
+            font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+        label.alignment = .right
+        iconView = NSImageView()
+        iconView.contentTintColor = Theme.secondaryText
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        focusRingType = .none
+        label.translatesAutoresizingMaskIntoConstraints = false
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        let stack = makeStack([label, iconView], orientation: .horizontal,
+                              alignment: .centerY, spacing: 5)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        // Padding and the glyph's 12pt slot are constant whether
+        // or not an address is available, so the row never shifts
+        // or shrinks when an address appears or disappears; only
+        // the glyph image and background come and go.
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor,
+                                           constant: 7),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor,
+                                            constant: -7),
+            stack.topAnchor.constraint(equalTo: topAnchor,
+                                       constant: 4.5),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor,
+                                          constant: -4.5),
+            iconView.widthAnchor.constraint(equalToConstant: 12),
+            iconView.heightAnchor.constraint(equalToConstant: 12),
+        ])
+        addGestureRecognizer(
+            NSClickGestureRecognizer(target: self, action: #selector(handleClick)))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        label.setAccessibilityElement(false)
+        iconView.setAccessibilityElement(false)
+        setAccessibilityChildren([])
+        updateBackground()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Never in the key-view loop: hover or click must not move
+    /// first responder, and Tab skips the address entirely.
+    override var acceptsFirstResponder: Bool { false }
+
+    /// The whole row is the click target; the label and glyph
+    /// never take the hit themselves.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        bounds.contains(convert(point, from: superview)) ? self : nil
+    }
+
+    func setCopyEnabled(_ enabled: Bool) {
+        guard enabled != isCopyEnabled else { return }
+        isCopyEnabled = enabled
+        iconView.image = enabled
+            ? Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
+            : nil
+        iconView.contentTintColor = Theme.secondaryText
+        setAccessibilityRole(enabled ? .button : .staticText)
+        updateBackground()
+    }
+
+    @objc private func handleClick() {
+        guard isCopyEnabled, !isHiddenOrHasHiddenAncestor else { return }
+        onPress?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isCopyEnabled, !isHiddenOrHasHiddenAncestor, let onPress else {
+            return false
+        }
+        onPress()
+        return true
+    }
+
+    /// Refresh ticks must not rewrite unchanged accessibility
+    /// strings under the cursor; only real changes are written.
+    func setAccessibilityValueIfChanged(_ value: String) {
+        guard value != lastAccessibilityValue else { return }
+        lastAccessibilityValue = value
+        setAccessibilityValue(value)
+    }
+
+    func setAccessibilityLabelIfChanged(_ label: String) {
+        guard label != lastAccessibilityLabel else { return }
+        lastAccessibilityLabel = label
+        setAccessibilityLabel(label)
+    }
+
+    func setAccessibilityHelpIfChanged(_ help: String?) {
+        guard help != lastAccessibilityHelp else { return }
+        lastAccessibilityHelp = help
+        setAccessibilityHelp(help)
+    }
+
+    /// Feedback swaps the glyph (checkmark / warning triangle,
+    /// tinted to match) and holds the label at least as wide as
+    /// the address text it replaced, so the pill does not jump
+    /// narrower for the feedback second. Still fully static:
+    /// nothing here responds to mouse movement.
+    func showFeedback(text: String, color: NSColor, iconName: String) {
+        let heldWidth = max(label.bounds.width,
+                            feedbackMinLabelWidth?.constant ?? 0)
+        if heldWidth > 0 {
+            if let feedbackMinLabelWidth {
+                feedbackMinLabelWidth.constant = heldWidth
+            } else {
+                let constraint = label.widthAnchor.constraint(
+                    greaterThanOrEqualToConstant: heldWidth)
+                constraint.isActive = true
+                feedbackMinLabelWidth = constraint
+            }
+        }
+        iconView.image = Symbol.image(name: iconName, size: 10,
+                                      weight: .medium)
+        iconView.contentTintColor = color
+        label.setText(text)
+        label.setColor(color)
+    }
+
+    func clearFeedback(displayText: String) {
+        feedbackMinLabelWidth?.isActive = false
+        feedbackMinLabelWidth = nil
+        iconView.image = isCopyEnabled
+            ? Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
+            : nil
+        iconView.contentTintColor = Theme.secondaryText
+        label.setText(displayText)
+        label.setColor(isCopyEnabled ? .labelColor : Theme.secondaryText)
+    }
+
+    /// Increase Contrast toggled while Network is open: the
+    /// background is a cgColor snapshot, so re-resolve it (and
+    /// the glyph tint) like the other controls' refresh path.
+    func refreshAccessibilityDisplay() {
+        updateBackground()
+        iconView.needsDisplay = true
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBackground()
+    }
+
+    /// Static resting background only — no hover or pressed
+    /// state exists, so nothing here runs on mouse movement.
+    private func updateBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let alpha = Theme.contrastAlpha(normal: 0.055, increased: 0.13)
+            layer?.backgroundColor = isCopyEnabled
+                ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
+                : NSColor.clear.cgColor
+        }
+    }
+}
+
 final class NetworkDetailView: NSView {
     /// Fired when the speed-test row's height may have changed (the
     /// result label grows to two lines) so the popover can refit.
@@ -508,8 +725,8 @@ final class NetworkDetailView: NSView {
     private let upValueLabel: NSTextField
     private let dualChart: DualSparklineView
     private let sessionLabel: NSTextField
-    private let ipEthLabel: NSTextField
-    private let ipWifiLabel: NSTextField
+    private let ipEthControl: CopyIPControl
+    private let ipWifiControl: CopyIPControl
     private let speedButton: HoverButton
     private let speedResultLabel: NSTextField
 
@@ -612,10 +829,12 @@ final class NetworkDetailView: NSView {
     private var lastWifiIP = ""
     private var lastEthDisplayText = "-"
     private var lastWifiDisplayText = "-"
-    private var showingCopiedEth = false
-    private var showingCopiedWifi = false
-    private var copiedEthWorkItem: DispatchWorkItem?
-    private var copiedWifiWorkItem: DispatchWorkItem?
+    private var lastEthUnavailableLabel = "Ethernet IPv4 unavailable"
+    private var lastWifiUnavailableLabel = "Wi-Fi IPv4 unavailable"
+    private var showingCopyFeedbackEth = false
+    private var showingCopyFeedbackWifi = false
+    private var copyFeedbackEthWorkItem: DispatchWorkItem?
+    private var copyFeedbackWifiWorkItem: DispatchWorkItem?
 
     init(width: CGFloat) {
         downValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 15, weight: .bold))
@@ -630,10 +849,8 @@ final class NetworkDetailView: NSView {
         let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "N/A", width: width)
         sessionLabel = sessLbl
 
-        ipEthLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        ipEthLabel.alignment = .right
-        ipWifiLabel = makeLabel("-", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        ipWifiLabel.alignment = .right
+        ipEthControl = CopyIPControl()
+        ipWifiControl = CopyIPControl()
 
         speedButton = HoverButton(
             title: "Speed test",
@@ -662,8 +879,8 @@ final class NetworkDetailView: NSView {
 
         speedButton.target = self
         speedButton.action = #selector(toggleSpeedTest)
-        ipEthLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(copyEthIP)))
-        ipWifiLabel.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(copyWifiIP)))
+        ipEthControl.onPress = { [weak self] in self?.copyEthIP() }
+        ipWifiControl.onPress = { [weak self] in self?.copyWifiIP() }
 
         let downCol = makeStack(
             [Symbol.iconView(name: "arrow.down", color: Theme.cpu, size: 12),
@@ -683,8 +900,11 @@ final class NetworkDetailView: NSView {
 
         dualChart.constrain(width: width, height: 64)
 
+        // "Local IPv4" title left, address rows stacked
+        // right-aligned; each available address carries the
+        // static copy glyph/background from CopyIPControl.
         let ipTitle = makeLabel("Local IPv4", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
-        let ipRight = makeStack([ipEthLabel, ipWifiLabel], orientation: .vertical, alignment: .trailing, spacing: 2)
+        let ipRight = makeStack([ipEthControl, ipWifiControl], orientation: .vertical, alignment: .trailing, spacing: 4)
         let ipRow = makeRow([ipTitle, NSView(), ipRight], width: width)
         ipRow.alignment = .top
 
@@ -716,8 +936,8 @@ final class NetworkDetailView: NSView {
     }
 
     deinit {
-        copiedEthWorkItem?.cancel()
-        copiedWifiWorkItem?.cancel()
+        copyFeedbackEthWorkItem?.cancel()
+        copyFeedbackWifiWorkItem?.cancel()
         speedTimeoutWorkItem?.cancel()
         speedRun?.requestStop(.closed)
     }
@@ -750,11 +970,13 @@ final class NetworkDetailView: NSView {
             lastEthIP = ""
             lastWifiIP = ""
             lastEthDisplayText = "Address lookup failed"
-            if !showingCopiedEth { ipEthLabel.setText(lastEthDisplayText) }
-            ipEthLabel.toolTip = nil
-            ipEthLabel.isHidden = false
-            ipWifiLabel.toolTip = nil
-            ipWifiLabel.isHidden = true
+            lastEthUnavailableLabel = "Local IPv4 address lookup failed"
+            configureIPControl(ipEthControl, interfaceName: "Ethernet",
+                               ip: "", displayText: lastEthDisplayText,
+                               unavailableLabel: lastEthUnavailableLabel,
+                               showingFeedback: showingCopyFeedbackEth)
+            if ipEthControl.isHidden != false { ipEthControl.isHidden = false }
+            if ipWifiControl.isHidden != true { ipWifiControl.isHidden = true }
         } else {
             if m.ethConnected {
                 let speed = m.ethLinkSpeedBps > 0 ? " · \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
@@ -764,13 +986,16 @@ final class NetworkDetailView: NSView {
                 lastEthDisplayText = hasIP
                     ? "\(ip) (Ethernet\(speed))"
                     : "Ethernet · IPv4 unavailable"
-                if !showingCopiedEth { ipEthLabel.setText(lastEthDisplayText) }
-                ipEthLabel.toolTip = hasIP ? "Click to copy \(ip)" : nil
-                ipEthLabel.isHidden = false
+                lastEthUnavailableLabel = "Ethernet IPv4 unavailable"
+                configureIPControl(ipEthControl, interfaceName: "Ethernet",
+                                   ip: lastEthIP,
+                                   displayText: lastEthDisplayText,
+                                   unavailableLabel: lastEthUnavailableLabel,
+                                   showingFeedback: showingCopyFeedbackEth)
+                if ipEthControl.isHidden != false { ipEthControl.isHidden = false }
             } else {
                 lastEthIP = ""
-                ipEthLabel.toolTip = nil
-                ipEthLabel.isHidden = true
+                if ipEthControl.isHidden != true { ipEthControl.isHidden = true }
             }
 
             if m.wifiConnected {
@@ -780,65 +1005,138 @@ final class NetworkDetailView: NSView {
                 lastWifiDisplayText = hasIP
                     ? "\(ip) (Wi-Fi · \(m.wifiRSSI) dBm)"
                     : "Wi-Fi · IPv4 unavailable"
-                if !showingCopiedWifi { ipWifiLabel.setText(lastWifiDisplayText) }
-                ipWifiLabel.toolTip = hasIP ? "Click to copy \(ip)" : nil
-                ipWifiLabel.isHidden = false
+                lastWifiUnavailableLabel = "Wi-Fi IPv4 unavailable"
+                configureIPControl(ipWifiControl, interfaceName: "Wi-Fi",
+                                   ip: lastWifiIP,
+                                   displayText: lastWifiDisplayText,
+                                   unavailableLabel: lastWifiUnavailableLabel,
+                                   showingFeedback: showingCopyFeedbackWifi)
+                if ipWifiControl.isHidden != false { ipWifiControl.isHidden = false }
             } else if !m.ethConnected {
                 lastWifiIP = ""
                 lastWifiDisplayText = !m.networkHasIPv4 && m.wifiPowerOn
                     ? "No IPv4 address"
                     : m.wifiPowerOn
                         ? "No Ethernet or Wi-Fi" : "Wi-Fi off · no Ethernet"
-                if !showingCopiedWifi { ipWifiLabel.setText(lastWifiDisplayText) }
-                ipWifiLabel.toolTip = nil
-                ipWifiLabel.isHidden = false
+                lastWifiUnavailableLabel = lastWifiDisplayText
+                configureIPControl(ipWifiControl, interfaceName: "Wi-Fi",
+                                   ip: "",
+                                   displayText: lastWifiDisplayText,
+                                   unavailableLabel: lastWifiUnavailableLabel,
+                                   showingFeedback: showingCopyFeedbackWifi)
+                if ipWifiControl.isHidden != false { ipWifiControl.isHidden = false }
             } else {
                 lastWifiIP = ""
-                ipWifiLabel.toolTip = nil
-                ipWifiLabel.isHidden = true
+                if ipWifiControl.isHidden != true { ipWifiControl.isHidden = true }
             }
         }
     }
 
-    @objc private func copyEthIP() {
-        copyIP(lastEthIP, label: ipEthLabel, isEth: true)
-    }
-
-    @objc private func copyWifiIP() {
-        copyIP(lastWifiIP, label: ipWifiLabel, isEth: false)
-    }
-
-    private func copyIP(_ ip: String, label: NSTextField, isEth: Bool) {
-        guard !ip.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ip, forType: .string)
-        if isEth {
-            copiedEthWorkItem?.cancel()
-            showingCopiedEth = true
-        } else {
-            copiedWifiWorkItem?.cancel()
-            showingCopiedWifi = true
+    /// One non-focusable copy control per interface. With an
+    /// address it shows the static copy glyph/background and is
+    /// an accessibility button ("Copy Ethernet IPv4 address",
+    /// value the address) for VoiceOver press; without one it is
+    /// plain static text naming the unavailable state, never a
+    /// copyable placeholder. No tooltip: the visible glyph is
+    /// the affordance, and a tooltip window is one more hover
+    /// surface this control deliberately does not have.
+    /// While copy feedback is showing, the visible text and
+    /// accessibility value stay on the feedback; the label still
+    /// tracks the current address if it changes underneath.
+    private func configureIPControl(_ control: CopyIPControl,
+                                    interfaceName: String,
+                                    ip: String,
+                                    displayText: String,
+                                    unavailableLabel: String,
+                                    showingFeedback: Bool) {
+        let hasIP = !ip.isEmpty
+        control.setCopyEnabled(hasIP)
+        if !showingFeedback {
+            control.label.setText(displayText)
+            control.label.setColor(hasIP ? .labelColor
+                                         : Theme.secondaryText)
         }
-        label.setText("Copied \(ip)")
-        label.setColor(Theme.good)
+        // Accessibility strings are written only on change, so a
+        // refresh tick under a hovering cursor touches nothing.
+        if hasIP {
+            control.setAccessibilityLabelIfChanged(
+                "Copy \(interfaceName) IPv4 address")
+            control.setAccessibilityHelpIfChanged(
+                "Copies \(ip) to the clipboard")
+            if !showingFeedback {
+                control.setAccessibilityValueIfChanged(ip)
+            }
+        } else {
+            control.setAccessibilityLabelIfChanged(unavailableLabel)
+            control.setAccessibilityHelpIfChanged(nil)
+            if !showingFeedback {
+                control.setAccessibilityValueIfChanged(unavailableLabel)
+            }
+        }
+    }
+
+    private func copyEthIP() {
+        copyIP(lastEthIP, control: ipEthControl, isEth: true)
+    }
+
+    private func copyWifiIP() {
+        copyIP(lastWifiIP, control: ipWifiControl, isEth: false)
+    }
+
+    private func copyIP(_ ip: String, control: CopyIPControl, isEth: Bool) {
+        guard !ip.isEmpty, control.isCopyEnabled else { return }
+        // "Copied" only when the write provably landed: clearing
+        // took pasteboard ownership (change count moved) and the
+        // string write reported success without another owner
+        // racing in between. Anything else is honest failure
+        // feedback, never a false Copied.
+        let pasteboard = NSPasteboard.general
+        let countBefore = pasteboard.changeCount
+        let clearedCount = pasteboard.clearContents()
+        let wrote = pasteboard.setString(ip, forType: .string)
+        let copied = clearedCount != countBefore && wrote
+            && pasteboard.changeCount == clearedCount
+
+        if isEth {
+            copyFeedbackEthWorkItem?.cancel()
+            showingCopyFeedbackEth = true
+        } else {
+            copyFeedbackWifiWorkItem?.cancel()
+            showingCopyFeedbackWifi = true
+        }
+        if copied {
+            control.showFeedback(text: "Copied \(ip)", color: Theme.good,
+                                 iconName: "checkmark")
+            control.setAccessibilityValueIfChanged("Copied \(ip)")
+        } else {
+            control.showFeedback(text: "Copy failed", color: Theme.hot,
+                                 iconName: "exclamationmark.triangle")
+            control.setAccessibilityValueIfChanged("Copy failed for \(ip)")
+        }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if isEth {
-                self.showingCopiedEth = false
-                self.copiedEthWorkItem = nil
-                self.ipEthLabel.setColor(.labelColor)
-                self.ipEthLabel.setText(self.lastEthDisplayText)
+                self.showingCopyFeedbackEth = false
+                self.copyFeedbackEthWorkItem = nil
+                self.ipEthControl.clearFeedback(
+                    displayText: self.lastEthDisplayText)
+                self.ipEthControl.setAccessibilityValueIfChanged(
+                    self.lastEthIP.isEmpty
+                        ? self.lastEthUnavailableLabel : self.lastEthIP)
             } else {
-                self.showingCopiedWifi = false
-                self.copiedWifiWorkItem = nil
-                self.ipWifiLabel.setColor(.labelColor)
-                self.ipWifiLabel.setText(self.lastWifiDisplayText)
+                self.showingCopyFeedbackWifi = false
+                self.copyFeedbackWifiWorkItem = nil
+                self.ipWifiControl.clearFeedback(
+                    displayText: self.lastWifiDisplayText)
+                self.ipWifiControl.setAccessibilityValueIfChanged(
+                    self.lastWifiIP.isEmpty
+                        ? self.lastWifiUnavailableLabel : self.lastWifiIP)
             }
         }
         if isEth {
-            copiedEthWorkItem = work
+            copyFeedbackEthWorkItem = work
         } else {
-            copiedWifiWorkItem = work
+            copyFeedbackWifiWorkItem = work
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
     }
@@ -1029,9 +1327,13 @@ final class NetworkDetailView: NSView {
 
     private func setSpeedMessage(_ message: String, tooltip: String? = nil) {
         speedResultLabel.setText(message)
-        speedResultLabel.toolTip = tooltip
-        speedResultLabel.setAccessibilityLabel(
-            message.replacingOccurrences(of: "\n", with: ", "))
+        if speedResultLabel.toolTip != tooltip {
+            speedResultLabel.toolTip = tooltip
+        }
+        let spoken = message.replacingOccurrences(of: "\n", with: ", ")
+        if speedResultLabel.accessibilityLabel() != spoken {
+            speedResultLabel.setAccessibilityLabel(spoken)
+        }
         onLayoutChanged?()
     }
 
@@ -1420,14 +1722,19 @@ final class PowerDetailView: NSView {
     private let adapterValueLabel: NSTextField
     private let pTempRow: NSStackView
     private let pTempLabel: NSTextField
+    private let pTempDetailLabel: NSTextField
     private let eTempRow: NSStackView
     private let eTempLabel: NSTextField
+    private let eTempDetailLabel: NSTextField
     private let gpuTempRow: NSStackView
     private let gpuTempLabel: NSTextField
+    private let gpuTempDetailLabel: NSTextField
     private let socTempRow: NSStackView
     private let socTempLabel: NSTextField
+    private let socTempDetailLabel: NSTextField
     private let ssdTempRow: NSStackView
     private let ssdTempLabel: NSTextField
+    private let ssdTempDetailLabel: NSTextField
     private let fanValueLabel: NSTextField
     private let thermalValueLabel: NSTextField
 
@@ -1472,24 +1779,49 @@ final class PowerDetailView: NSView {
 
         let thermalTitle = makeLabel("Thermal", font: .systemFont(ofSize: 11, weight: .semibold),
                                      color: Theme.secondaryText)
-        let (pRow, pLbl) = makeKeyValueRow(key: "CPU P hotspot", value: "-- °C", width: width)
-        let (eRow, eLbl) = makeKeyValueRow(key: "CPU E hotspot", value: "-- °C", width: width)
-        let (gRow, gLbl) = makeKeyValueRow(key: "GPU hotspot", value: "-- °C", width: width)
-        let (sRow, sLbl) = makeKeyValueRow(key: "SoC / PMU die", value: "-- °C", width: width)
-        let (ssdRow, ssdLbl) = makeKeyValueRow(key: "SSD", value: "-- °C", width: width)
+        let (pRow, pLbl, pDetail) = makeThermalRow(
+            key: "CPU P", fullKey: "CPU P hotspot", width: width)
+        let (eRow, eLbl, eDetail) = makeThermalRow(
+            key: "CPU E", fullKey: "CPU E hotspot", width: width)
+        let (gRow, gLbl, gDetail) = makeThermalRow(
+            key: "GPU", fullKey: "GPU hotspot", width: width)
+        let (sRow, sLbl, sDetail) = makeThermalRow(
+            key: "SoC die", fullKey: "SoC / PMU die", width: width)
+        let (ssdRow, ssdLbl, ssdDetail) = makeThermalRow(
+            key: "SSD", fullKey: "SSD", width: width)
+        // Averaging windows named once, aligned under the context
+        // column (56pt name + 8pt gap), instead of repeated per row.
+        let thermalFootnoteSpacer = NSView()
+        thermalFootnoteSpacer.constrain(width: 56)
+        let thermalFootnoteLabel = makeLabel(
+            "Hotspot avg \u{00B7} P 10s \u{00B7} E/GPU 5s",
+            font: .systemFont(ofSize: 10), color: Theme.tertiaryText)
+        thermalFootnoteLabel.setAccessibilityElement(false)
+        let thermalFootnote = makeRow(
+            [thermalFootnoteSpacer, thermalFootnoteLabel, NSView()],
+            width: width, spacing: 8)
+        thermalFootnote.setAccessibilityElement(false)
         pTempRow = pRow
         pTempLabel = pLbl
+        pTempDetailLabel = pDetail
         eTempRow = eRow
         eTempLabel = eLbl
+        eTempDetailLabel = eDetail
         gpuTempRow = gRow
         gpuTempLabel = gLbl
+        gpuTempDetailLabel = gDetail
         socTempRow = sRow
         socTempLabel = sLbl
+        socTempDetailLabel = sDetail
         ssdTempRow = ssdRow
         ssdTempLabel = ssdLbl
+        ssdTempDetailLabel = ssdDetail
 
-        let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM", width: width)
-        let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure", value: "Unknown", width: width)
+        let (fanRow, fanLbl) = makeKeyValueRow(key: "Fan", value: "-- RPM",
+                                               width: width)
+        let (thermRow, thermLbl) = makeKeyValueRow(key: "Thermal pressure",
+                                                   value: "Unknown",
+                                                   width: width)
         fanValueLabel = fanLbl
         thermalValueLabel = thermLbl
 
@@ -1513,12 +1845,15 @@ final class PowerDetailView: NSView {
             orientation: .horizontal, alignment: .centerY, spacing: 7)
         let adapterRow = makeRow([adapterLeft, NSView(), adapterValueLabel], width: width)
 
+        // One stack, one 4.5pt rhythm: Thermal rows, footnote, Fan,
+        // and Thermal pressure align with SoC breakdown exactly.
         let stack = makeStack(
             [sysHeader, powerChart, makeDetailDivider(width: width),
              breakdownTitleLabel, socRow, cpuRow, gpuRow, aneRow, dramRow,
              makeDetailDivider(width: width), adapterRow,
              makeDetailDivider(width: width),
-             thermalTitle, pRow, eRow, gRow, sRow, ssdRow, fanRow, thermRow],
+             thermalTitle, pRow, eRow, gRow, sRow, ssdRow,
+             thermalFootnote, fanRow, thermRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
@@ -1544,10 +1879,13 @@ final class PowerDetailView: NSView {
         systemValueLabel.toolTip = power.available ? nil
             : "SMC System and SoC package readings unavailable"
         historyLabel.setText(m.powerHistoryLabel)
-        powerChart.setAccessibilityLabel(
-            m.powerHistoryLabel + ", color shows thermal pressure "
-                + "when each point was sampled, currently "
-                + Theme.thermalStatus(thermalState).label)
+        let powerChartLabel = m.powerHistoryLabel
+            + ", color shows thermal pressure "
+            + "when each point was sampled, currently "
+            + Theme.thermalStatus(thermalState).label
+        if powerChart.accessibilityLabel() != powerChartLabel {
+            powerChart.setAccessibilityLabel(powerChartLabel)
+        }
         powerChart.update(
             values: m.powerPoints,
             pointColors: m.powerThermalStates.map {
@@ -1582,38 +1920,93 @@ final class PowerDetailView: NSView {
             adapterValueLabel.setText("--")
         }
 
-        // Honest temperature rows: smoothed cluster hotspots, SoC/PMU die
-        // median, SSD median. Secondary detail (med · peak, PMU2 die, or
-        // proven unavailability reason) lives in each row's tooltip.
-        func setRowTip(_ row: NSView, _ tip: String) {
-            if row.toolTip != tip { row.toolTip = tip }
+        // Honest one-line temperature rows: smoothed cluster
+        // hotspots, SoC/PMU die median, SSD median. The visible
+        // middle column names median/peak, PMU2, fallback source, or
+        // proven unavailability reason; the accessibility value spells
+        // out the averaging window and full source, and the tooltip
+        // only defines terms.
+        func setThermalRow(_ row: NSStackView, _ valueLabel: NSTextField,
+                           _ detailLabel: NSTextField, value: String,
+                           detail: ThermalDetailText,
+                           definition: String) {
+            valueLabel.setText(value)
+            detailLabel.setText(detail.visible)
+            let spokenValue = "\(value), \(detail.spoken)"
+            if row.accessibilityValue() as? String != spokenValue {
+                row.setAccessibilityValue(spokenValue)
+            }
+            if row.toolTip != definition { row.toolTip = definition }
         }
-        pTempLabel.setText(m.pCoreHotspot.tempText)
-        setRowTip(pTempRow, hotspotSublabel(
-            reading: m.pCoreHotspot, representative: m.pCoreRepresentative,
-            fallbackText: "TCMz fallback", lastText: "middle-tier median"))
-        eTempLabel.setText(m.eCoreHotspot.tempText)
-        setRowTip(eTempRow, hotspotSublabel(
-            reading: m.eCoreHotspot, representative: m.eCoreRepresentative,
-            fallbackText: "middle-tier median", lastText: "representative median"))
-        gpuTempLabel.setText(m.gpuHotspot.tempText)
-        setRowTip(gpuTempRow, hotspotSublabel(
-            reading: m.gpuHotspot, representative: m.gpuRepresentative,
-            fallbackText: "representative median", lastText: "representative median"))
-        socTempLabel.setText(m.socDie.tempText)
-        setRowTip(socTempRow, !m.socDie.available
-            ? (m.socDie.expectedCount > 0
-                ? "too few sensors (\(m.socDie.validCount)/\(m.socDie.expectedCount))"
-                : "unavailable")
-            : m.socDie.source == MM_TEMP_SOURCE_FALLBACK ? "SMC TPD median"
-            : m.pmu2Die.available ? format("PMU2 die %.0f°", m.pmu2Die.celsius)
-            : "PMU tdie median")
-        ssdTempLabel.setText(m.ssdTemp.tempText)
-        setRowTip(ssdTempRow, m.ssdTemp.available
-            ? "NAND + TH* sensor median"
-            : m.ssdTemp.expectedCount > 0
-                ? "too few sensors (\(m.ssdTemp.validCount)/\(m.ssdTemp.expectedCount))"
-                : "unavailable")
+        func hotspotDetail(_ reading: MMTempReading,
+                           _ representative: MMTempReading,
+                           averageSeconds: Int, fallbackText: String,
+                           lastText: String) -> ThermalDetailText {
+            hotspotThermalDetail(
+                available: reading.available,
+                sourceRawValue: reading.source,
+                validCount: reading.validCount,
+                expectedCount: reading.expectedCount,
+                averageSeconds: averageSeconds,
+                representativeAvailable: representative.available,
+                representativeCelsius: representative.celsius,
+                rawCelsius: reading.rawCelsius,
+                fallbackText: fallbackText, lastText: lastText)
+        }
+        setThermalRow(
+            pTempRow, pTempLabel, pTempDetailLabel,
+            value: m.pCoreHotspot.tempText,
+            detail: hotspotDetail(m.pCoreHotspot, m.pCoreRepresentative,
+                                  averageSeconds: 10,
+                                  fallbackText: "TCMz fallback",
+                                  lastText: "middle-tier median"),
+            definition: "Headline is the 10-second trailing average of "
+                + "the P hotspot tier; med is the representative-tier "
+                + "median and peak the current raw (unsmoothed) maximum.")
+        setThermalRow(
+            eTempRow, eTempLabel, eTempDetailLabel,
+            value: m.eCoreHotspot.tempText,
+            detail: hotspotDetail(m.eCoreHotspot, m.eCoreRepresentative,
+                                  averageSeconds: 5,
+                                  fallbackText: "middle-tier median",
+                                  lastText: "representative median"),
+            definition: "Headline is the 5-second trailing average of "
+                + "the E hotspot tier; med is the representative-tier "
+                + "median and peak the current raw (unsmoothed) maximum.")
+        setThermalRow(
+            gpuTempRow, gpuTempLabel, gpuTempDetailLabel,
+            value: m.gpuHotspot.tempText,
+            detail: hotspotDetail(m.gpuHotspot, m.gpuRepresentative,
+                                  averageSeconds: 5,
+                                  fallbackText: "representative median",
+                                  lastText: "representative median"),
+            definition: "Headline is the 5-second trailing average of "
+                + "the GPU hotspot tier; med is the representative-tier "
+                + "median and peak the current raw (unsmoothed) maximum.")
+        setThermalRow(
+            socTempRow, socTempLabel, socTempDetailLabel,
+            value: m.socDie.tempText,
+            detail: socThermalDetail(
+                available: m.socDie.available,
+                sourceRawValue: m.socDie.source,
+                validCount: m.socDie.validCount,
+                expectedCount: m.socDie.expectedCount,
+                pmu2Available: m.pmu2Die.available,
+                pmu2SourceRawValue: m.pmu2Die.source,
+                pmu2Celsius: m.pmu2Die.celsius),
+            definition: "Median of IOHID PMU tdie sensors (SMC TPD "
+                + "median as fallback). PMU2 is a separate die family, "
+                + "never mixed into the headline.")
+        setThermalRow(
+            ssdTempRow, ssdTempLabel, ssdTempDetailLabel,
+            value: m.ssdTemp.tempText,
+            detail: ssdThermalDetail(
+                available: m.ssdTemp.available,
+                sourceRawValue: m.ssdTemp.source,
+                validCount: m.ssdTemp.validCount,
+                expectedCount: m.ssdTemp.expectedCount),
+            definition: "Median of the NAND sensor and SMC TH* sensors; "
+                + "TH0p alone, then NAND alone, are labeled fallbacks.")
 
         if m.hasFan {
             fanValueLabel.setText(m.fanMaxRPM > 0

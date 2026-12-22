@@ -72,6 +72,104 @@ enum PureTests {
         check(thermalAccent(available: true, thermalRawValue: 99) == .neutral,
               "thermal unknown neutral")
 
+        // Thermal middle-column text: short visible form fits the
+        // popover; spoken form spells out averaging window/source.
+        // Fallback/unavailable reasons visible, never tooltip-only.
+        check(hotspotThermalDetail(
+                available: true, sourceRawValue: 1, validCount: 14,
+                expectedCount: 14, averageSeconds: 10,
+                representativeAvailable: true,
+                representativeCelsius: 41.4, rawCelsius: 56.2,
+                fallbackText: "TCMz fallback",
+                lastText: "middle-tier median")
+              == ThermalDetailText(
+                    visible: "med 41° · peak 56°",
+                    spoken: "10-second trailing average, "
+                        + "representative median 41°, "
+                        + "current raw peak 56°"),
+              "thermal P detail")
+        check(hotspotThermalDetail(
+                available: true, sourceRawValue: 1, validCount: 9,
+                expectedCount: 9, averageSeconds: 5,
+                representativeAvailable: false,
+                representativeCelsius: 0, rawCelsius: 47,
+                fallbackText: "representative median",
+                lastText: "representative median")
+              == ThermalDetailText(
+                    visible: "med -- · peak 47°",
+                    spoken: "5-second trailing average, "
+                        + "representative median unavailable, "
+                        + "current raw peak 47°"),
+              "thermal GPU detail median unavailable")
+        check(hotspotThermalDetail(
+                available: true, sourceRawValue: 2, validCount: 1,
+                expectedCount: 1, averageSeconds: 10,
+                representativeAvailable: true,
+                representativeCelsius: 41, rawCelsius: 52,
+                fallbackText: "TCMz fallback",
+                lastText: "middle-tier median")
+              == ThermalDetailText(
+                    visible: "TCMz fallback",
+                    spoken: "10-second trailing average, TCMz fallback"),
+              "thermal hotspot fallback detail")
+        check(hotspotThermalDetail(
+                available: false, sourceRawValue: 0, validCount: 2,
+                expectedCount: 6, averageSeconds: 5,
+                representativeAvailable: false,
+                representativeCelsius: 0, rawCelsius: 0,
+                fallbackText: "middle-tier median",
+                lastText: "representative median")
+              == ThermalDetailText(
+                    visible: "too few sensors 2/6",
+                    spoken: "unavailable, too few sensors (2 of 6)"),
+              "thermal hotspot unavailable detail")
+        check(socThermalDetail(
+                available: true, sourceRawValue: 1, validCount: 14,
+                expectedCount: 14, pmu2Available: true,
+                pmu2SourceRawValue: 1, pmu2Celsius: 36.4)
+              == ThermalDetailText(visible: "PMU2 36°",
+                                   spoken: "PMU2 36°"),
+              "thermal SoC detail")
+        check(socThermalDetail(
+                available: true, sourceRawValue: 2, validCount: 17,
+                expectedCount: 17, pmu2Available: true,
+                pmu2SourceRawValue: 2, pmu2Celsius: 36)
+              == ThermalDetailText(
+                    visible: "TPD fallback · PMU2 36°",
+                    spoken: "SMC TPD median fallback, PMU2 36°, "
+                        + "SMC TRD median fallback"),
+              "thermal SoC fallback detail")
+        check(socThermalDetail(
+                available: false, sourceRawValue: 0, validCount: 0,
+                expectedCount: 14, pmu2Available: false,
+                pmu2SourceRawValue: 0, pmu2Celsius: 0)
+              == ThermalDetailText(
+                    visible: "too few sensors 0/14",
+                    spoken: "unavailable, too few sensors (0 of 14)"),
+              "thermal SoC unavailable detail")
+        check(ssdThermalDetail(available: true, sourceRawValue: 1,
+                               validCount: 5, expectedCount: 5)
+              == ThermalDetailText(
+                    visible: "NAND + TH",
+                    spoken: "median of NAND and SMC TH sensors"),
+              "thermal SSD detail")
+        check(ssdThermalDetail(available: true, sourceRawValue: 2,
+                               validCount: 1, expectedCount: 1)
+              == ThermalDetailText(visible: "TH0p fallback",
+                                   spoken: "TH0p fallback"),
+              "thermal SSD fallback detail")
+        check(ssdThermalDetail(available: true, sourceRawValue: 3,
+                               validCount: 1, expectedCount: 1)
+              == ThermalDetailText(visible: "NAND only fallback",
+                                   spoken: "NAND only fallback"),
+              "thermal SSD last detail")
+        check(ssdThermalDetail(available: false, sourceRawValue: 0,
+                               validCount: 1, expectedCount: 5)
+              == ThermalDetailText(
+                    visible: "too few sensors 1/5",
+                    spoken: "unavailable, too few sensors (1 of 5)"),
+              "thermal SSD unavailable detail")
+
         // Cmd+[: Caps Lock/Function are not inputs, so they cannot
         // reject; Shift/Option/Control do.
         check(isBackShortcut(command: true, shift: false, option: false,

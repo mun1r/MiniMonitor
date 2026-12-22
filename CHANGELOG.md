@@ -2,6 +2,47 @@
 
 ## Unreleased (0.4.0 build 11)
 
+- Aesthetics/usability polish from the PR #30 review: the Thermal
+  context column is more legible in Light mode, the SoC
+  double-fallback context no longer truncates, the averaging
+  footnote names its scope (`Hotspot avg · P 10s · E/GPU 5s`),
+  IPv4 copy rows keep one height/alignment whether or not an
+  address is available (unavailable text dimmed), copy feedback
+  swaps in a checkmark/warning glyph without the pill shrinking,
+  and the copy pill follows Increase Contrast toggles live.
+
+- Network IPv4 copy shows a static copy affordance (small
+  `doc.on.doc` glyph and faint resting background, no hover or
+  pressed state). The address is deliberately not a focusable
+  control: hovering or clicking it cannot move first responder
+  or window focus, and it carries no tooltip. Clicking copies
+  exactly the address; VoiceOver press works through one
+  accessibility button per address ("Copy Ethernet/Wi-Fi IPv4
+  address"). Tab + Space/Return is no longer offered for the
+  address — a keyboard-focusable address was what disturbed
+  window focus on hover. Unavailable addresses are plain static
+  text that cannot be copied, and "Copied" feedback shows only
+  after the pasteboard write provably landed; a failed write
+  shows "Copy failed" instead.
+
+- Adapter power `PD0R` fallback verified on this Mac16,10: a
+  2026-12-22 idle/load/cooldown probe found `PD0R` byte-identical to
+  `PDTR` in every sample (ratio 1.000 throughout; idle median
+  3.557 W, load median 12.470 W), so it aliases the same adapter
+  rail. The fallback only helps if the `PDTR` key itself fails to
+  read; a shared-source failure likely takes both keys down. No
+  behavior change — comments and docs now record the measurement.
+
+- Power detail Thermal temperatures are one-line rows on the exact
+  SoC-breakdown grid (same label/value fonts, spacing, and right
+  value column): a small dim middle column names the representative
+  median and current raw peak for hotspots (`med 41° · peak 56°`),
+  PMU2 for SoC/PMU, the NAND + TH source for SSD, or the proven
+  fallback source / too-few-sensors reason when a reading is not
+  primary. The trailing-average windows are named once in a
+  `Hotspot avg · P 10s · E/GPU 5s` footnote and spelled out in each row's
+  accessibility value; tooltips only define the terms.
+
 - Honest unavailable handling across the sampler: network rates now
   use a per-interface state machine like disk I/O (first sample,
   wake, long/short gaps, interface-set changes, and counter resets
