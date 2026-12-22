@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Light Appearance consistency refinement: CPU and GPU overview values
+  now keep the same utilization + temperature structure; when utilization
+  is available but its temperature sensor is not, the row explicitly shows
+  `-- °C` and explains the missing reading in a tooltip. Power overview
+  wattage now uses the same spaced unit format as the Power detail
+  (`3.2 W`), and Thermal hotspot context says `peak` rather than
+  `now` to distinguish the raw unsmoothed maximum from the smoothed
+  headline average. Pure-logic tests cover the new presentation rules.
+
 ## 0.4.0 (build 11) — 2026-12-22
 
 - Final UI & core cleanup: removed the top-processes drawer and
