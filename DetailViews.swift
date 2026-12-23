@@ -1781,6 +1781,14 @@ final class PowerDetailView: NSView {
     private let ssdTempDetailLabel: NSTextField
     private let fanValueLabel: NSTextField
     private let thermalValueLabel: NSTextField
+    /// Last thermal-state sequence and its mapped chart colors.
+    /// Power points land every 5-6 s while this page updates on
+    /// the 2 s tick, so most updates reuse the same colors array
+    /// instead of remapping 60 states. The colors themselves are
+    /// Theme's shared dynamic NSColors, so appearance changes
+    /// still resolve correctly at draw time.
+    private var cachedThermalStates: [Int32] = []
+    private var cachedPointColors: [NSColor] = []
 
     init(width: CGFloat) {
         systemIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 14)
@@ -1929,11 +1937,15 @@ final class PowerDetailView: NSView {
         if powerChart.accessibilityLabel() != powerChartLabel {
             powerChart.setAccessibilityLabel(powerChartLabel)
         }
-        powerChart.update(
-            values: m.powerPoints,
-            pointColors: m.powerThermalStates.map {
+        let thermalStates = m.powerThermalStates
+        if thermalStates != cachedThermalStates {
+            cachedThermalStates = thermalStates
+            cachedPointColors = thermalStates.map {
                 Theme.powerHistoryColor(thermalRawValue: $0)
-            })
+            }
+        }
+        powerChart.update(values: m.powerPoints,
+                          pointColors: cachedPointColors)
 
         breakdownTitleLabel.setText(m.hasSoCBreakdown
             ? "SoC breakdown"
