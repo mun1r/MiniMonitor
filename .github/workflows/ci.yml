@@ -11,8 +11,8 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Build & Test (macOS 15)
-    runs-on: macos-15
+    name: Build & Test (macOS)
+    runs-on: macos-latest
     timeout-minutes: 10
 
     steps:
