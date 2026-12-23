@@ -22,15 +22,24 @@ SWIFT_SOURCES=(
     AppDelegate.swift
     CInterop.swift
     Dashboard.swift
-    DetailViews.swift
+    DetailShared.swift
+    DiskDetailView.swift
     LoginItem.swift
+    NetworkDetailView.swift
+    PowerDetailView.swift
     PureLogic.swift
+    SpeedTestRunner.swift
+    SystemDetailView.swift
     Theme.swift
     Views.swift
     main.swift
 )
 C_SOURCES=(
     SystemMonitor.c
+    MonitorThermal.c
+    MonitorPower.c
+    MonitorDisk.c
+    MonitorNetwork.c
     CoreHelpers.c
 )
 
@@ -45,7 +54,7 @@ fail() {
 for tool in bash clang swiftc strip xattr codesign plutil mktemp cp mv rm mkdir du cut; do
     command -v "$tool" >/dev/null 2>&1 || fail "required tool not found: $tool"
 done
-for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h tests/run_tests.sh tests/test_pure.swift; do
+for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h SystemMonitorInternal.h tests/run_tests.sh tests/test_pure.swift; do
     [[ -f "$src" && ! -L "$src" ]] || fail "required source missing or symlinked: $src"
 done
 [[ ! -L "$APP_DIR" ]] || fail "$APP_DIR is a symlink; refusing to replace through it"
@@ -169,10 +178,13 @@ echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 15+, -mcpu=$MCPU)..."
 # early if they regress.
 bash tests/run_tests.sh
 # Sampler core: plain C, the hot path.
-clang -O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
-    -c SystemMonitor.c -o "$BUILD_TMP/SystemMonitor.o"
-clang -O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
-    -c CoreHelpers.c -o "$BUILD_TMP/CoreHelpers.o"
+C_OBJS=()
+for c_src in "${C_SOURCES[@]}"; do
+    obj="$BUILD_TMP/${c_src%.c}.o"
+    clang -O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
+        -c "$c_src" -o "$obj"
+    C_OBJS+=("$obj")
+done
 
 # App layer: Swift. The Swift runtime ships with macOS, so there is nothing
 # extra to bundle. -import-objc-header exposes the C core. The source list
@@ -181,7 +193,7 @@ swiftc -O -whole-module-optimization \
     -target arm64-apple-macosx15.0 \
     -import-objc-header SystemMonitor.h \
     "${SWIFT_SOURCES[@]}" \
-    "$BUILD_TMP/SystemMonitor.o" "$BUILD_TMP/CoreHelpers.o" \
+    "${C_OBJS[@]}" \
     -framework AppKit \
     -framework CoreWLAN \
     -framework IOKit \
