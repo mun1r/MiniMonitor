@@ -414,6 +414,184 @@ enum PureTests {
         flag.value = true
         check(flag.value == true, "atomic flag readable after contention")
 
+        // Opt-in alerts engine: sustained counts, hysteresis,
+        // cooldowns, escalation, silent baselines, network debounce.
+        func alertSample(thermal: Int = 0,
+                         memoryPressure: Int = 1,
+                         memoryPercent: Double? = nil,
+                         diskPercent: Double? = nil,
+                         diskFreeGB: Double? = nil,
+                         smart: AlertSmartState? = nil,
+                         network: AlertNetworkState? = nil)
+            -> AlertSample {
+            AlertSample(thermalRawValue: thermal,
+                        memoryPressureRawValue: memoryPressure,
+                        memoryPercent: memoryPercent,
+                        diskUsedPercent: diskPercent,
+                        diskFreeGB: diskFreeGB,
+                        smart: smart,
+                        network: network)
+        }
+
+        var thermalEngine = AlertEngine()
+        check(thermalEngine.evaluate(alertSample(thermal: 2), now: 0)
+              .isEmpty, "thermal serious sample 1 silent")
+        check(thermalEngine.evaluate(alertSample(thermal: 2), now: 2)
+              .isEmpty, "thermal serious sample 2 silent")
+        let thermalEvents = thermalEngine.evaluate(
+            alertSample(thermal: 2), now: 4)
+        check(thermalEvents.count == 1
+              && thermalEvents.first?.category == .thermal
+              && thermalEvents.first?.severity == 1,
+              "thermal serious fires on sample 3")
+        check(thermalEngine.evaluate(alertSample(thermal: 2), now: 6)
+              .isEmpty, "thermal serious does not repeat in episode")
+        // Escalation bypasses the 30-minute cooldown, but still
+        // needs its own consecutive samples.
+        check(thermalEngine.evaluate(alertSample(thermal: 3), now: 8)
+              .isEmpty, "thermal critical sample 1 silent")
+        _ = thermalEngine.evaluate(alertSample(thermal: 3), now: 10)
+        let criticalEvents = thermalEngine.evaluate(
+            alertSample(thermal: 3), now: 12)
+        check(criticalEvents.count == 1
+              && criticalEvents.first?.severity == 2,
+              "thermal critical escalates through cooldown")
+        // Re-arm on nominal, then serious again inside the cooldown
+        // is suppressed; it fires once the cooldown has elapsed and
+        // the condition is still sustained.
+        _ = thermalEngine.evaluate(alertSample(thermal: 0), now: 14)
+        _ = thermalEngine.evaluate(alertSample(thermal: 2), now: 16)
+        _ = thermalEngine.evaluate(alertSample(thermal: 2), now: 18)
+        check(thermalEngine.evaluate(alertSample(thermal: 2), now: 20)
+              .isEmpty, "thermal repeat suppressed by cooldown")
+        check(thermalEngine.evaluate(alertSample(thermal: 2),
+                                     now: 12 + 1800).count == 1,
+              "thermal refires after cooldown while sustained")
+        // Unknown reading resets the consecutive run.
+        var unknownEngine = AlertEngine()
+        _ = unknownEngine.evaluate(alertSample(thermal: 2), now: 0)
+        _ = unknownEngine.evaluate(alertSample(thermal: 2), now: 2)
+        _ = unknownEngine.evaluate(alertSample(thermal: -1), now: 4)
+        check(unknownEngine.evaluate(alertSample(thermal: 2), now: 6)
+              .isEmpty, "thermal unknown resets consecutive run")
+
+        var memoryEngine = AlertEngine()
+        var memoryFired = false
+        for i in 0..<14 {
+            memoryFired = memoryFired || !memoryEngine.evaluate(
+                alertSample(memoryPressure: 2, memoryPercent: 92),
+                now: Double(i * 2)).isEmpty
+        }
+        check(!memoryFired, "memory warning silent before 15 samples")
+        let memoryEvents = memoryEngine.evaluate(
+            alertSample(memoryPressure: 2, memoryPercent: 92), now: 28)
+        check(memoryEvents.count == 1
+              && memoryEvents.first?.category == .memoryPressure
+              && memoryEvents.first?.message.contains("92%") == true,
+              "memory warning fires on sample 15 with percent")
+
+        var diskEngine = AlertEngine()
+        _ = diskEngine.evaluate(alertSample(diskPercent: 91,
+                                            diskFreeGB: 22.5), now: 0)
+        _ = diskEngine.evaluate(alertSample(diskPercent: 91,
+                                            diskFreeGB: 22.5), now: 30)
+        let diskEvents = diskEngine.evaluate(
+            alertSample(diskPercent: 91, diskFreeGB: 22.5), now: 60)
+        check(diskEvents.count == 1
+              && diskEvents.first?.category == .diskFull
+              && diskEvents.first?.message.contains("91%") == true,
+              "disk fires at 91 percent after 3 fresh samples")
+        // Hysteresis: 87% is inside the band, so returning to 91%
+        // after the cooldown still does not refire...
+        let afterCooldown = 60.0 + 43200.0
+        _ = diskEngine.evaluate(alertSample(diskPercent: 87), now: afterCooldown)
+        var diskRefired = false
+        for i in 0..<3 {
+            diskRefired = diskRefired || !diskEngine.evaluate(
+                alertSample(diskPercent: 91),
+                now: afterCooldown + Double(i * 30)).isEmpty
+        }
+        check(!diskRefired, "disk hysteresis band does not re-arm")
+        // ...but dropping below 85% re-arms.
+        _ = diskEngine.evaluate(alertSample(diskPercent: 84),
+                                now: afterCooldown + 120)
+        _ = diskEngine.evaluate(alertSample(diskPercent: 91),
+                                now: afterCooldown + 150)
+        _ = diskEngine.evaluate(alertSample(diskPercent: 91),
+                                now: afterCooldown + 180)
+        check(diskEngine.evaluate(alertSample(diskPercent: 91),
+                                  now: afterCooldown + 210).count == 1,
+              "disk refires after re-arm below 85 percent")
+        // Stale ticks (nil percent) neither advance nor reset.
+        var staleDiskEngine = AlertEngine()
+        _ = staleDiskEngine.evaluate(alertSample(diskPercent: 95), now: 0)
+        _ = staleDiskEngine.evaluate(alertSample(), now: 2)
+        _ = staleDiskEngine.evaluate(alertSample(diskPercent: 95), now: 30)
+        check(staleDiskEngine.evaluate(alertSample(diskPercent: 95),
+                                       now: 60).count == 1,
+              "disk stale tick does not reset consecutive run")
+
+        var smartEngine = AlertEngine()
+        let smartOK = AlertSmartState(statusOK: true, mediaErrors: 0)
+        let smartBad = AlertSmartState(statusOK: false, mediaErrors: 0)
+        check(smartEngine.evaluate(alertSample(smart: smartBad), now: 0)
+              .isEmpty, "smart first sample is silent baseline")
+        _ = smartEngine.evaluate(alertSample(smart: smartOK), now: 300)
+        let smartEvents = smartEngine.evaluate(
+            alertSample(smart: smartBad), now: 600)
+        check(smartEvents.count == 1
+              && smartEvents.first?.category == .smart,
+              "smart OK to not-OK fires")
+        let smartErrors = AlertSmartState(statusOK: false,
+                                          mediaErrors: 2)
+        check(smartEngine.evaluate(alertSample(smart: smartErrors),
+                                   now: 900).isEmpty,
+              "smart worsening suppressed by cooldown")
+        let smartMoreErrors = AlertSmartState(statusOK: false,
+                                              mediaErrors: 3)
+        check(smartEngine.evaluate(alertSample(smart: smartMoreErrors),
+                                   now: 600 + 86400).count == 1,
+              "smart media-error increase fires after cooldown")
+
+        var networkEngine = AlertEngine()
+        let netBoth = AlertNetworkState(ethConnected: true,
+                                        ethIPv4: "192.168.0.10",
+                                        wifiConnected: true,
+                                        wifiIPv4: "192.168.0.11")
+        let netWifiOnly = AlertNetworkState(ethConnected: false,
+                                            ethIPv4: "",
+                                            wifiConnected: true,
+                                            wifiIPv4: "192.168.0.11")
+        check(networkEngine.evaluate(alertSample(network: netBoth),
+                                     now: 0).isEmpty,
+              "network first sample is silent baseline")
+        _ = networkEngine.evaluate(alertSample(network: netWifiOnly),
+                                   now: 30)
+        _ = networkEngine.evaluate(alertSample(network: netWifiOnly),
+                                   now: 60)
+        check(networkEngine.evaluate(alertSample(network: netBoth),
+                                     now: 90).isEmpty,
+              "network flap back to baseline does not fire")
+        _ = networkEngine.evaluate(alertSample(network: netWifiOnly),
+                                   now: 120)
+        // Sleep/wake boundary clears the pending debounce count.
+        networkEngine.noteSleepWakeBoundary()
+        _ = networkEngine.evaluate(alertSample(network: netWifiOnly),
+                                   now: 150)
+        check(networkEngine.evaluate(alertSample(network: netWifiOnly),
+                                     now: 180).isEmpty,
+              "network debounce restarts after sleep boundary")
+        let networkEvents = networkEngine.evaluate(
+            alertSample(network: netWifiOnly), now: 210)
+        check(networkEvents.count == 1
+              && networkEvents.first?.category == .network
+              && networkEvents.first?.message
+                    .contains("Ethernet disconnected") == true,
+              "network stable change fires with description")
+        check(networkEngine.evaluate(alertSample(network: netWifiOnly),
+                                     now: 240).isEmpty,
+              "network new baseline does not repeat")
+
         if failures > 0 {
             fatalError("\(failures) Swift pure-logic test(s) failed")
         }
