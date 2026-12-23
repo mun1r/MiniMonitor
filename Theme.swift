@@ -34,10 +34,9 @@ enum Theme {
     static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
     // Shared pill geometry: badges, copy rows, and header/footer
-    // buttons all use one radius and resting/hover alpha ladder.
+    // buttons all use one radius and resting alpha.
     static let pillCornerRadius: CGFloat = 6
     static let pillRestingAlpha: CGFloat = 0.06
-    static let pillHoverAlpha: CGFloat = 0.14
 
     /// Disk usage bar color, shared by the overview and the Disk detail
     /// page so both use the same thresholds and normal-state color.

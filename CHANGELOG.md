@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed the focus window shifting when hovering Back, Activity
+  Monitor, Quit, or Speed test. Those buttons no longer install a
+  tracking area, cursor rect, or tooltip and do not change
+  appearance on hover, mirroring the earlier IPv4 copy fix; the
+  static resting pill remains the visible affordance, and mouse
+  click, VoiceOver press, Tab + Space/Return, and Cmd+[ are
+  unchanged. The exact AppKit pathway was not isolated, so this
+  removes the whole hover path rather than one guessed cause.
+
 - Rendering allocation cleanup, no visual change: SparklineView
   previously traversed its 60-point history twice per draw
   (plain segments for the live-edge dot, then indexed segments

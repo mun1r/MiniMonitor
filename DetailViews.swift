@@ -866,7 +866,7 @@ final class NetworkDetailView: NSView {
         speedButton.contentTintColor = .labelColor
         speedButton.horizontalPadding = 8
         speedButton.verticalPadding = 4
-        speedButton.toolTip = "Run macOS built-in networkQuality speed test"
+        speedButton.setAccessibilityHelp("Run macOS built-in networkQuality speed test")
 
         speedResultLabel = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
                                      color: Theme.secondaryText)
@@ -1313,19 +1313,19 @@ final class NetworkDetailView: NSView {
             speedButton.title = "Speed test"
             speedButton.isEnabled = true
             speedButton.isActive = false
-            speedButton.toolTip = "Run macOS built-in networkQuality speed test"
+            speedButton.setAccessibilityHelp("Run macOS built-in networkQuality speed test")
             speedButton.setAccessibilityLabel("Run speed test")
         case .running:
             speedButton.title = "Cancel"
             speedButton.isEnabled = true
             speedButton.isActive = true
-            speedButton.toolTip = "Cancel the running speed test"
+            speedButton.setAccessibilityHelp("Cancel the running speed test")
             speedButton.setAccessibilityLabel("Cancel speed test")
         case .cancelling:
             speedButton.title = "Cancelling…"
             speedButton.isEnabled = false
             speedButton.isActive = true
-            speedButton.toolTip = "Waiting for networkQuality to exit"
+            speedButton.setAccessibilityHelp("Waiting for networkQuality to exit")
             speedButton.setAccessibilityLabel("Cancelling speed test")
         }
     }

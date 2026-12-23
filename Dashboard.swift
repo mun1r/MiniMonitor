@@ -143,7 +143,7 @@ final class DashboardViewController: NSViewController {
         backButton.horizontalPadding = 8
         backButton.verticalPadding = 4
         backButton.contentTintColor = .labelColor
-        backButton.toolTip = "Back to overview (⌘[)"
+        backButton.setAccessibilityHelp("Back to overview, Command left bracket")
 
         detailTitleLabel = makeLabel("System", font: .systemFont(ofSize: 14, weight: .semibold))
         detailHeaderLeft = makeStack([backButton, detailTitleLabel],
@@ -254,7 +254,7 @@ final class DashboardViewController: NSViewController {
         activityButton.horizontalPadding = 8
         activityButton.verticalPadding = 4
         activityButton.contentTintColor = .labelColor
-        activityButton.toolTip = "Open Activity Monitor"
+        activityButton.setAccessibilityHelp("Open Activity Monitor")
 
         let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
         quitButton.isBordered = false
@@ -262,7 +262,7 @@ final class DashboardViewController: NSViewController {
         quitButton.horizontalPadding = 8
         quitButton.verticalPadding = 4
         quitButton.contentTintColor = .labelColor
-        quitButton.toolTip = "Quit MiniMonitor"
+        quitButton.setAccessibilityHelp("Quit MiniMonitor")
 
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
         let footerDivider = makeDivider()
@@ -1088,17 +1088,26 @@ private final class ClickableSectionView: PressableView {
     }
 }
 
-/// Borderless button with a subtle resting pill, hover highlight, and
-/// pointing-hand cursor so header/footer actions read as clickable on first open.
+/// Borderless button with a subtle static resting pill so
+/// header/footer actions read as clickable on first open.
+///
+/// Deliberately installs NO tracking area, cursor rect, or tooltip
+/// and never changes appearance on hover: on Khan's Mac, hovering
+/// the previous hoverable controls (Back / Activity Monitor /
+/// Quit / Speed test, and earlier the IPv4 copy control) shifted
+/// the focus window. The exact AppKit pathway is unproven, so the
+/// whole hover path is removed, mirroring the proven IPv4 fix.
+/// Unlike the IPv4 control this stays a real NSButton, so mouse
+/// click, VoiceOver press, and Tab + Space/Return with the manual
+/// keyboard-only focus ring all keep working; only the hover
+/// highlight, pointing-hand cursor, and tooltip are gone. The
+/// resting pill is the visible affordance.
 final class HoverButton: NSButton {
     var horizontalPadding: CGFloat = 8
     var verticalPadding: CGFloat = 4
     var isActive = false {
-        didSet { if isActive != oldValue { updateHoverBackground() } }
+        didSet { if isActive != oldValue { updateRestingBackground() } }
     }
-
-    private var hoverArea: NSTrackingArea?
-    private var isHovering = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1117,20 +1126,6 @@ final class HoverButton: NSButton {
         let base = super.intrinsicContentSize
         return NSSize(width: base.width + horizontalPadding * 2,
                       height: base.height + verticalPadding * 2)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
-        if isCursorInside() { options.insert(.assumeInside) }
-        let area = NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: .pointingHand)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1161,7 +1156,7 @@ final class HoverButton: NSButton {
     }
 
     func refreshAccessibilityDisplay() {
-        updateHoverBackground()
+        updateRestingBackground()
         refreshFocusRing()
     }
 
@@ -1177,74 +1172,35 @@ final class HoverButton: NSButton {
         needsDisplay = true
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        isHovering = true
-        updateHoverBackground()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovering = false
-        updateHoverBackground()
-    }
-
-    // Reconcile hover state once onscreen and paint the resting pill immediately.
+    // Paint the resting pill once onscreen; nothing here reacts to
+    // the cursor, so hover cannot touch focus or window state.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
             // Convenience initializers may not funnel through init(frame:).
             focusRingType = .none
             imageHugsTitle = true
-            updateHoverBackground()
+            updateRestingBackground()
             refreshFocusRing()
-            DispatchQueue.main.async { [weak self] in self?.syncHoverWithCursor() }
-        } else if isHovering {
-            isHovering = false
-            updateHoverBackground()
-        }
-    }
-
-    private func isCursorInside() -> Bool {
-        guard !isHiddenOrHasHiddenAncestor, let window else { return false }
-        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        return visibleRect.contains(point)
-    }
-
-    private func syncHoverWithCursor() {
-        let hovering = isCursorInside()
-        if hovering != isHovering {
-            isHovering = hovering
-            updateHoverBackground()
-        }
-        if hovering {
-            updateTrackingAreas()
-            window?.invalidateCursorRects(for: self)
         }
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateHoverBackground()
+        updateRestingBackground()
         refreshFocusRing()
     }
 
-    private func updateHoverBackground() {
+    private func updateRestingBackground() {
         wantsLayer = true
         layer?.cornerRadius = Theme.pillCornerRadius
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let color: NSColor
-            if isActive {
-                color = Theme.cpu.withAlphaComponent(
-                    isHovering
-                        ? Theme.contrastAlpha(normal: 0.24, increased: 0.38)
-                        : Theme.contrastAlpha(normal: 0.16, increased: 0.28))
-            } else {
-                color = NSColor.labelColor.withAlphaComponent(
-                    isHovering
-                        ? Theme.contrastAlpha(normal: Theme.pillHoverAlpha,
-                                              increased: 0.24)
-                        : Theme.contrastAlpha(normal: Theme.pillRestingAlpha,
-                                              increased: 0.13))
-            }
+            let color = isActive
+                ? Theme.cpu.withAlphaComponent(
+                    Theme.contrastAlpha(normal: 0.16, increased: 0.28))
+                : NSColor.labelColor.withAlphaComponent(
+                    Theme.contrastAlpha(normal: Theme.pillRestingAlpha,
+                                        increased: 0.13))
             layer?.backgroundColor = color.cgColor
         }
     }
