@@ -1,6 +1,7 @@
 import AppKit
 import CoreWLAN
 import Darwin
+import UserNotifications
 
 // MARK: - App delegate & efficiency-core background polling
 //
@@ -11,9 +12,11 @@ import Darwin
 // - `popoverSession` is bumped on every popover open/close and on sleep, so
 //   an async completion from a previous open can never write into the
 //   current dashboard or restart its timer.
-// - `includeDiskDetail` is the one flag crossed between the two threads.
+// - `includeDiskDetail` and `alertsSamplingFlag` are the flags
+//   crossed between the two threads (AtomicFlag).
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
+    UNUserNotificationCenterDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var monitor: OpaquePointer?
@@ -28,12 +31,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private static let detailedMenuBarKey = "detailedMenuBar"
+    private static let alertsEnabledKey = "alertsEnabled"
     /// Thin space between menu-bar metric groups: visibly tighter than a
     /// regular space while keeping CPU/download/upload groups distinct.
     /// The width sample uses the same separator.
     private static let menuBarSeparator = "\u{2009}"
 
     private var detailedMenuBar = false
+    // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
+    // are main-thread only; the sampler queue reads the atomic flag
+    // to decide whether a background tick also refreshes the
+    // network/disk/SMART inputs the light sample skips.
+    private var alertsEnabled = false
+    private let alertsSamplingFlag = AtomicFlag()
+    private var alertEngine = AlertEngine()
+    // Background ticks since launch, sampler queue only; drives the
+    // alerts slow-refresh cadence in the timer handler.
+    private var alertTickCount = 0
     private var popoverSession = 0
     private var latestSnapshot: MMMonitorSnapshot?
     // In-memory only: reopening within 30 s restores the last detail
@@ -60,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     override init() {
         super.init()
         detailedMenuBar = UserDefaults.standard.bool(forKey: Self.detailedMenuBarKey)
+        alertsEnabled = UserDefaults.standard.bool(forKey: Self.alertsEnabledKey)
+        alertsSamplingFlag.value = alertsEnabled
     }
 
     deinit {
@@ -95,6 +111,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         popover.behavior = .transient
         popover.delegate = self
+        // Foreground presentation only; setting the delegate does
+        // not request notification permission. That happens when
+        // the user turns Alerts on.
+        UNUserNotificationCenter.current().delegate = self
+        reconcileAlertsAuthorization()
 
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         // Display sleep is NOT system sleep: sampling/history keep going.
@@ -115,6 +136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if let snapshot {
                     self.latestSnapshot = snapshot
                     self.updateMenuBarTitle(with: snapshot)
+                    // Light sample: thermal/memory only; disk,
+                    // network, and SMART baselines wait for a
+                    // fresh sample instead of acting on stale data.
+                    self.evaluateAlerts(with: snapshot,
+                                        networkFresh: false,
+                                        diskFresh: false,
+                                        smartFresh: false)
                 }
                 // Timer runs even when create failed: it retries
                 // creation with backoff instead of leaving fake
@@ -188,6 +216,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NetworkDetailView.cancelActiveSpeedTest()
         cancelWarmups()
         stopTimer()
+        alertEngine.noteSleepWakeBoundary()
     }
 
     @objc private func handleWake(_ notification: Notification) {
@@ -226,6 +255,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self, !self.isSleeping else { return }
                 self.latestSnapshot = snapshot
                 self.updateMenuBarTitle(with: snapshot)
+                // A wake sample with the popover open is a full
+                // sample; closed, it is light (thermal/memory
+                // only). The engine's debounce, cleared at sleep,
+                // keeps wake interface flaps from alerting.
+                self.evaluateAlerts(with: snapshot,
+                                    networkFresh: open,
+                                    diskFresh: open,
+                                    smartFresh: false)
                 if self.isPopoverOpen, let dashboard = self.dashboard,
                    self.popoverSession == session {
                     dashboard.update(with: snapshot)
@@ -265,6 +302,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     guard let self, !self.isSleeping else { return }
                     self.latestSnapshot = snapshot
                     self.updateMenuBarTitle(with: snapshot)
+                    self.evaluateAlerts(with: snapshot,
+                                        networkFresh: false,
+                                        diskFresh: false,
+                                        smartFresh: false)
                     if fullMode, self.isPopoverOpen,
                        let dashboard = self.dashboard,
                        self.popoverSession == session {
@@ -278,20 +319,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             var snap = MMMonitorSnapshot()
             let thermal = Int32(
                 ProcessInfo.processInfo.thermalState.rawValue)
-            if fullMode {
+            // With alerts on and the popover closed, the light
+            // sample never refreshes IP/disk/SMART, so one tick in
+            // 15 (~30 s) becomes a full sample instead, and one in
+            // 150 (~5 min) also samples disk detail for SMART (the
+            // sampler's own 60 s SMART throttle still applies).
+            // Only while opted in; the 2 s history grid is kept
+            // because the full sample pushes history like the light
+            // one. Freshness flags tell the alert engine which
+            // inputs this tick actually refreshed.
+            var slowRefresh = false
+            var smartRefresh = false
+            if !fullMode, self.alertsSamplingFlag.value {
+                self.alertTickCount += 1
+                slowRefresh = self.alertTickCount % 15 == 0
+                smartRefresh = self.alertTickCount % 150 == 0
+            }
+            var smartFresh = false
+            if fullMode || slowRefresh {
                 self.sampleWiFi()
                 mm_monitor_sample_full(monitor, false, true, thermal, &snap)
-                if self.includeDiskDetail.value {
+                if self.includeDiskDetail.value || smartRefresh {
                     mm_monitor_sample_disk_detail(monitor, &snap)
+                    smartFresh = true
                 }
             } else {
                 mm_monitor_sample_light(monitor, false, thermal, &snap)
             }
             let snapshot = snap
+            let networkFresh = fullMode || slowRefresh
+            let diskFresh = networkFresh
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isSleeping else { return }
                 self.latestSnapshot = snapshot
                 self.updateMenuBarTitle(with: snapshot)
+                self.evaluateAlerts(with: snapshot,
+                                    networkFresh: networkFresh,
+                                    diskFresh: diskFresh,
+                                    smartFresh: smartFresh)
                 if fullMode, self.isPopoverOpen, let dashboard = self.dashboard,
                    self.popoverSession == session {
                     dashboard.update(with: snapshot)
@@ -473,6 +538,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let modeItem = menu.addItem(withTitle: modeTitle,
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
         modeItem.state = detailedMenuBar ? .on : .off
+        let alertsItem = menu.addItem(withTitle: "Alerts",
+                                      action: #selector(toggleAlerts),
+                                      keyEquivalent: "")
+        alertsItem.state = alertsEnabled ? .on : .off
         let needsApproval = LaunchAtLogin.needsApproval
         let loginTitle = needsApproval ? "Launch at Login (Approval Required)" : "Launch at Login"
         let loginItem = menu.addItem(withTitle: loginTitle,
@@ -509,6 +578,150 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         // No extra sample here: it would reset the CPU averaging window just
         // to redraw the title. The regular timer refreshes it within 2s.
+    }
+
+    // MARK: Opt-in alerts
+
+    @objc private func toggleAlerts() {
+        if alertsEnabled {
+            setAlertsEnabled(false)
+            return
+        }
+        // Turning on asks for notification permission in context.
+        // A previous denial cannot be re-prompted, so that path
+        // explains where to allow it instead of silently staying
+        // off; already-authorized enables immediately.
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                switch settings.authorizationStatus {
+                case .authorized, .provisional:
+                    self.setAlertsEnabled(true)
+                case .denied:
+                    self.showAlertsDeniedAlert()
+                default:
+                    center.requestAuthorization(
+                        options: [.alert, .sound]) { [weak self] granted, _ in
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self else { return }
+                            if granted {
+                                self.setAlertsEnabled(true)
+                            } else {
+                                self.showAlertsDeniedAlert()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func setAlertsEnabled(_ enabled: Bool) {
+        alertsEnabled = enabled
+        alertsSamplingFlag.value = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey)
+        // Enabling starts from silent SMART/network baselines; a
+        // sustained thermal/memory/disk condition may still alert.
+        alertEngine.reset()
+    }
+
+    /// If permission was revoked in System Settings while alerts
+    /// were on, turn the toggle off at launch instead of keeping a
+    /// state that can never deliver.
+    private func reconcileAlertsAuthorization() {
+        guard alertsEnabled else { return }
+        UNUserNotificationCenter.current()
+            .getNotificationSettings { [weak self] settings in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.alertsEnabled,
+                          settings.authorizationStatus == .denied
+                    else { return }
+                    self.setAlertsEnabled(false)
+                }
+            }
+    }
+
+    private func showAlertsDeniedAlert() {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "Notifications are not allowed for MiniMonitor"
+        alert.informativeText = "Alerts stay off. Allow notifications "
+            + "for MiniMonitor in System Settings > Notifications, "
+            + "then turn Alerts on again."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    /// Feed one sampler snapshot to the pure alert engine and post
+    /// a local notification per event. Main thread only. Inputs the
+    /// tick did not refresh are passed as absent, never stale.
+    private func evaluateAlerts(with snapshot: MMMonitorSnapshot,
+                                networkFresh: Bool,
+                                diskFresh: Bool,
+                                smartFresh: Bool) {
+        guard alertsEnabled, !isSleeping else { return }
+        var sample = AlertSample(
+            thermalRawValue: ProcessInfo.processInfo.thermalState.rawValue,
+            memoryPressureRawValue: Int(snapshot.memoryPressure.rawValue),
+            memoryPercent: snapshot.memoryAvailable
+                ? snapshot.memoryPercent : nil,
+            diskUsedPercent: nil,
+            diskFreeGB: nil,
+            smart: nil,
+            network: nil)
+        if diskFresh, snapshot.diskAvailable {
+            sample.diskUsedPercent = snapshot.diskPercent
+            sample.diskFreeGB = snapshot.diskFreeGB
+        }
+        if smartFresh, snapshot.hasSmart {
+            sample.smart = AlertSmartState(
+                statusOK: snapshot.smartStatusOK,
+                mediaErrors: snapshot.smartMediaErrors)
+        }
+        if networkFresh, snapshot.networkIPLookupAvailable {
+            sample.network = AlertNetworkState(
+                ethConnected: snapshot.ethConnected,
+                ethIPv4: Self.normalizedIPv4(snapshot.ethIPAddressText),
+                wifiConnected: snapshot.wifiConnected,
+                wifiIPv4: Self.normalizedIPv4(snapshot.wifiIPAddressText))
+        }
+        let events = alertEngine.evaluate(
+            sample, now: ProcessInfo.processInfo.systemUptime)
+        for event in events {
+            postAlertNotification(event)
+        }
+    }
+
+    /// The sampler's "-" no-address sentinel as an empty string.
+    private static func normalizedIPv4(_ text: String) -> String {
+        text == "-" ? "" : text
+    }
+
+    private func postAlertNotification(_ event: AlertEvent) {
+        let content = UNMutableNotificationContent()
+        content.title = "MiniMonitor"
+        content.body = event.message
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "minimonitor-alert-\(event.category.rawValue)-"
+                + UUID().uuidString,
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(
+                timeInterval: 1, repeats: false))
+        UNUserNotificationCenter.current().add(
+            request, withCompletionHandler: nil)
+    }
+
+    /// Show alerts as banners even while MiniMonitor is the active
+    /// app (popover open); without this the system would deliver
+    /// them silently to Notification Center only.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler:
+            @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
     }
 
     @objc private func toggleLaunchAtLogin() {

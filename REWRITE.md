@@ -57,7 +57,7 @@ guard hanya akan mengaktifkan salinan lama), lalu dari folder repo:
 test -f ./build.sh && ./tests/run_tests.sh && ./build.sh && rm -rf /Applications/MiniMonitor.app.new && cp -R MiniMonitor.app /Applications/MiniMonitor.app.new && rm -rf /Applications/MiniMonitor.app && mv /Applications/MiniMonitor.app.new /Applications/MiniMonitor.app && touch /Applications/MiniMonitor.app && open /Applications/MiniMonitor.app
 ```
 
-Menu klik kanan menampilkan `MiniMonitor 0.4.0 (11) · <commit>`
+Menu klik kanan menampilkan `MiniMonitor 0.5.0 (12) · <commit>`
 (commit pendek sumber build, `-dirty` bila tree kotor) sebagai
 penanda versi yang sedang berjalan. Build mengunci direktori
 staging dengan lock atomik, menargetkan `-mcpu=apple-m4` secara

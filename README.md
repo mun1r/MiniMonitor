@@ -32,6 +32,15 @@ scrolls on short displays.
   small middle column naming median/peak, PMU2, fallback source, or
   unavailable reason, a footnote naming the averaging windows, plus
   fan speed and thermal state).
+- **Alerts (opt-in, off by default):** the options menu's **Alerts**
+  toggle asks for notification permission when first turned on, then
+  posts a local notification for sustained thermal Serious/Critical,
+  sustained memory-pressure Warning/Critical, a root volume at or
+  above 90% used, internal-SSD SMART worsening, and a stable
+  Ethernet/Wi-Fi connection or IPv4 change. Anti-spam rules
+  (consecutive samples, hysteresis, per-category cooldowns, silent
+  first baselines, network debounce) live in the pure decision
+  engine in `PureLogic.swift`.
 
 ## Build
 
@@ -53,7 +62,7 @@ builds the new bundle in a staging directory inside the repo. The
 staged `Info.plist` also records the short source commit
 (`MMBuildCommit`, `-dirty` when the tree is dirty); the right-click
 menu (right-click the status item, or the gear button in the
-popover header) shows `MiniMonitor 0.4.0 (11) · <commit>` so the
+popover header) shows `MiniMonitor 0.5.0 (12) · <commit>` so the
 running build is identifiable. If the fallback swap cannot prove the previous
 bundle was restored, the backup is preserved and its path plus the
 manual restore command are printed instead of being deleted. The staged bundle is
@@ -137,6 +146,17 @@ build output and a build never dirties the working tree.
   "2 min ago", …), so
   it cannot be mistaken for a current measurement; it is never written
   to UserDefaults.
+- Alerts work with the popover closed. Thermal and memory pressure
+  come from the regular 2 s background sample; while Alerts is on,
+  one background tick in 15 (~30 s) becomes a full sample so
+  network/disk inputs stay fresh, and one in 150 (~5 min) also
+  samples disk detail for SMART (the sampler's 60 s SMART throttle
+  still applies). With Alerts off, background sampling is exactly
+  as before. Turning Alerts on after a previous notification denial
+  explains that permission must be allowed in System Settings >
+  Notifications first; if permission is later revoked there, the
+  toggle turns itself off at the next launch.
+
 - Memory figures are GiB labeled GB, matching Activity Monitor; storage is
   decimal GB, matching Finder. Unavailable readings stay honest:
   unknown memory pressure/thermal state read "Unknown" (never guessed

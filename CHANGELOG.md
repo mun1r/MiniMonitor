@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (build 12) — 2026-12-23
+
+- Opt-in Alerts (off by default): an **Alerts** toggle in the
+  options menu (right-click / gear) requests notification
+  permission when first turned on and posts local notifications
+  for sustained thermal Serious/Critical, sustained memory-pressure
+  Warning/Critical, root volume >= 90% used, internal-SSD SMART
+  worsening (status OK -> not OK or media errors increasing), and
+  stable Ethernet/Wi-Fi connection or IPv4 changes. The decision
+  engine is pure logic in `PureLogic.swift` with consecutive-sample
+  requirements, disk hysteresis (alert >= 90%, re-arm < 85%),
+  per-category cooldowns with escalation bypass, silent first
+  SMART/network baselines, and network debounce across sleep/wake.
+  With Alerts on and the popover closed, one background tick in 15
+  (~30 s) becomes a full sample to refresh network/disk inputs and
+  one in 150 (~5 min) also samples SMART; with Alerts off,
+  background sampling is unchanged.
+
 ## 0.4.0 (build 11) — 2026-12-22
 
 - Small UX/UI polish follow-up: overview sparklines sit directly
