@@ -143,7 +143,7 @@ final class DashboardViewController: NSViewController {
         backButton.horizontalPadding = 8
         backButton.verticalPadding = 4
         backButton.contentTintColor = .labelColor
-        backButton.toolTip = "Back to overview (⌘[)"
+        backButton.setAccessibilityHelp("Back to overview, Command left bracket")
 
         detailTitleLabel = makeLabel("System", font: .systemFont(ofSize: 14, weight: .semibold))
         detailHeaderLeft = makeStack([backButton, detailTitleLabel],
@@ -254,7 +254,7 @@ final class DashboardViewController: NSViewController {
         activityButton.horizontalPadding = 8
         activityButton.verticalPadding = 4
         activityButton.contentTintColor = .labelColor
-        activityButton.toolTip = "Open Activity Monitor"
+        activityButton.setAccessibilityHelp("Open Activity Monitor")
 
         let quitButton = HoverButton(title: "Quit", target: NSApp, action: #selector(NSApplication.terminate(_:)))
         quitButton.isBordered = false
@@ -262,7 +262,7 @@ final class DashboardViewController: NSViewController {
         quitButton.horizontalPadding = 8
         quitButton.verticalPadding = 4
         quitButton.contentTintColor = .labelColor
-        quitButton.toolTip = "Quit MiniMonitor"
+        quitButton.setAccessibilityHelp("Quit MiniMonitor")
 
         let footerRow = makeRow([activityButton, NSView(), quitButton], width: innerWidth)
         let footerDivider = makeDivider()
@@ -841,7 +841,6 @@ class PressableView: NSView {
     private var isHovering = false
     private var isPressed = false
     private var lastAccessibilityValue: String?
-    private var lastAccessibilityHelp: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -868,12 +867,6 @@ class PressableView: NSView {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
         setAccessibilityValue(value)
-    }
-
-    func setAccessibilityHelpIfChanged(_ help: String?) {
-        guard help != lastAccessibilityHelp else { return }
-        lastAccessibilityHelp = help
-        setAccessibilityHelp(help)
     }
 
     @discardableResult
@@ -1090,6 +1083,20 @@ private final class ClickableSectionView: PressableView {
 
 /// Borderless button with a subtle resting pill, hover highlight, and
 /// pointing-hand cursor so header/footer actions read as clickable on first open.
+///
+/// Deliberately NO tooltip on these buttons: hovering Back /
+/// Activity Monitor / Quit / Speed test shifted the focus window
+/// on Khan's Mac, while overview rows with the same tracking area,
+/// hover highlight, and pointing-hand cursor but no tooltip did
+/// not, and removing the tooltip (with the whole hover path, in an
+/// intermediate build) stopped the shift. The tooltip, or its
+/// combination with NSButton, is the suspected trigger; the exact
+/// AppKit pathway is unproven. Context lives in accessibility
+/// help instead. The rule is popover-wide: no element inside
+/// the popover carries a tooltip (the menu-bar status item
+/// tooltip is excepted, per Khan's observation). Do not re-add
+/// a popover tooltip without re-testing hover focus on Khan's
+/// Mac.
 final class HoverButton: NSButton {
     var horizontalPadding: CGFloat = 8
     var verticalPadding: CGFloat = 4

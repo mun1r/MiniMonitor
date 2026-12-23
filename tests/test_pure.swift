@@ -291,6 +291,57 @@ enum PureTests {
         check(abs(chartCeiling(values: [100], floor: 10) - 112) < 0.000001,
               "ceiling above peak")
         check(ceilingLabel("5.6 W") == "≤5.6 W", "ceiling label prefix")
+        check(abs(chartCeiling(primary: [10, .nan], secondary: [50],
+                               floor: 10) - 56) < 0.000001,
+              "dual ceiling spans both series")
+        check(abs(chartCeiling(primary: [], secondary: [.nan],
+                               floor: 10) - 11.2) < 0.000001,
+              "dual ceiling floor when no finite points")
+
+        // One-pass chart layout: segment splitting and coordinates
+        // must match the previous nested-segment construction.
+        let emptyPlot = chartPlot(values: [], maxValue: 100,
+                                  plotRight: 59, step: 1, padBottom: 3,
+                                  usableHeight: 40)
+        check(emptyPlot.points.isEmpty && emptyPlot.segmentStarts.isEmpty,
+              "chart plot empty")
+        let gapPlot = chartPlot(values: [.nan, .infinity],
+                                maxValue: 100, plotRight: 59, step: 1,
+                                padBottom: 3, usableHeight: 40)
+        check(gapPlot.points.isEmpty && gapPlot.segmentStarts.isEmpty,
+              "chart plot all non-finite has no segments")
+        let singlePlot = chartPlot(values: [50], maxValue: 100,
+                                   plotRight: 59, step: 1, padBottom: 3,
+                                   usableHeight: 40)
+        check(singlePlot.points == [ChartPlotPoint(index: 0, x: 59, y: 23)]
+              && singlePlot.segmentStarts == [0],
+              "chart plot single point on live edge")
+        // [0, 100, NaN, 50, 25]: two segments, original indices
+        // kept, right-aligned x, y normalized and clamped.
+        let splitPlot = chartPlot(values: [0, 100, .nan, 50, 25],
+                                  maxValue: 100, plotRight: 59, step: 10,
+                                  padBottom: 3, usableHeight: 40)
+        check(splitPlot.segmentStarts == [0, 2],
+              "chart plot NaN splits segments")
+        check(splitPlot.points.map { $0.index } == [0, 1, 3, 4],
+              "chart plot keeps sample indices")
+        check(splitPlot.points.map { $0.x } == [19, 29, 49, 59],
+              "chart plot right-aligned x")
+        check(splitPlot.points.map { $0.y } == [3, 43, 23, 13],
+              "chart plot normalized y")
+        check(splitPlot.segmentEnd(0) == 2 && splitPlot.segmentEnd(1) == 4,
+              "chart plot segment ends")
+        let clampedPlot = chartPlot(values: [-10, 250], maxValue: 100,
+                                    plotRight: 59, step: 10, padBottom: 3,
+                                    usableHeight: 40)
+        check(clampedPlot.points.map { $0.y } == [3, 43],
+              "chart plot clamps out-of-range values")
+        let leadingGap = chartPlot(values: [.nan, 10, 20], maxValue: 100,
+                                   plotRight: 59, step: 10, padBottom: 3,
+                                   usableHeight: 40)
+        check(leadingGap.segmentStarts == [0]
+              && leadingGap.points.map { $0.index } == [1, 2],
+              "chart plot leading gap starts one segment")
 
         // One-line overview Network text: normal is rates only;
         // abnormal states stay visible concisely.

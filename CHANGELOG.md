@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+- Fixed the focus window shifting when hovering elements inside
+  the popover. Khan confirmed tooltip-bearing popover elements
+  are the trigger: Back, Activity Monitor, Quit, and Speed test
+  shifted focus while they carried tooltips, overview rows with
+  the same tracking area, hover highlight, and pointing-hand
+  cursor but no tooltip never did, and removing the tooltips
+  (hover highlight and cursor restored) stopped the shift; the
+  exact AppKit pathway is unproven. All remaining popover
+  tooltips are now removed too — System/Network/Disk/Power
+  unavailable reasons, speed-test error/latency detail, SMART
+  scope, Other SoC and Thermal definitions — with their context
+  moved to accessibility help/value. The menu-bar status item
+  tooltip stays, per Khan's observation that only popover
+  tooltips shift focus. Mouse click, VoiceOver press,
+  Tab + Space/Return, and Cmd+[ are unchanged.
+
+- Rendering allocation cleanup, no visual change: SparklineView
+  previously traversed its 60-point history twice per draw
+  (plain segments for the live-edge dot, then indexed segments
+  for drawing) and DualSparklineView built nested segment arrays
+  with `enumerated().reduce(into:)` plus a concatenated ceiling
+  input. Both now share one pure one-pass layout
+  (`chartPlot` in PureLogic.swift: flat points + segment starts,
+  NaN gaps preserved), the dual ceiling scans both series
+  without concatenating them, and the Power chart reuses its
+  mapped thermal-state colors between 5-6 s power points
+  instead of remapping on every 2 s tick. Segment equivalence
+  is unit-tested; `tests/benchmark_pure.swift` is an optional
+  same-machine before/after micro-benchmark for the layout path
+  (not part of `run_tests.sh`). Network sampling was audited
+  and left unchanged: the sysctl buffer is already reused,
+  interface types are cached, and `getifaddrs` runs at most
+  every 15 s (4 s while an address is missing).
+
 ## 0.5.0 (build 12) — 2026-12-23
 
 - Fixed high background CPU with the popover closed (~3.3% of one

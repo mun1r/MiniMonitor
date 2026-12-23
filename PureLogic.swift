@@ -110,7 +110,7 @@ func sanitizedInterfaceName(_ value: Any?) -> String? {
     return name
 }
 
-/// Bounded, trimmed diagnostic text for a tooltip; nil when empty.
+/// Bounded, trimmed diagnostic text for accessibility help; nil when empty.
 func boundedDetail(_ text: String) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
@@ -122,7 +122,7 @@ struct SpeedLatencySummary: Equatable {
     /// "+18 ms" (bufferbloat delta over idle RTT) when `base_rtt` is
     /// present, or "71 ms" (loaded RTT) when idle RTT is absent.
     let compact: String
-    /// Tooltip breakdown naming idle/loaded RTT, bufferbloat delta,
+    /// Accessibility-help breakdown naming idle/loaded RTT, bufferbloat delta,
     /// and RPM so the compact number is always verifiable.
     let detail: String
 }
@@ -406,9 +406,87 @@ func historyValuesEqual(_ lhs: [Double], _ rhs: [Double]) -> Bool {
 
 /// Autoscale ceiling for a chart: headroom above the finite maximum,
 /// never below the floor. The label is a ceiling ("≤…"), not a peak.
+/// One pass, no filtered copy of the history.
 func chartCeiling(values: [Double], floor: Double) -> Double {
-    let maximum = values.filter { $0.isFinite }.max() ?? 0
+    var maximum = 0.0
+    for value in values where value.isFinite && value > maximum {
+        maximum = value
+    }
     return max(floor, maximum) * 1.12
+}
+
+/// Two-series ceiling (DualSparkline) without concatenating the two
+/// histories into a temporary array on every draw.
+func chartCeiling(primary: [Double], secondary: [Double],
+                  floor: Double) -> Double {
+    var maximum = 0.0
+    for value in primary where value.isFinite && value > maximum {
+        maximum = value
+    }
+    for value in secondary where value.isFinite && value > maximum {
+        maximum = value
+    }
+    return max(floor, maximum) * 1.12
+}
+
+/// One plotted history point: original sample index (for per-point
+/// colors and stable time spacing) plus plot coordinates. Views
+/// converts to CGPoint; keeping Double here keeps this seam
+/// Foundation-only and unit-testable.
+struct ChartPlotPoint: Equatable {
+    let index: Int
+    let x: Double
+    let y: Double
+}
+
+/// A history laid out for drawing in a single traversal: every
+/// finite point in one flat array, with `segmentStarts` marking
+/// where each contiguous run begins (a non-finite sample ends the
+/// current run, so gaps are never connected across). Segment k is
+/// `points[segmentStarts[k] ..< (next start or points.count)]`.
+/// This replaces the previous nested `[[CGPoint]]` constructions
+/// (and SparklineView's second, indexed traversal of the same
+/// data) with one pass and two flat allocations.
+struct ChartPlot: Equatable {
+    let points: [ChartPlotPoint]
+    let segmentStarts: [Int]
+
+    /// End offset (exclusive) of the segment starting at
+    /// `segmentStarts[segment]`.
+    func segmentEnd(_ segment: Int) -> Int {
+        segment + 1 < segmentStarts.count
+            ? segmentStarts[segment + 1] : points.count
+    }
+}
+
+/// Lay out `values` right-aligned at `plotRight`, one `step` per
+/// sample, normalized against `maxValue` and clamped to the plot.
+/// A single sample sits on the live edge. Non-finite values split
+/// segments; they never become points.
+func chartPlot(values: [Double], maxValue: Double, plotRight: Double,
+               step: Double, padBottom: Double,
+               usableHeight: Double) -> ChartPlot {
+    var points: [ChartPlotPoint] = []
+    points.reserveCapacity(values.count)
+    var segmentStarts: [Int] = []
+    var inSegment = false
+    for (index, value) in values.enumerated() {
+        guard value.isFinite else {
+            inSegment = false
+            continue
+        }
+        if !inSegment {
+            segmentStarts.append(points.count)
+            inSegment = true
+        }
+        let norm = min(max(value / maxValue, 0), 1)
+        let x = values.count == 1
+            ? plotRight
+            : plotRight - Double(values.count - 1 - index) * step
+        points.append(ChartPlotPoint(
+            index: index, x: x, y: padBottom + norm * usableHeight))
+    }
+    return ChartPlot(points: points, segmentStarts: segmentStarts)
 }
 
 func ceilingLabel(_ formatted: String) -> String {

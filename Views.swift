@@ -112,26 +112,18 @@ final class SparklineView: NSView {
         let plotRight = width - 3
         let step = (plotRight - 3) / CGFloat(Self.historyLength - 1)
 
-        // Keep original sample indices for stable time spacing. Non-finite
-        // values split the line into segments instead of connecting across gaps.
-        var segments: [[CGPoint]] = []
-        var currentSegment: [CGPoint] = []
-        for (index, value) in points.enumerated() {
-            guard value.isFinite else {
-                if !currentSegment.isEmpty {
-                    segments.append(currentSegment)
-                    currentSegment = []
-                }
-                continue
-            }
-            let norm = min(max(value / maxValue, 0), 1)
-            let x = points.count == 1
-                ? plotRight
-                : plotRight - CGFloat(points.count - 1 - index) * step
-            currentSegment.append(CGPoint(x: x, y: padBottom + CGFloat(norm) * usableHeight))
-        }
-        if !currentSegment.isEmpty { segments.append(currentSegment) }
-        let latestPoint = points.last?.isFinite == true ? segments.last?.last : nil
+        // One traversal lays out every finite point with its sample
+        // index (stable time spacing, per-point colors); non-finite
+        // values split segments instead of connecting across gaps.
+        // The live-edge dot comes from the same layout: when the
+        // newest sample is finite it is the last plotted point.
+        let plot = chartPlot(values: points, maxValue: maxValue,
+                             plotRight: Double(plotRight),
+                             step: Double(step),
+                             padBottom: Double(padBottom),
+                             usableHeight: Double(usableHeight))
+        let latestPoint: CGPoint? = points.last?.isFinite == true
+            ? plot.points.last.map { CGPoint(x: $0.x, y: $0.y) } : nil
 
         // Subtle chart frame + faint baseline/mid gridlines and optional ceiling/span header strip.
         if showsBackground {
@@ -187,51 +179,39 @@ final class SparklineView: NSView {
 
         // Draw each contiguous valid segment independently. This leaves a
         // visible gap wherever the sampler recorded an unavailable GPU sample.
-        // Segments carry their sample indices so per-point colors
+        // Points carry their sample indices so per-point colors
         // (Power history thermal state) split runs at color changes.
         // Isolated finite points draw as dots, never vanish.
-        var indexedSegments: [[(index: Int, point: CGPoint)]] = []
-        var currentIndexed: [(index: Int, point: CGPoint)] = []
-        for (index, value) in points.enumerated() {
-            guard value.isFinite else {
-                if !currentIndexed.isEmpty {
-                    indexedSegments.append(currentIndexed)
-                    currentIndexed = []
-                }
-                continue
-            }
-            let norm = min(max(value / maxValue, 0), 1)
-            let x = points.count == 1
-                ? plotRight
-                : plotRight - CGFloat(points.count - 1 - index) * step
-            currentIndexed.append((index, CGPoint(
-                x: x, y: padBottom + CGFloat(norm) * usableHeight)))
-        }
-        if !currentIndexed.isEmpty { indexedSegments.append(currentIndexed) }
         func color(at index: Int) -> NSColor {
             index < pointColors.count ? pointColors[index] : lineColor
         }
-        for segment in indexedSegments {
-            if segment.count == 1 {
-                let only = segment[0]
+        func cgPoint(_ point: ChartPlotPoint) -> CGPoint {
+            CGPoint(x: point.x, y: point.y)
+        }
+        for segment in plot.segmentStarts.indices {
+            let start = plot.segmentStarts[segment]
+            let end = plot.segmentEnd(segment)
+            if end - start == 1 {
+                let only = plot.points[start]
                 let r: CGFloat = 2.2
                 context.setFillColor(color(at: only.index).cgColor)
                 context.fillEllipse(in: CGRect(
-                    x: only.point.x - r, y: only.point.y - r,
+                    x: CGFloat(only.x) - r, y: CGFloat(only.y) - r,
                     width: r * 2, height: r * 2))
                 continue
             }
             // Split into same-color runs, sharing boundary points.
-            var runStart = 0
-            while runStart < segment.count - 1 {
+            // Runs are index ranges into the flat plot; no copied
+            // sub-array per run.
+            var runStart = start
+            while runStart < end - 1 {
                 var runEnd = runStart + 1
-                while runEnd < segment.count - 1 &&
-                        color(at: segment[runEnd].index) ===
-                            color(at: segment[runStart].index) {
+                while runEnd < end - 1 &&
+                        color(at: plot.points[runEnd].index) ===
+                            color(at: plot.points[runStart].index) {
                     runEnd += 1
                 }
-                let run = Array(segment[runStart...runEnd])
-                let runColor = color(at: run[0].index)
+                let runColor = color(at: plot.points[runStart].index)
                 var locations: [CGFloat] = [0, 1]
                 if showsAreaFill, let gradient = CGGradient(
                     colorsSpace: Self.sRGB,
@@ -239,10 +219,13 @@ final class SparklineView: NSView {
                              runColor.withAlphaComponent(0).cgColor] as CFArray,
                     locations: &locations) {
                     let areaPath = CGMutablePath()
-                    areaPath.move(to: CGPoint(x: run[0].point.x, y: 0))
-                    for item in run { areaPath.addLine(to: item.point) }
+                    areaPath.move(to: CGPoint(
+                        x: CGFloat(plot.points[runStart].x), y: 0))
+                    for offset in runStart...runEnd {
+                        areaPath.addLine(to: cgPoint(plot.points[offset]))
+                    }
                     areaPath.addLine(to: CGPoint(
-                        x: run[run.count - 1].point.x, y: 0))
+                        x: CGFloat(plot.points[runEnd].x), y: 0))
                     areaPath.closeSubpath()
                     context.saveGState()
                     context.addPath(areaPath)
@@ -253,8 +236,10 @@ final class SparklineView: NSView {
                     context.restoreGState()
                 }
                 let linePath = CGMutablePath()
-                linePath.move(to: run[0].point)
-                for item in run.dropFirst() { linePath.addLine(to: item.point) }
+                linePath.move(to: cgPoint(plot.points[runStart]))
+                for offset in (runStart + 1)...runEnd {
+                    linePath.addLine(to: cgPoint(plot.points[offset]))
+                }
                 context.setStrokeColor(runColor.cgColor)
                 context.setLineWidth(Theme.increaseContrast ? 2.1 : 1.7)
                 context.setLineCap(.round)
@@ -529,7 +514,8 @@ final class DualSparklineView: NSView {
         let width = bounds.width
 
         let maxValue = chartCeiling(
-            values: primaryPoints + secondaryPoints, floor: autoScaleFloor)
+            primary: primaryPoints, secondary: secondaryPoints,
+            floor: autoScaleFloor)
 
         // Ceiling scale line + scale label (e.g. "20 KB/s"). It is
         // dashed normally; under Differentiate Without Color the
@@ -590,34 +576,31 @@ final class DualSparklineView: NSView {
                             dashed: Bool,
                             in context: CGContext) {
         guard !values.isEmpty else { return }
-        let segments = values.enumerated().reduce(into: [[CGPoint]]()) { result, item in
-            let (index, value) = item
-            guard value.isFinite else {
-                if result.last?.isEmpty == false { result.append([]) }
-                return
-            }
-            let norm = min(max(value / maxValue, 0), 1)
-            let x = values.count == 1
-                ? width
-                : width - CGFloat(values.count - 1 - index) * step
-            let point = CGPoint(x: x, y: padBottom + CGFloat(norm) * usableHeight)
-            if result.isEmpty { result.append([point]) }
-            else if result[result.count - 1].isEmpty { result[result.count - 1].append(point) }
-            else { result[result.count - 1].append(point) }
-        }
-        for segment in segments {
-            if segment.count == 1 {
-                let only = segment[0]
+        // Same one-pass flat layout as SparklineView; paths are
+        // built straight from it, no nested segment arrays.
+        let plot = chartPlot(values: values, maxValue: maxValue,
+                             plotRight: Double(width), step: Double(step),
+                             padBottom: Double(padBottom),
+                             usableHeight: Double(usableHeight))
+        for segment in plot.segmentStarts.indices {
+            let start = plot.segmentStarts[segment]
+            let end = plot.segmentEnd(segment)
+            if end - start == 1 {
+                let only = plot.points[start]
                 let r: CGFloat = 2.2
                 context.setFillColor(color.cgColor)
-                context.fillEllipse(in: CGRect(x: only.x - r, y: only.y - r,
-                                               width: r * 2, height: r * 2))
+                context.fillEllipse(in: CGRect(
+                    x: CGFloat(only.x) - r, y: CGFloat(only.y) - r,
+                    width: r * 2, height: r * 2))
                 continue
             }
-            guard segment.count >= 2 else { continue }
             let path = CGMutablePath()
-            path.move(to: segment[0])
-            for point in segment.dropFirst() { path.addLine(to: point) }
+            path.move(to: CGPoint(x: plot.points[start].x,
+                                  y: plot.points[start].y))
+            for offset in (start + 1)..<end {
+                path.addLine(to: CGPoint(x: plot.points[offset].x,
+                                         y: plot.points[offset].y))
+            }
             context.saveGState()
             context.setStrokeColor(color.cgColor)
             context.setLineWidth(Theme.increaseContrast ? 2.0 : 1.6)
@@ -629,15 +612,17 @@ final class DualSparklineView: NSView {
             context.addPath(path)
             context.strokePath()
             context.restoreGState()
+            let last = plot.points[end - 1]
             if dashed, values.last?.isFinite == true,
-               segment.last?.x == width, let last = segment.last {
+               CGFloat(last.x) == width {
                 // Live-edge marker only (not every segment end): it
                 // reinforces the dashed series at the newest sample
                 // without relying on its color.
                 let r: CGFloat = 2.4
                 context.setFillColor(color.cgColor)
-                context.fillEllipse(in: CGRect(x: last.x - r, y: last.y - r,
-                                               width: r * 2, height: r * 2))
+                context.fillEllipse(in: CGRect(
+                    x: CGFloat(last.x) - r, y: CGFloat(last.y) - r,
+                    width: r * 2, height: r * 2))
             }
         }
     }
