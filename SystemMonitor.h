@@ -245,6 +245,10 @@ void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out
 // SMART attempts are throttled inside the sampler (60 s by attempt, first
 // attempt immediate); opening the Disk page never bypasses the throttle.
 void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
+// Live disk read/write rates only (no SMART IOKit probe); used when the
+// Detailed Menu Bar is active so live disk I/O updates every tick without
+// polling NVMe SMART.
+void mm_monitor_sample_disk_io(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
 double mm_clamp(double v, double lo, double hi);

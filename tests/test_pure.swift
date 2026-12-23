@@ -436,6 +436,32 @@ enum PureTests {
               "menu rate G decimal")
         check(compactMenuBarRate(-1) == "--", "menu rate negative")
         check(compactMenuBarRate(.nan) == "--", "menu rate NaN")
+
+        // Detailed 2-line menu bar values: honest "--" when unavailable.
+        check(detailedMenuBarValues(
+                cpuAvailable: true, cpuUsage: 6.4,
+                gpuAvailable: true, gpuUsage: 10.2,
+                memoryAvailable: true, memoryPercent: 64.1,
+                powerAvailable: true, powerWatts: 3.54,
+                networkRateAvailable: true, netInBps: 1_258_291, netOutBps: 348_160,
+                diskIORateAvailable: true, diskReadBps: 12_288, diskWriteBps: 18_432)
+              == DetailedMenuBarValues(
+                    cpu: "6%", gpu: "10%", ram: "64%", power: "3.5W",
+                    netDown: "1.2M", netUp: "340K",
+                    diskRead: "12K", diskWrite: "18K"),
+              "detailed menu bar all available")
+        check(detailedMenuBarValues(
+                cpuAvailable: false, cpuUsage: 0,
+                gpuAvailable: false, gpuUsage: 0,
+                memoryAvailable: false, memoryPercent: 0,
+                powerAvailable: false, powerWatts: 0,
+                networkRateAvailable: false, netInBps: 0, netOutBps: 0,
+                diskIORateAvailable: false, diskReadBps: 0, diskWriteBps: 0)
+              == DetailedMenuBarValues(
+                    cpu: "--", gpu: "--", ram: "--", power: "--",
+                    netDown: "--", netUp: "--",
+                    diskRead: "--", diskWrite: "--"),
+              "detailed menu bar unavailable stays dashes")
         check(compactMenuBarRate(.infinity) == "--", "menu rate infinite")
 
         // Tuple conversion bounds and C-string handling.

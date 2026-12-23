@@ -520,6 +520,47 @@ func compactMenuBarRate(_ bytesPerSecond: Double) -> String {
     return format("%.0fB", bytesPerSecond)
 }
 
+/// Formatted values for the 2-line Detailed Menu Bar (CPU, GPU, RAM,
+/// Power, Network ↓/↑, live Disk R/W). Unavailable readings stay "--",
+/// never fabricated zeros.
+struct DetailedMenuBarValues: Equatable {
+    let cpu: String
+    let gpu: String
+    let ram: String
+    let power: String
+    let netDown: String
+    let netUp: String
+    let diskRead: String
+    let diskWrite: String
+}
+
+func detailedMenuBarValues(cpuAvailable: Bool, cpuUsage: Double,
+                           gpuAvailable: Bool, gpuUsage: Double,
+                           memoryAvailable: Bool, memoryPercent: Double,
+                           powerAvailable: Bool, powerWatts: Double,
+                           networkRateAvailable: Bool,
+                           netInBps: Double, netOutBps: Double,
+                           diskIORateAvailable: Bool,
+                           diskReadBps: Double, diskWriteBps: Double)
+    -> DetailedMenuBarValues {
+    let cpu = cpuAvailable && cpuUsage.isFinite
+        ? format("%.0f%%", cpuUsage) : "--"
+    let gpu = gpuAvailable && gpuUsage.isFinite
+        ? format("%.0f%%", gpuUsage) : "--"
+    let ram = memoryAvailable && memoryPercent.isFinite
+        ? format("%.0f%%", memoryPercent) : "--"
+    let power = powerAvailable && powerWatts.isFinite && powerWatts >= 0
+        ? format("%.1fW", powerWatts) : "--"
+    let netDown = networkRateAvailable ? compactMenuBarRate(netInBps) : "--"
+    let netUp = networkRateAvailable ? compactMenuBarRate(netOutBps) : "--"
+    let diskRead = diskIORateAvailable ? compactMenuBarRate(diskReadBps) : "--"
+    let diskWrite = diskIORateAvailable ? compactMenuBarRate(diskWriteBps) : "--"
+    return DetailedMenuBarValues(
+        cpu: cpu, gpu: gpu, ram: ram, power: power,
+        netDown: netDown, netUp: netUp,
+        diskRead: diskRead, diskWrite: diskWrite)
+}
+
 // MARK: - One-line overview row text
 //
 // The overview Network/Power rows are single-line like Storage: normal

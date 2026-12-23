@@ -81,13 +81,13 @@ build output and a build never dirties the working tree.
 
 ## Notes
 
-- The menu bar shows CPU % (compact), or CPU % plus compact
-  download/upload rates with the per-second unit implicit
-  (`8% ↓542B ↑0B`, `8% ↓45.2M ↑340K`) when **Detailed Menu Bar
-  (Network)** is enabled in the options menu (right-click the status
-  item); unavailable rates
-  show `↓-- ↑--`, never a fabricated 0. Temperature and wattage live
-  in the overview/detail pages.
+- The menu bar shows **icon only** by default (`waveform.path.ecg`).
+  Enabling **Detailed Menu Bar** in the options menu (right-click the
+  status item) switches to a fixed-width 2-line readout showing
+  **CPU, GPU, RAM, Power, Network (↓/↑), and live Disk I/O (R/W)**;
+  unavailable readings show `--`, never a fabricated 0. Live disk I/O
+  is sampled on background ticks only while Detailed Menu Bar is active
+  (without polling NVMe SMART).
 - The headline power figure is **System power** from AppleSMC (`PSTR`,
   whole-system draw), selected by one shared presentation used by the
   overview and Power detail, so the wattage never switches source

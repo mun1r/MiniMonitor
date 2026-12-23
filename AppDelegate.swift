@@ -12,8 +12,8 @@ import UserNotifications
 // - `popoverSession` is bumped on every popover open/close and on sleep, so
 //   an async completion from a previous open can never write into the
 //   current dashboard or restart its timer.
-// - `includeDiskDetail` and `alertsSamplingFlag` are the flags
-//   crossed between the two threads (AtomicFlag).
+// - `includeDiskDetail`, `alertsSamplingFlag`, and `detailedMenuBarFlag`
+//   are the flags crossed between the two threads (AtomicFlag).
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     UNUserNotificationCenterDelegate {
@@ -32,12 +32,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private let includeDiskDetail = AtomicFlag()
     private static let detailedMenuBarKey = "detailedMenuBar"
     private static let alertsEnabledKey = "alertsEnabled"
-    /// Thin space between menu-bar metric groups: visibly tighter than a
-    /// regular space while keeping CPU/download/upload groups distinct.
-    /// The width sample uses the same separator.
-    private static let menuBarSeparator = "\u{2009}"
+    private static let iconOnlyMenuBarWidth: CGFloat = 26
+    private static let detailedMenuBarImageWidth: CGFloat = 198
+    private static let detailedMenuBarWidth: CGFloat = 206
 
     private var detailedMenuBar = false
+    private let detailedMenuBarFlag = AtomicFlag()
+    private var iconOnlyImage: NSImage?
+    private var lastDetailedValues: DetailedMenuBarValues?
     // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
     // are main-thread only; the sampler queue reads the atomic flag
     // to decide whether a background tick also refreshes the
@@ -56,7 +58,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private static let pageRestoreWindowSeconds: TimeInterval = 30
     private var lastClosedPage: DetailPage = .overview
     private var lastClosedAt: Date?
-    private var lastMenuTitle = ""
     /// Applied popover height held stable for the current page;
     /// refresh ticks may grow it, never shrink it (see
     /// stablePopoverHeight). Reset on page/structural changes.
@@ -74,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     override init() {
         super.init()
         detailedMenuBar = UserDefaults.standard.bool(forKey: Self.detailedMenuBarKey)
+        detailedMenuBarFlag.value = detailedMenuBar
         alertsEnabled = UserDefaults.standard.bool(forKey: Self.alertsEnabledKey)
         alertsSamplingFlag.value = alertsEnabled
     }
@@ -86,27 +88,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let image = Symbol.image(name: "waveform.path.ecg", size: 13, weight: .medium) {
+            image.isTemplate = true
+            iconOnlyImage = image
+        }
         if let button = statusItem.button {
-            if let image = Symbol.image(name: "waveform.path.ecg", size: 11, weight: .medium) {
-                image.isTemplate = true
-                button.image = image
-                button.imagePosition = .imageLeading
-                // Keep icon and title adjacent as one centered unit
-                // instead of pinning the icon to the bezel edge and
-                // spreading reserved-width slack between icon and text.
-                button.imageHugsTitle = true
-            }
-            button.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+            button.imagePosition = .imageOnly
+            button.title = ""
             button.alignment = .center
-            button.title = "N/A"
             button.toolTip = "MiniMonitor — click for system status, right-click for options"
             button.setAccessibilityLabel("MiniMonitor")
             button.setAccessibilityHelp("Opens the MiniMonitor popover. Right-click for options.")
-            button.setAccessibilityValue("CPU unavailable")
+            button.setAccessibilityValue("System status unavailable")
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            updateStatusItemLength()
+            applyMenuBarMode()
         }
 
         popover.behavior = .transient
@@ -342,9 +339,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 if self.includeDiskDetail.value || smartRefresh {
                     mm_monitor_sample_disk_detail(monitor, &snap)
                     smartFresh = true
+                } else if self.detailedMenuBarFlag.value {
+                    mm_monitor_sample_disk_io(monitor, &snap)
                 }
             } else {
                 mm_monitor_sample_light(monitor, false, thermal, &snap)
+                if self.detailedMenuBarFlag.value {
+                    mm_monitor_sample_disk_io(monitor, &snap)
+                }
             }
             let snapshot = snap
             let networkFresh = fullMode || slowRefresh
@@ -440,75 +442,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     // MARK: Menu bar title
 
-    /// Status-item width sized to typical values on this Mac. CPU
-    /// reserves two digits and each network rate a one-integer-digit
-    /// M value, so ordinary digit changes do not move neighbouring
-    /// menu-bar items without reserving loose width for a saturated
-    /// gigabit link in both directions. A wider real title (100%,
-    /// 45.2M, N/A) expands the item instead of truncating.
-    private func updateStatusItemLength(for title: String? = nil) {
+    /// Applies the fixed status-item width and image for the current
+    /// mode: compact icon-only (default) or 2-line detailed metrics.
+    private func applyMenuBarMode() {
         guard let button = statusItem.button else { return }
-        let font = button.font ?? .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        let sep = Self.menuBarSeparator
-        var sample = "99%"
+        button.title = ""
+        button.imagePosition = .imageOnly
         if detailedMenuBar {
-            sample += "\(sep)↓9.9M\(sep)↑9.9M"
-        }
-        var textWidth = sample.size(withAttributes: [.font: font]).width
-        if let title {
-            textWidth = max(textWidth, title.size(withAttributes: [.font: font]).width)
-        }
-        let imageWidth = button.image?.size.width ?? 0
-        // 4 pt covers the icon/title adjacency plus a small edge
-        // allowance; the previous 6 pt read as loose spacing.
-        let measuredLength = ceil(imageWidth + textWidth + 4)
-        // While the popover is anchored to this item, never shrink
-        // it back after a wider title expanded it: the anchor (and
-        // the whole popover) would jump on every such refresh.
-        let targetLength = CGFloat(stableStatusItemLength(
-            current: Double(statusItem.length),
-            measured: Double(measuredLength),
-            popoverOpen: isPopoverOpen || popover.isShown))
-        if statusItem.length != targetLength {
-            statusItem.length = targetLength
+            statusItem.length = Self.detailedMenuBarWidth
+            let placeholder = DetailedMenuBarValues(
+                cpu: "--", gpu: "--", ram: "--", power: "--",
+                netDown: "--", netUp: "--",
+                diskRead: "--", diskWrite: "--")
+            button.image = renderDetailedMenuBarImage(lastDetailedValues ?? placeholder)
+        } else {
+            statusItem.length = Self.iconOnlyMenuBarWidth
+            button.image = iconOnlyImage
         }
     }
 
+    /// 2-line, 4-column template image (CPU/GPU, RAM/PWR, Net ↓/↑,
+    /// live Disk R/W) for the Detailed Menu Bar. Template rendering
+    /// inherits macOS dark/light menu-bar tinting automatically and
+    /// keeps fixed column widths with zero horizontal jitter.
+    private func renderDetailedMenuBarImage(_ v: DetailedMenuBarValues) -> NSImage {
+        let size = NSSize(width: Self.detailedMenuBarImageWidth, height: 20)
+        let image = NSImage(size: size, flipped: true) { _ in
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 8, weight: .medium),
+                .foregroundColor: NSColor.black.withAlphaComponent(0.70),
+            ]
+            let valueAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold),
+                .foregroundColor: NSColor.black,
+            ]
+            func drawCell(label: String, value: String,
+                          labelX: CGFloat, valueRightX: CGFloat, y: CGFloat) {
+                (label as NSString).draw(at: NSPoint(x: labelX, y: y + 0.5),
+                                         withAttributes: labelAttrs)
+                let valNS = value as NSString
+                let valW = valNS.size(withAttributes: valueAttrs).width
+                valNS.draw(at: NSPoint(x: valueRightX - valW, y: y),
+                           withAttributes: valueAttrs)
+            }
+            // Top row: CPU, RAM, Network ↓, Disk Read
+            drawCell(label: "CPU", value: v.cpu,       labelX: 0,   valueRightX: 45,  y: 0)
+            drawCell(label: "RAM", value: v.ram,       labelX: 52,  valueRightX: 101, y: 0)
+            drawCell(label: "↓",   value: v.netDown,   labelX: 108, valueRightX: 149, y: 0)
+            drawCell(label: "R",   value: v.diskRead,  labelX: 156, valueRightX: 198, y: 0)
+            // Bottom row: GPU, Power, Network ↑, Disk Write
+            drawCell(label: "GPU", value: v.gpu,       labelX: 0,   valueRightX: 45,  y: 10)
+            drawCell(label: "PWR", value: v.power,     labelX: 52,  valueRightX: 101, y: 10)
+            drawCell(label: "↑",   value: v.netUp,     labelX: 108, valueRightX: 149, y: 10)
+            drawCell(label: "W",   value: v.diskWrite, labelX: 156, valueRightX: 198, y: 10)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     private func updateMenuBarTitle(with snapshot: MMMonitorSnapshot) {
-        var title = snapshot.cpuAvailable ? format("%.0f%%", snapshot.cpuUsage) : "N/A"
-        // Detailed mode adds compact download/upload rates (per-second
-        // unit implicit). Temperature and wattage live in the
-        // overview/detail pages. Rates show only when the sampler
-        // proves them; otherwise "--", never a fabricated 0.
-        let ratesAvailable = snapshot.networkAvailable
-            && snapshot.networkRateAvailable
+        let power = snapshot.powerPresentation
+        let netRatesOK = snapshot.networkAvailable && snapshot.networkRateAvailable
+        let diskRatesOK = snapshot.diskIOAvailable && snapshot.diskIORateAvailable
+
+        // VoiceOver always gets a concise spoken summary of system status.
+        var parts: [String] = [
+            snapshot.cpuAvailable ? format("CPU %.0f percent", snapshot.cpuUsage) : "CPU unavailable",
+            snapshot.gpuAvailable ? format("GPU %.0f percent", snapshot.gpuUsage) : "GPU unavailable",
+            snapshot.memoryAvailable ? format("Memory %.0f percent", snapshot.memoryPercent) : "Memory unavailable",
+            power.available ? format("%@ %.1f W", power.label, power.watts) : "Power unavailable",
+        ]
         if detailedMenuBar {
-            let sep = Self.menuBarSeparator
-            title += ratesAvailable
-                ? "\(sep)↓\(compactMenuBarRate(snapshot.netInBps))"
-                    + "\(sep)↑\(compactMenuBarRate(snapshot.netOutBps))"
-                : "\(sep)↓--\(sep)↑--"
+            parts.append(netRatesOK
+                ? "Network down \(formatRate(snapshot.netInBps)), up \(formatRate(snapshot.netOutBps))"
+                : "Network rate unavailable")
+            parts.append(diskRatesOK
+                ? "Disk read \(formatRate(snapshot.diskReadBps)), write \(formatRate(snapshot.diskWriteBps))"
+                : "Disk I/O rate unavailable")
         }
-        // VoiceOver gets the expanded meaning of the compact title,
-        // with full rate units; the visible title itself is unchanged.
-        var accessibilityValue = snapshot.cpuAvailable
-            ? format("CPU %.0f percent", snapshot.cpuUsage)
-            : "CPU unavailable"
-        if detailedMenuBar {
-            accessibilityValue += ratesAvailable
-                ? ", download \(formatRate(snapshot.netInBps))"
-                    + ", upload \(formatRate(snapshot.netOutBps))"
-                : ", network rate unavailable: "
-                    + networkUnavailableLabel(snapshot.networkUnavailableReason)
-        }
+        let accessibilityValue = parts.joined(separator: ", ")
         if accessibilityValue != lastStatusAccessibilityValue {
             lastStatusAccessibilityValue = accessibilityValue
             statusItem.button?.setAccessibilityValue(accessibilityValue)
         }
-        guard title != lastMenuTitle else { return }
-        lastMenuTitle = title
-        updateStatusItemLength(for: title)
-        statusItem.button?.title = title
+
+        guard detailedMenuBar else { return }
+        let values = detailedMenuBarValues(
+            cpuAvailable: snapshot.cpuAvailable, cpuUsage: snapshot.cpuUsage,
+            gpuAvailable: snapshot.gpuAvailable, gpuUsage: snapshot.gpuUsage,
+            memoryAvailable: snapshot.memoryAvailable, memoryPercent: snapshot.memoryPercent,
+            powerAvailable: power.available, powerWatts: power.watts,
+            networkRateAvailable: netRatesOK,
+            netInBps: snapshot.netInBps, netOutBps: snapshot.netOutBps,
+            diskIORateAvailable: diskRatesOK,
+            diskReadBps: snapshot.diskReadBps, diskWriteBps: snapshot.diskWriteBps)
+        guard values != lastDetailedValues else { return }
+        lastDetailedValues = values
+        statusItem.button?.image = renderDetailedMenuBarImage(values)
     }
 
     // MARK: Actions
@@ -532,8 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                          action: #selector(togglePopover(_:)), keyEquivalent: "")
-        let modeTitle = "Detailed Menu Bar (Network)"
-        let modeItem = menu.addItem(withTitle: modeTitle,
+        let modeItem = menu.addItem(withTitle: "Detailed Menu Bar",
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
         modeItem.state = detailedMenuBar ? .on : .off
         let alertsItem = menu.addItem(withTitle: "Alerts",
@@ -568,14 +598,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     @objc private func toggleMenuBarStyle() {
         detailedMenuBar.toggle()
+        detailedMenuBarFlag.value = detailedMenuBar
         UserDefaults.standard.set(detailedMenuBar, forKey: Self.detailedMenuBarKey)
-        lastMenuTitle = ""
-        updateStatusItemLength()
+        lastDetailedValues = nil
+        applyMenuBarMode()
         if let latestSnapshot = latestSnapshot {
             updateMenuBarTitle(with: latestSnapshot)
         }
         // No extra sample here: it would reset the CPU averaging window just
-        // to redraw the title. The regular timer refreshes it within 2s.
+        // to redraw the menu bar. The regular timer refreshes live disk I/O
+        // within 2s.
     }
 
     // MARK: Opt-in alerts
@@ -941,10 +973,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         isPopoverOpen = false
         stablePopoverHeightValue = 0
         stablePopoverPage = nil
-        // Release the status-item length held while the popover was
-        // anchored to it.
-        updateStatusItemLength(for: lastMenuTitle.isEmpty
-                               ? nil : lastMenuTitle)
         popoverSession += 1
         if suppressRestoreOnClose || isSleeping {
             lastClosedPage = .overview
