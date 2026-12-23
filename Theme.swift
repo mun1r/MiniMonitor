@@ -157,6 +157,21 @@ extension NSView {
     func setAccessibilityLabelIfChanged(_ label: String) {
         if accessibilityLabel() != label { setAccessibilityLabel(label) }
     }
+
+    /// Diff-guarded accessibility value, same getter-based pattern
+    /// as label/help above. Every value written in the app is a
+    /// String and no class overrides
+    /// `accessibilityValue()`/`setAccessibilityValue(_:)`, so the
+    /// read-back comparison is the guard (the Thermal rows already
+    /// relied on it); per-class value caches are unnecessary, and
+    /// a same-named class method cannot override this non-`@objc`
+    /// extension method. The status-item button keeps its own
+    /// cache in AppDelegate: NSButton read-back is unproven.
+    func setAccessibilityValueIfChanged(_ value: String) {
+        if accessibilityValue() as? String != value {
+            setAccessibilityValue(value)
+        }
+    }
 }
 
 extension NSImageView {

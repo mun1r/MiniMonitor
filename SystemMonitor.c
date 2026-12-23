@@ -894,13 +894,6 @@ MMSystemMonitor *mm_monitor_create(void) {
 
     m->host_port = mach_host_self();
 
-    int ncpu = 1;
-    size_t ncpu_sz = sizeof(ncpu);
-    if (sysctlbyname("hw.logicalcpu", &ncpu, &ncpu_sz, NULL, 0) != 0 || ncpu < 1) {
-        ncpu = (int)sysconf(_SC_NPROCESSORS_ONLN);
-        if (ncpu < 1) ncpu = 1;
-    }
-    m->snap.coreCount = ncpu;
     m->snap.memoryPressure = MMMemoryPressureUnknown;
     strncpy(m->snap.netInterface, "-", sizeof(m->snap.netInterface) - 1);
     strncpy(m->snap.netIPAddress, "-", sizeof(m->snap.netIPAddress) - 1);

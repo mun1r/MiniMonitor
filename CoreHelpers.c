@@ -56,41 +56,6 @@ void mm_history_push(double *arr, int *count, double value) {
     }
 }
 
-int mm_natural_cmp(const char *a, const char *b) {
-    if (!a || !b) return (a == b) ? 0 : (a ? 1 : -1);
-    int leading_zero_tiebreak = 0;
-    while (*a && *b) {
-        if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
-            const char *ea = a, *eb = b;
-            while (isdigit((unsigned char)*ea)) ea++;
-            while (isdigit((unsigned char)*eb)) eb++;
-            const char *na = a, *nb = b;
-            while (na < ea && *na == '0') na++;
-            while (nb < eb && *nb == '0') nb++;
-            size_t la = (size_t)(ea - na), lb = (size_t)(eb - nb);
-            // Compare digit runs by stripped length, then lexically:
-            // exact for arbitrarily long runs, unlike strtoull, which
-            // saturates and would call distinct huge numbers equal.
-            if (la != lb) return (la < lb) ? -1 : 1;
-            int digit_cmp = la > 0 ? strncmp(na, nb, la) : 0;
-            if (digit_cmp != 0) return (digit_cmp < 0) ? -1 : 1;
-            // Numerically equal: remember the spelling difference (fewer
-            // leading zeros first) but let later characters decide first.
-            if (leading_zero_tiebreak == 0 && (ea - a) != (eb - b)) {
-                leading_zero_tiebreak = (ea - a) < (eb - b) ? -1 : 1;
-            }
-            a = ea; b = eb;
-        } else {
-            int ca = tolower((unsigned char)*a);
-            int cb = tolower((unsigned char)*b);
-            if (ca != cb) return (ca < cb) ? -1 : 1;
-            a++; b++;
-        }
-    }
-    if (*a || *b) return *a ? 1 : -1;
-    return leading_zero_tiebreak;
-}
-
 static bool mm_has_suffix(const char *s, const char *suffix) {
     size_t sl = strlen(s), xl = strlen(suffix);
     return sl >= xl && strcmp(s + sl - xl, suffix) == 0;
