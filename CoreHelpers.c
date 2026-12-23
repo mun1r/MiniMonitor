@@ -448,11 +448,24 @@ void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
         }
     }
     if (!slot) {
-        if (cache->next < 0 || cache->next >= MM_INTERFACE_TYPE_CACHE_SIZE) {
-            cache->next = 0;
+        // Prefer an empty or expired slot; only evict a live entry
+        // when the cache is genuinely full, and then the one expiring
+        // soonest (short-TTL "Other" entries go before authoritative
+        // Ethernet/Wi-Fi/cellular ones). Round-robin eviction of live
+        // entries is what made >8 interfaces thrash the cache.
+        MMInterfaceTypeCacheEntry *victim = NULL;
+        for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE; i++) {
+            MMInterfaceTypeCacheEntry *entry = &cache->entries[i];
+            if (entry->type == MM_INTERFACE_TYPE_UNKNOWN ||
+                now_uptime >= entry->expires_uptime) {
+                slot = entry;
+                break;
+            }
+            if (!victim || entry->expires_uptime < victim->expires_uptime) {
+                victim = entry;
+            }
         }
-        slot = &cache->entries[cache->next];
-        cache->next = (cache->next + 1) % MM_INTERFACE_TYPE_CACHE_SIZE;
+        if (!slot) slot = victim;
     }
     memset(slot, 0, sizeof(*slot));
     strncpy(slot->name, bsd_name, sizeof(slot->name) - 1);
@@ -460,6 +473,16 @@ void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
     slot->type = (int)type;
     slot->authoritative = authoritative;
     slot->expires_uptime = now_uptime + ttl;
+}
+
+bool mm_interface_name_check_due(double last_checked_uptime,
+                                 double now_uptime) {
+    if (!isfinite(last_checked_uptime) || !isfinite(now_uptime)) return true;
+    // A backwards step (should not happen on the uptime clock) also
+    // revalidates rather than trusting a name from the future.
+    return now_uptime < last_checked_uptime ||
+           now_uptime - last_checked_uptime >=
+               MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS;
 }
 
 void mm_format_rate(double bps, char *buf, size_t len) {

@@ -333,17 +333,73 @@ static void test_interface_type_cache(void) {
     mm_interface_type_cache_invalidate(&cache);
     assert(!mm_interface_type_cache_lookup(&cache, "en1", 600.0, &type));
 
-    // Round-robin eviction bounds the cache at its fixed size.
-    char name[8];
-    for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE + 1; i++) {
+    // More than the old 8 slots must coexist: a Mac with >8 up
+    // non-physical interfaces (awdl/llw/bridge/utun/anpi/...) used to
+    // evict them from each other every tick, and each miss re-ran a
+    // full SCNetworkInterfaceCopyAll(). 40 mixed entries all stay.
+    mm_interface_type_cache_invalidate(&cache);
+    char name[16];
+    for (int i = 0; i < 40; i++) {
+        snprintf(name, sizeof(name), "if%d", i);
+        mm_interface_type_cache_store(
+            &cache, name,
+            i % 3 == 0 ? MM_INTERFACE_TYPE_OTHER
+                       : MM_INTERFACE_TYPE_ETHERNET,
+            true, 700.0);
+    }
+    for (int i = 0; i < 40; i++) {
+        snprintf(name, sizeof(name), "if%d", i);
+        assert(mm_interface_type_cache_lookup(&cache, name, 700.0, &type));
+    }
+
+    // Eviction bounds the cache at its fixed size and takes the
+    // soonest-expiring entry first, so short-TTL Other entries go
+    // before authoritative ones.
+    mm_interface_type_cache_invalidate(&cache);
+    for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE; i++) {
         snprintf(name, sizeof(name), "en%d", i);
         mm_interface_type_cache_store(&cache, name,
-                                      MM_INTERFACE_TYPE_ETHERNET, true, 700.0);
+                                      MM_INTERFACE_TYPE_ETHERNET, true, 800.0);
     }
-    assert(!mm_interface_type_cache_lookup(&cache, "en0", 700.0, &type));
-    snprintf(name, sizeof(name), "en%d", MM_INTERFACE_TYPE_CACHE_SIZE);
-    assert(mm_interface_type_cache_lookup(&cache, name, 700.0, &type));
+    mm_interface_type_cache_store(&cache, "awdl0", MM_INTERFACE_TYPE_OTHER,
+                                  true, 800.0);
+    assert(!mm_interface_type_cache_lookup(&cache, "en0", 800.0, &type));
+    assert(mm_interface_type_cache_lookup(&cache, "awdl0", 800.0, &type));
+    assert(type == MM_INTERFACE_TYPE_OTHER);
+    mm_interface_type_cache_store(&cache, "en100",
+                                  MM_INTERFACE_TYPE_ETHERNET, true, 800.0);
+    assert(!mm_interface_type_cache_lookup(&cache, "awdl0", 800.0, &type));
+    assert(mm_interface_type_cache_lookup(&cache, "en100", 800.0, &type));
+
+    // An expired slot is reused before any live entry is evicted.
+    mm_interface_type_cache_invalidate(&cache);
+    for (int i = 0; i < MM_INTERFACE_TYPE_CACHE_SIZE; i++) {
+        snprintf(name, sizeof(name), "en%d", i);
+        mm_interface_type_cache_store(
+            &cache, name,
+            i == 0 ? MM_INTERFACE_TYPE_OTHER : MM_INTERFACE_TYPE_ETHERNET,
+            true, 900.0);
+    }
+    double after_other_ttl = 900.0 + MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS;
+    mm_interface_type_cache_store(&cache, "utun3", MM_INTERFACE_TYPE_OTHER,
+                                  true, after_other_ttl);
+    assert(mm_interface_type_cache_lookup(&cache, "en1", after_other_ttl,
+                                          &type));
     assert(type == MM_INTERFACE_TYPE_ETHERNET);
+    assert(mm_interface_type_cache_lookup(&cache, "utun3", after_other_ttl,
+                                          &type));
+
+    // Index->name revalidation cadence: fresh names are trusted,
+    // stale/backwards/invalid timestamps re-resolve.
+    assert(!mm_interface_name_check_due(1000.0, 1000.0));
+    assert(!mm_interface_name_check_due(
+        1000.0, 1000.0 + MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS - 0.001));
+    assert(mm_interface_name_check_due(
+        1000.0, 1000.0 + MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS));
+    assert(mm_interface_name_check_due(1000.0, 999.0));
+    assert(mm_interface_name_check_due(-1000.0, 1000.0));
+    assert(mm_interface_name_check_due(NAN, 1000.0));
+    assert(mm_interface_name_check_due(1000.0, NAN));
 }
 
 static void test_history_push(void) {

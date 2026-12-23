@@ -372,7 +372,12 @@ void mm_setup_retry_force_due(MMSetupRetryState *state);
 // SystemConfiguration entry is ready is reclassified promptly instead
 // of being locked to Other until relaunch, and a BSD name reused by a
 // different adapter is revalidated. Wake invalidates the whole cache.
-#define MM_INTERFACE_TYPE_CACHE_SIZE        8
+// The cache must hold every tracked interface (MM_MAX_NET_IFACES in
+// SystemMonitor.c): at 8 slots, the >8 up non-physical interfaces on
+// Khan's Mac (awdl/llw/bridge/utun/anpi/...) evicted each other every
+// 2 s tick and each miss re-ran a full SCNetworkInterfaceCopyAll(),
+// which a process sample showed dominating background CPU.
+#define MM_INTERFACE_TYPE_CACHE_SIZE        64
 #define MM_INTERFACE_TYPE_POSITIVE_TTL_SECONDS 300.0
 #define MM_INTERFACE_TYPE_FALLBACK_TTL_SECONDS 15.0
 
@@ -410,6 +415,15 @@ void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
                                    const char *bsd_name,
                                    MMNetInterfaceType type,
                                    bool authoritative, double now_uptime);
+
+// Interface index->name validation cadence (pure logic, unit-tested).
+// The sampler caches each tracked interface's BSD name and only
+// re-resolves it with if_indextoname() on this cadence (and on wake),
+// so index reuse by a different interface is still caught promptly
+// without a lookup per interface per 2 s tick.
+#define MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS 15.0
+bool mm_interface_name_check_due(double last_checked_uptime,
+                                 double now_uptime);
 
 // UX state timing (pure logic, unit-tested). Timestamps are wall-clock
 // seconds supplied by Swift (Date.timeIntervalSince1970), so a long sleep
