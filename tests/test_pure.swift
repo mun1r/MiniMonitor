@@ -484,7 +484,9 @@ enum PureTests {
                 netOutBps: 1.5 * 1_073_741_824,
                 diskIORateAvailable: true,
                 diskReadBps: 1_073_741_824 * 0.95 - 1,
-                diskWriteBps: 972.8 * 1_048_576)
+                // 972.8 MiB exactly is the 0.95 GiB promotion
+                // threshold, so the widest M value is 1 below it.
+                diskWriteBps: 1_073_741_824 * 0.95 - 1)
               == DetailedMenuBarValues(
                     cpu: "100%", gpu: "100%", ram: "100%",
                     powerLabel: "SYS", power: "65.0W",
