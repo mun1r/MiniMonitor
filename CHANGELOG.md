@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Consistency cleanup, no behavior change beyond unavailable
+  Power placeholders keeping their unit (`-- W` / `-- RPM`,
+  matching the initial labels, overview, and `-- °C`): REWRITE
+  now documents opt-in Alerts and no longer mentions the
+  removed processes drawer, the misleading "thermal/memory
+  only" light-sample comments now describe the actual rates +
+  periodic-sensor sample, the background-CPU entry below moved
+  from the 0.5.0 section to Unreleased (it merged after that
+  release date), dead `mm_natural_cmp` and the never-read
+  snapshot `coreCount` field are removed, manual
+  accessibility label/value guards use the shared diff-guarded
+  helpers, and the accessibility-value helper joins label/help
+  as one getter-based `NSView` extension (per-class value
+  caches removed; the status-item button keeps its cache
+  because NSButton read-back is unproven).
+
+- Fixed high background CPU with the popover closed (~3.3% of one
+  core measured with `top`; a process sample showed 554 of 649
+  sampler samples inside `SCNetworkInterfaceCopyAll()`). The
+  interface-type cache held only 8 entries, so the more than 8 up
+  non-physical interfaces (awdl/llw/bridge/utun/anpi/...) evicted
+  each other every 2 s tick and every miss re-enumerated all
+  interfaces. The cache now holds 64 entries, one enumeration
+  classifies every interface into the cache at once, eviction takes
+  expired/soonest-expiring entries first, and index-to-name lookups
+  are revalidated on a 15 s cadence (and after wake) instead of
+  every tick. TTLs are unchanged (authoritative 5 min, fallback/
+  Other 15 s), so a late USB/Thunderbolt Ethernet is still detected
+  within the same bound.
+
 - Fixed the focus window shifting when hovering elements inside
   the popover. Khan confirmed tooltip-bearing popover elements
   are the trigger: Back, Activity Monitor, Quit, and Speed test
@@ -37,20 +67,6 @@
   every 15 s (4 s while an address is missing).
 
 ## 0.5.0 (build 12) — 2026-12-23
-
-- Fixed high background CPU with the popover closed (~3.3% of one
-  core measured with `top`; a process sample showed 554 of 649
-  sampler samples inside `SCNetworkInterfaceCopyAll()`). The
-  interface-type cache held only 8 entries, so the more than 8 up
-  non-physical interfaces (awdl/llw/bridge/utun/anpi/...) evicted
-  each other every 2 s tick and every miss re-enumerated all
-  interfaces. The cache now holds 64 entries, one enumeration
-  classifies every interface into the cache at once, eviction takes
-  expired/soonest-expiring entries first, and index-to-name lookups
-  are revalidated on a 15 s cadence (and after wake) instead of
-  every tick. TTLs are unchanged (authoritative 5 min, fallback/
-  Other 15 s), so a late USB/Thunderbolt Ethernet is still detected
-  within the same bound.
 
 - Removed the gear button from the popover header. Its menu
   never opened on the first click after the popover opened

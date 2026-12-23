@@ -43,7 +43,6 @@ final class SparklineView: NSView {
 
     private var points: [Double] = []
     private var pointColors: [NSColor] = []
-    private var lastAccessibilityValue: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -81,9 +80,7 @@ final class SparklineView: NSView {
         } else {
             value = "N/A"
         }
-        guard value != lastAccessibilityValue else { return }
-        lastAccessibilityValue = value
-        setAccessibilityValue(value)
+        setAccessibilityValueIfChanged(value)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -407,7 +404,8 @@ final class HairlineView: NSView {
 // MARK: - Dual-series sparkline (Network ↓/↑ & Disk Read/Write)
 
 final class DualSparklineView: NSView {
-    static let historyLength = 60
+    /// Same 60-point history as SparklineView; one Swift source.
+    static let historyLength = SparklineView.historyLength
 
     var primaryColor: NSColor = Theme.cpu {
         didSet { if primaryColor !== oldValue { needsDisplay = true } }
@@ -436,7 +434,6 @@ final class DualSparklineView: NSView {
 
     private var primaryPoints: [Double] = []
     private var secondaryPoints: [Double] = []
-    private var lastAccessibilityValue: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -487,9 +484,7 @@ final class DualSparklineView: NSView {
             $0.isFinite ? formatRate($0) : nil
         } ?? "N/A"
         let value = "\(primaryLabel) \(latestPrimary), \(secondaryLabel) \(latestSecondary)"
-        guard value != lastAccessibilityValue else { return }
-        lastAccessibilityValue = value
-        setAccessibilityValue(value)
+        setAccessibilityValueIfChanged(value)
     }
 
     override func viewDidChangeEffectiveAppearance() {

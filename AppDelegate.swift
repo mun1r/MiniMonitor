@@ -136,9 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 if let snapshot {
                     self.latestSnapshot = snapshot
                     self.updateMenuBarTitle(with: snapshot)
-                    // Light sample: thermal/memory only; disk,
-                    // network, and SMART baselines wait for a
-                    // fresh sample instead of acting on stale data.
+                    // Light sample: CPU/GPU/memory/network rates
+                    // plus periodic temperature/fan/power, but no
+                    // fresh disk/SMART or IP/configd lookup, so
+                    // those alert baselines wait for a fresh sample
+                    // instead of acting on stale data.
                     self.evaluateAlerts(with: snapshot,
                                         networkFresh: false,
                                         diskFresh: false,
@@ -256,8 +258,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 self.latestSnapshot = snapshot
                 self.updateMenuBarTitle(with: snapshot)
                 // A wake sample with the popover open is a full
-                // sample; closed, it is light (thermal/memory
-                // only). The engine's debounce, cleared at sleep,
+                // sample; closed, it is light (rates + periodic
+                // sensors, no fresh disk/SMART/IP). The engine's
+                // debounce, cleared at sleep,
                 // keeps wake interface flaps from alerting.
                 self.evaluateAlerts(with: snapshot,
                                     networkFresh: open,
@@ -797,7 +800,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     /// Sample on the sampler queue, then apply the snapshot on the main
     /// queue if this popover session is still the current one. `sample`
-    /// returns nil to skip the refresh (e.g. its page/drawer was closed
+    /// returns nil to skip the refresh (e.g. its page was closed
     /// again before the sample ran); `Extra` carries any side result the
     /// refresh needs (the net-warmup flag on open).
     private func sampleAndRefresh<Extra>(

@@ -426,26 +426,6 @@ static void test_history_push(void) {
     mm_history_push(buf, NULL, 3.0);
 }
 
-static void test_natural_cmp(void) {
-    assert(mm_natural_cmp("tdie2", "tdie10") < 0);
-    assert(mm_natural_cmp("tdie10", "tdie2") > 0);
-    assert(mm_natural_cmp("PMU tdie1", "pmu tdie1") == 0);
-    // Leading zeros: numeric value decides, spelling is only a
-    // deterministic tiebreak after later characters compare equal.
-    assert(mm_natural_cmp("a01b", "a1c") < 0);
-    assert(mm_natural_cmp("a1", "a01") < 0);
-    assert(mm_natural_cmp("a01", "a1") > 0);
-    assert(mm_natural_cmp("a0", "a00") < 0);
-    // Digit runs longer than uint64 compare exactly, never saturate
-    // into a false equality.
-    assert(mm_natural_cmp("x99999999999999999999998",
-                          "x99999999999999999999999") < 0);
-    assert(mm_natural_cmp("x100000000000000000000000",
-                          "x99999999999999999999999") > 0);
-    assert(mm_natural_cmp("x000100000000000000000000000",
-                          "x99999999999999999999999") > 0);
-}
-
 static void test_formatters_and_labels(void) {
     char buf[64];
     mm_format_rate(-5.0, buf, sizeof(buf));
@@ -546,9 +526,6 @@ static void test_edge_cases(void) {
     mm_format_rate(NAN, buf, sizeof(buf));
     assert(strcmp(buf, "0 B/s") == 0);
     assert(mm_energy_unit_scale("kJ") < 0.0);
-    assert(mm_natural_cmp(NULL, NULL) == 0);
-    assert(mm_natural_cmp(NULL, "a") < 0);
-    assert(mm_natural_cmp("a", NULL) > 0);
     // Wi-Fi label boundaries are inclusive.
     assert(strcmp(mm_wifi_quality_label(true, true, -50), "Excellent") == 0);
     assert(strcmp(mm_wifi_quality_label(true, true, -65), "Good") == 0);
@@ -1232,7 +1209,6 @@ int main(void) {
     test_setup_retry_state();
     test_interface_type_cache();
     test_history_push();
-    test_natural_cmp();
     test_formatters_and_labels();
     test_speed_test_throughput();
     test_clamp();

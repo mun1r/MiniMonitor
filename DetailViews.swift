@@ -549,7 +549,6 @@ final class CopyIPControl: NSView {
 
     private let iconView: NSImageView
     private var feedbackMinLabelWidth: NSLayoutConstraint?
-    private var lastAccessibilityValue: String?
 
     override init(frame frameRect: NSRect) {
         label = makeLabel(
@@ -634,14 +633,6 @@ final class CopyIPControl: NSView {
         }
         onPress()
         return true
-    }
-
-    /// Refresh ticks must not rewrite unchanged accessibility
-    /// strings under the cursor; only real changes are written.
-    func setAccessibilityValueIfChanged(_ value: String) {
-        guard value != lastAccessibilityValue else { return }
-        lastAccessibilityValue = value
-        setAccessibilityValue(value)
     }
 
     /// Feedback swaps the glyph (checkmark / warning triangle,
@@ -1334,9 +1325,7 @@ final class NetworkDetailView: NSView {
         // help, never a tooltip: popover tooltips shift focus.
         speedResultLabel.setAccessibilityHelpIfChanged(detail)
         let spoken = message.replacingOccurrences(of: "\n", with: ", ")
-        if speedResultLabel.accessibilityLabel() != spoken {
-            speedResultLabel.setAccessibilityLabel(spoken)
-        }
+        speedResultLabel.setAccessibilityLabelIfChanged(spoken)
         if textChanged { onLayoutChanged?() }
     }
 
@@ -1928,9 +1917,7 @@ final class PowerDetailView: NSView {
             + ", color shows thermal pressure "
             + "when each point was sampled, currently "
             + Theme.thermalStatus(thermalState).label
-        if powerChart.accessibilityLabel() != powerChartLabel {
-            powerChart.setAccessibilityLabel(powerChartLabel)
-        }
+        powerChart.setAccessibilityLabelIfChanged(powerChartLabel)
         let thermalStates = m.powerThermalStates
         if thermalStates != cachedThermalStates {
             cachedThermalStates = thermalStates
@@ -1949,21 +1936,21 @@ final class PowerDetailView: NSView {
         breakdownTitleLabel.setAccessibilityHelpIfChanged(m.hasSoCBreakdown ? nil
             : "Missing components are unavailable, never shown as 0 W")
         socTotalLabel.setText(m.hasSoCPackagePower
-            ? format("%.2f W", m.socPackagePowerW) : "--")
+            ? format("%.2f W", m.socPackagePowerW) : "-- W")
         cpuPowerLabel.setText(m.hasCPUPower
-            ? format("%.2f W", m.cpuPowerW) : "--")
+            ? format("%.2f W", m.cpuPowerW) : "-- W")
         gpuPowerLabel.setText(m.hasGPUPower
-            ? format("%.2f W", m.gpuPowerW) : "--")
+            ? format("%.2f W", m.gpuPowerW) : "-- W")
         anePowerLabel.setText(m.hasANEPower
-            ? format("%.2f W", m.anePowerW) : "--")
+            ? format("%.2f W", m.anePowerW) : "-- W")
         dramPowerLabel.setText(m.hasDRAMPower
-            ? format("%.2f W", m.dramPowerW) : "--")
+            ? format("%.2f W", m.dramPowerW) : "-- W")
         let otherW = m.hasSoCBreakdown
             ? socOtherPowerW(packageW: m.socPackagePowerW,
                              cpuW: m.cpuPowerW, gpuW: m.gpuPowerW,
                              aneW: m.anePowerW, dramW: m.dramPowerW)
             : nil
-        otherPowerLabel.setText(otherW.map { format("%.2f W", $0) } ?? "--")
+        otherPowerLabel.setText(otherW.map { format("%.2f W", $0) } ?? "-- W")
 
         adapterSublabel.setText(m.adapterPowerLabel)
         adapterValueLabel.setAccessibilityHelpIfChanged(m.hasAdapterPower ? nil
@@ -1972,7 +1959,7 @@ final class PowerDetailView: NSView {
         if m.hasAdapterPower {
             adapterValueLabel.setText(format("%.1f W", m.adapterPowerW))
         } else {
-            adapterValueLabel.setText("--")
+            adapterValueLabel.setText("-- W")
         }
 
         // Honest one-line temperature rows: smoothed cluster
@@ -1989,9 +1976,7 @@ final class PowerDetailView: NSView {
             detailLabel.setText(detail.visible)
             detailLabel.setAccessibilityHelpIfChanged(detail.spoken)
             let spokenValue = "\(value), \(detail.spoken)"
-            if row.accessibilityValue() as? String != spokenValue {
-                row.setAccessibilityValue(spokenValue)
-            }
+            row.setAccessibilityValueIfChanged(spokenValue)
             row.setAccessibilityHelpIfChanged(definition)
         }
         func hotspotDetail(_ reading: MMTempReading,
@@ -2070,7 +2055,7 @@ final class PowerDetailView: NSView {
                                   : format("%.0f RPM", m.fanRPM))
             fanValueLabel.setAccessibilityHelpIfChanged(nil)
         } else {
-            fanValueLabel.setText("--")
+            fanValueLabel.setText("-- RPM")
             fanValueLabel.setAccessibilityHelpIfChanged("Fan reading unavailable")
         }
 

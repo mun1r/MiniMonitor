@@ -840,8 +840,6 @@ class PressableView: NSView {
     private var hoverArea: NSTrackingArea?
     private var isHovering = false
     private var isPressed = false
-    private var lastAccessibilityValue: String?
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         // Manual ring in draw(_:), gated by keyboard modality. AppKit's
@@ -861,12 +859,6 @@ class PressableView: NSView {
 
     override var acceptsFirstResponder: Bool {
         isPressEnabled && !isHiddenOrHasHiddenAncestor
-    }
-
-    func setAccessibilityValueIfChanged(_ value: String) {
-        guard value != lastAccessibilityValue else { return }
-        lastAccessibilityValue = value
-        setAccessibilityValue(value)
     }
 
     @discardableResult

@@ -40,8 +40,6 @@ typedef struct {
 
 /// Flat, self-contained snapshot passed by value from background .utility queue to UI.
 typedef struct {
-    int    coreCount;
-
     // CPU
     bool   cpuAvailable;
     double cpuUsage;
@@ -249,7 +247,6 @@ void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_sn
 // Pure platform-independent helpers (shared with unit tests)
 double mm_clamp(double v, double lo, double hi);
 void mm_history_push(double *arr, int *count, double value);
-int mm_natural_cmp(const char *a, const char *b);
 // Joules per unit, or -1 for an unknown/absent unit label: an unknown
 // scale is never guessed (it could be off by orders of magnitude).
 double mm_energy_unit_scale(const char *unit);
