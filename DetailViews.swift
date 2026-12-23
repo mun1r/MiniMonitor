@@ -550,7 +550,6 @@ final class CopyIPControl: NSView {
     private let iconView: NSImageView
     private var feedbackMinLabelWidth: NSLayoutConstraint?
     private var lastAccessibilityValue: String?
-    private var lastAccessibilityHelp: String?
 
     override init(frame frameRect: NSRect) {
         label = makeLabel(
@@ -643,12 +642,6 @@ final class CopyIPControl: NSView {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
         setAccessibilityValue(value)
-    }
-
-    func setAccessibilityHelpIfChanged(_ help: String?) {
-        guard help != lastAccessibilityHelp else { return }
-        lastAccessibilityHelp = help
-        setAccessibilityHelp(help)
     }
 
     /// Feedback swaps the glyph (checkmark / warning triangle,

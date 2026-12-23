@@ -144,7 +144,12 @@ extension NSView {
     /// status item tooltip is the one exception, per Khan's
     /// observation that only popover tooltips shift focus. Do not
     /// add a tooltip inside the popover without re-testing hover
-    /// focus on Khan's Mac.
+    /// focus on Khan's Mac. No class overrides
+    /// `accessibilityHelp()`/`setAccessibilityHelp(_:)` and this
+    /// helper is the only writer, so comparing against the getter
+    /// is the diff guard; per-class help caches are unnecessary
+    /// (and a same-named class method cannot override this
+    /// non-`@objc` extension method).
     func setAccessibilityHelpIfChanged(_ help: String?) {
         if accessibilityHelp() != help { setAccessibilityHelp(help) }
     }

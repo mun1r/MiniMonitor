@@ -841,7 +841,6 @@ class PressableView: NSView {
     private var isHovering = false
     private var isPressed = false
     private var lastAccessibilityValue: String?
-    private var lastAccessibilityHelp: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -868,12 +867,6 @@ class PressableView: NSView {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
         setAccessibilityValue(value)
-    }
-
-    func setAccessibilityHelpIfChanged(_ help: String?) {
-        guard help != lastAccessibilityHelp else { return }
-        lastAccessibilityHelp = help
-        setAccessibilityHelp(help)
     }
 
     @discardableResult
