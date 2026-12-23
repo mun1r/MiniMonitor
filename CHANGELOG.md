@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Menu-bar follow-up fixes: the Detailed power column now reads
+  `SYS`/`SOC` after its source (`PWR` when unavailable) instead of
+  an unlabeled `PWR`; toggling Detailed on shows `--` for Disk
+  until the next regular tick samples disk I/O, instead of briefly
+  rendering a stale rate from the previous snapshot (still no extra
+  sample, so the CPU averaging window is untouched); Detailed
+  column labels use full alpha under Increase Contrast and
+  re-render live when that option changes; if the compact SF
+  Symbol fails to load, the status item falls back to an `MM` text
+  title instead of an empty slot; the icon-only slot is now the
+  symbol's own width plus 2 pt padding per side instead of a
+  fixed 26 pt, so compact spacing is tighter without shrinking
+  the icon. Formatter tests now cover
+  extreme (100%, 65.0W, 972.8M) and mixed-availability values.
+
+- Menu bar redesign: compact mode is now icon-only
+  (`waveform.path.ecg`, no CPU % title), and Detailed Menu
+  Bar is a fixed-width (206 pt) 2-line, 4-column readout of CPU,
+  GPU, RAM, Power, Network download/upload, and live Disk I/O
+  read/write, replacing the earlier compact CPU % and detailed
+  CPU + download/upload titles. Unavailable readings show `--`,
+  never a fabricated 0; live disk I/O is sampled on background
+  ticks only while Detailed is active (no NVMe SMART polling),
+  and the saved `detailedMenuBar` preference carries over.
+  Measured on Khan's Mac with the popover closed, Detailed on
+  costs ~0.79 CPU-seconds/minute (~1.3% of one core) versus ~0.35
+  (~0.6%) icon-only.
+
 - Consistency cleanup, no behavior change beyond unavailable
   Power placeholders keeping their unit (`-- W` / `-- RPM`,
   matching the initial labels, overview, and `-- °C`): REWRITE

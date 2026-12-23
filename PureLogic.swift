@@ -504,6 +504,20 @@ func compactMenuBarRate(_ bytesPerSecond: Double) -> String {
     return format("%.0fB", bytesPerSecond)
 }
 
+/// Icon-only status-item width: the symbol's own width rounded up
+/// plus 2 pt of padding per side, instead of a fixed 26 pt slot
+/// that left visibly loose spacing around a 13 pt symbol. A wider
+/// symbol widens the slot rather than clipping; an unknown width
+/// (symbol failed to load, text fallback) keeps the old 26 pt.
+/// The symbol is created once at launch, so the width is constant
+/// across ticks: no jitter, stable popover anchor.
+func iconOnlyMenuBarWidth(symbolWidth: Double?) -> Double {
+    guard let symbolWidth, symbolWidth.isFinite, symbolWidth > 0 else {
+        return 26
+    }
+    return ceil(symbolWidth) + 4
+}
+
 /// Formatted values for the 2-line Detailed Menu Bar (CPU, GPU, RAM,
 /// Power, Network ↓/↑, live Disk R/W). Unavailable readings stay "--",
 /// never fabricated zeros.
@@ -511,6 +525,9 @@ struct DetailedMenuBarValues: Equatable {
     let cpu: String
     let gpu: String
     let ram: String
+    /// "SYS" / "SOC" following the power source, "PWR" when the
+    /// source is unavailable or unknown; same 3-character width.
+    let powerLabel: String
     let power: String
     let netDown: String
     let netUp: String
@@ -521,7 +538,8 @@ struct DetailedMenuBarValues: Equatable {
 func detailedMenuBarValues(cpuAvailable: Bool, cpuUsage: Double,
                            gpuAvailable: Bool, gpuUsage: Double,
                            memoryAvailable: Bool, memoryPercent: Double,
-                           powerAvailable: Bool, powerWatts: Double,
+                           powerAvailable: Bool, powerSourceLabel: String,
+                           powerWatts: Double,
                            networkRateAvailable: Bool,
                            netInBps: Double, netOutBps: Double,
                            diskIORateAvailable: Bool,
@@ -533,14 +551,23 @@ func detailedMenuBarValues(cpuAvailable: Bool, cpuUsage: Double,
         ? format("%.0f%%", gpuUsage) : "--"
     let ram = memoryAvailable && memoryPercent.isFinite
         ? format("%.0f%%", memoryPercent) : "--"
-    let power = powerAvailable && powerWatts.isFinite && powerWatts >= 0
-        ? format("%.1fW", powerWatts) : "--"
+    let powerOK = powerAvailable && powerWatts.isFinite && powerWatts >= 0
+    let power = powerOK ? format("%.1fW", powerWatts) : "--"
+    let powerLabel: String
+    if powerOK, powerSourceLabel == "System" {
+        powerLabel = "SYS"
+    } else if powerOK, powerSourceLabel == "SoC" {
+        powerLabel = "SOC"
+    } else {
+        powerLabel = "PWR"
+    }
     let netDown = networkRateAvailable ? compactMenuBarRate(netInBps) : "--"
     let netUp = networkRateAvailable ? compactMenuBarRate(netOutBps) : "--"
     let diskRead = diskIORateAvailable ? compactMenuBarRate(diskReadBps) : "--"
     let diskWrite = diskIORateAvailable ? compactMenuBarRate(diskWriteBps) : "--"
     return DetailedMenuBarValues(
-        cpu: cpu, gpu: gpu, ram: ram, power: power,
+        cpu: cpu, gpu: gpu, ram: ram,
+        powerLabel: powerLabel, power: power,
         netDown: netDown, netUp: netUp,
         diskRead: diskRead, diskWrite: diskWrite)
 }
