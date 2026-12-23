@@ -526,8 +526,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     /// The one options menu, shared by the status item's
-    /// right-click and the popover header's gear button so both
-    /// affordances always offer identical items and state.
+    /// right-click and the popover header's gear button. Items and
+    /// state are the same, except "Open MiniMonitor" is omitted
+    /// while the popover is already open (the gear path), where it
+    /// would only close the popover it was opened from.
     func showOptionsMenu(anchoredTo anchor: NSView) {
         let menu = NSMenu()
         if !popover.isShown {
@@ -563,9 +565,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         _ = menu.addItem(withTitle: "Quit MiniMonitor",
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
-        menu.popUp(positioning: nil,
-                   at: NSPoint(x: 0, y: anchor.bounds.height + 4),
-                   in: anchor)
+        // Open on the next runloop turn, not inside the mouseUp
+        // dispatch that triggered the action. The first gear click
+        // after the popover opens is also the click that activates
+        // the app / makes the popover key (cooperative activation:
+        // NSApp.activate() at show time does not guarantee it), and
+        // a menu whose tracking starts mid-activation is cancelled
+        // immediately -- the menu flashed and vanished, while the
+        // second click, with the app already active, worked. One
+        // runloop turn lets activation settle first; this is an
+        // event-cycle deferral, not a timed delay. Keyboard and
+        // VoiceOver activation take the same path harmlessly.
+        DispatchQueue.main.async { [weak self] in
+            // The anchor can leave its window before this runs if
+            // the popover closed in the same turn; a menu anchored
+            // to a detached view has nowhere sensible to appear.
+            guard self != nil, anchor.window != nil else { return }
+            menu.popUp(positioning: nil,
+                       at: NSPoint(x: 0, y: anchor.bounds.height + 4),
+                       in: anchor)
+        }
     }
 
     @objc private func toggleMenuBarStyle() {
