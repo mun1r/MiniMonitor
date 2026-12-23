@@ -525,15 +525,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
-    /// The one options menu, shared by the status item's
-    /// right-click and the popover header's gear button so both
-    /// affordances always offer identical items and state.
+    /// The options menu, opened by right-clicking the status
+    /// item (the popover is closed first, so "Open MiniMonitor"
+    /// always applies).
     func showOptionsMenu(anchoredTo anchor: NSView) {
         let menu = NSMenu()
-        if !popover.isShown {
-            _ = menu.addItem(withTitle: "Open MiniMonitor",
-                             action: #selector(togglePopover(_:)), keyEquivalent: "")
-        }
+        _ = menu.addItem(withTitle: "Open MiniMonitor",
+                         action: #selector(togglePopover(_:)), keyEquivalent: "")
         let modeTitle = "Detailed Menu Bar (Network)"
         let modeItem = menu.addItem(withTitle: modeTitle,
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
@@ -858,9 +856,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let viewController = DashboardViewController()
         viewController.onOpenActivityMonitor = { [weak self] in
             self?.openActivityMonitor()
-        }
-        viewController.onOpenOptionsMenu = { [weak self] anchor in
-            self?.showOptionsMenu(anchoredTo: anchor)
         }
         viewController.onLayoutChanged = { [weak self] in
             // Page changes and speed-test row height changes are

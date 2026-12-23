@@ -4,9 +4,6 @@ import AppKit
 
 final class DashboardViewController: NSViewController {
     var onOpenActivityMonitor: (() -> Void)?
-    /// Opens the same options menu as right-clicking the status
-    /// item, anchored to the header gear button.
-    var onOpenOptionsMenu: ((NSView) -> Void)?
     var onPageChanged: ((DetailPage) -> Void)?
     var onLayoutChanged: (() -> Void)?
 
@@ -23,7 +20,6 @@ final class DashboardViewController: NSViewController {
     private var detailHeaderLeft: NSStackView!
     private var detailTitleLabel: NSTextField!
     private var backButton: HoverButton!
-    private var optionsButton: HoverButton!
     private var systemSection: ClickableSectionView!
     private var networkSection: ClickableSectionView!
     private var storageSection: ClickableSectionView!
@@ -154,27 +150,7 @@ final class DashboardViewController: NSViewController {
                                      orientation: .horizontal, alignment: .centerY, spacing: 8)
         detailHeaderLeft.isHidden = true
 
-        // Visible options affordance: the same menu as the status
-        // item's right-click, discoverable without knowing the
-        // gesture. Same HoverButton pill family as Back/footer;
-        // compact padding keeps the header height (and therefore
-        // the popover height) on its existing rhythm.
-        optionsButton = HoverButton(
-            title: "",
-            image: Symbol.image(name: "gearshape", size: 12.5, weight: .medium) ?? NSImage(),
-            target: self,
-            action: #selector(optionsClicked))
-        optionsButton.isBordered = false
-        optionsButton.imagePosition = .imageOnly
-        optionsButton.horizontalPadding = 6
-        optionsButton.verticalPadding = 2
-        optionsButton.contentTintColor = .labelColor
-        optionsButton.toolTip = "MiniMonitor options"
-        optionsButton.setAccessibilityLabel("MiniMonitor options")
-        optionsButton.setAccessibilityHelp(
-            "Opens the options menu: detailed menu bar, launch at login, version, and quit")
-
-        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), optionsButton],
+        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView()],
                                 width: innerWidth)
 
         // 1: Single clickable System section (CPU + GPU + Memory) -> System detail
@@ -566,10 +542,6 @@ final class DashboardViewController: NSViewController {
 
     @objc private func backClicked() {
         showPage(.overview)
-    }
-
-    @objc private func optionsClicked() {
-        onOpenOptionsMenu?(optionsButton)
     }
 
     @objc private func activityMonitorClicked() {
