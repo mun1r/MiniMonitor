@@ -110,7 +110,7 @@ func sanitizedInterfaceName(_ value: Any?) -> String? {
     return name
 }
 
-/// Bounded, trimmed diagnostic text for a tooltip; nil when empty.
+/// Bounded, trimmed diagnostic text for accessibility help; nil when empty.
 func boundedDetail(_ text: String) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
@@ -122,7 +122,7 @@ struct SpeedLatencySummary: Equatable {
     /// "+18 ms" (bufferbloat delta over idle RTT) when `base_rtt` is
     /// present, or "71 ms" (loaded RTT) when idle RTT is absent.
     let compact: String
-    /// Tooltip breakdown naming idle/loaded RTT, bufferbloat delta,
+    /// Accessibility-help breakdown naming idle/loaded RTT, bufferbloat delta,
     /// and RPM so the compact number is always verifiable.
     let detail: String
 }

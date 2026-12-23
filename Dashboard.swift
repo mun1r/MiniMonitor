@@ -1099,8 +1099,11 @@ private final class ClickableSectionView: PressableView {
 /// intermediate build) stopped the shift. The tooltip, or its
 /// combination with NSButton, is the suspected trigger; the exact
 /// AppKit pathway is unproven. Context lives in accessibility
-/// help instead. Do not re-add toolTip here without re-testing
-/// hover focus on Khan's Mac.
+/// help instead. The rule is popover-wide: no element inside
+/// the popover carries a tooltip (the menu-bar status item
+/// tooltip is excepted, per Khan's observation). Do not re-add
+/// a popover tooltip without re-testing hover focus on Khan's
+/// Mac.
 final class HoverButton: NSButton {
     var horizontalPadding: CGFloat = 8
     var verticalPadding: CGFloat = 4

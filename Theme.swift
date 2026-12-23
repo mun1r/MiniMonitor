@@ -134,8 +134,19 @@ extension NSTextField {
 }
 
 extension NSView {
-    func setToolTipIfChanged(_ text: String?) {
-        if toolTip != text { toolTip = text }
+    /// Diff-guarded accessibility help. This replaces the old
+    /// tooltip helper: no view inside the popover may carry a
+    /// tooltip, because hovering a tooltip-bearing popover element
+    /// shifted the focus window on Khan's Mac (hover highlight,
+    /// tracking areas, and pointing-hand cursor without a tooltip
+    /// did not). Context that used to live in popover tooltips
+    /// lives in accessibility help/value instead. The menu-bar
+    /// status item tooltip is the one exception, per Khan's
+    /// observation that only popover tooltips shift focus. Do not
+    /// add a tooltip inside the popover without re-testing hover
+    /// focus on Khan's Mac.
+    func setAccessibilityHelpIfChanged(_ help: String?) {
+        if accessibilityHelp() != help { setAccessibilityHelp(help) }
     }
 
     func setAccessibilityLabelIfChanged(_ label: String) {

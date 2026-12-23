@@ -2,15 +2,20 @@
 
 ## Unreleased
 
-- Fixed the focus window shifting when hovering Back, Activity
-  Monitor, Quit, or Speed test. Those buttons keep their hover
-  highlight and pointing-hand cursor but no longer carry a
-  tooltip: overview rows with the same tracking/highlight/cursor
-  and no tooltip never shifted focus, and an intermediate build
-  with the whole hover path removed stopped the shift, so the
-  tooltip (or its combination with NSButton) is the suspected
-  trigger; the exact AppKit pathway is unproven. Button context
-  moved to accessibility help. Mouse click, VoiceOver press,
+- Fixed the focus window shifting when hovering elements inside
+  the popover. Khan confirmed tooltip-bearing popover elements
+  are the trigger: Back, Activity Monitor, Quit, and Speed test
+  shifted focus while they carried tooltips, overview rows with
+  the same tracking area, hover highlight, and pointing-hand
+  cursor but no tooltip never did, and removing the tooltips
+  (hover highlight and cursor restored) stopped the shift; the
+  exact AppKit pathway is unproven. All remaining popover
+  tooltips are now removed too — System/Network/Disk/Power
+  unavailable reasons, speed-test error/latency detail, SMART
+  scope, Other SoC and Thermal definitions — with their context
+  moved to accessibility help/value. The menu-bar status item
+  tooltip stays, per Khan's observation that only popover
+  tooltips shift focus. Mouse click, VoiceOver press,
   Tab + Space/Return, and Cmd+[ are unchanged.
 
 - Rendering allocation cleanup, no visual change: SparklineView
