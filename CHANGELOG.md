@@ -3,13 +3,15 @@
 ## Unreleased
 
 - Fixed the focus window shifting when hovering Back, Activity
-  Monitor, Quit, or Speed test. Those buttons no longer install a
-  tracking area, cursor rect, or tooltip and do not change
-  appearance on hover, mirroring the earlier IPv4 copy fix; the
-  static resting pill remains the visible affordance, and mouse
-  click, VoiceOver press, Tab + Space/Return, and Cmd+[ are
-  unchanged. The exact AppKit pathway was not isolated, so this
-  removes the whole hover path rather than one guessed cause.
+  Monitor, Quit, or Speed test. Those buttons keep their hover
+  highlight and pointing-hand cursor but no longer carry a
+  tooltip: overview rows with the same tracking/highlight/cursor
+  and no tooltip never shifted focus, and an intermediate build
+  with the whole hover path removed stopped the shift, so the
+  tooltip (or its combination with NSButton) is the suspected
+  trigger; the exact AppKit pathway is unproven. Button context
+  moved to accessibility help. Mouse click, VoiceOver press,
+  Tab + Space/Return, and Cmd+[ are unchanged.
 
 - Rendering allocation cleanup, no visual change: SparklineView
   previously traversed its 60-point history twice per draw
