@@ -692,4 +692,3 @@ void mm_update_disk_smart(MMSystemMonitor *m) {
         os_log_info(mm_log(), "NVMe SMART data unavailable");
     }
 }
-

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Modular split & macOS CI: split `DetailViews.swift` into
+  `DetailShared.swift`, `SystemDetailView.swift`,
+  `NetworkDetailView.swift`, `SpeedTestRunner.swift`,
+  `DiskDetailView.swift`, and `PowerDetailView.swift`, and split
+  `SystemMonitor.c` into `SystemMonitorInternal.h` plus per-domain
+  files (`SystemMonitor.c`, `MonitorThermal.c`, `MonitorPower.c`,
+  `MonitorDisk.c`, `MonitorNetwork.c`) with zero behavioral change;
+  updated `build.sh` to compile `C_SOURCES` in a loop; and added a
+  GitHub Actions macOS CI workflow (`.github/workflows/ci.yml`)
+  running shell syntax checks, C/Swift unit tests, full app bundle
+  build + `codesign --strict` verification, and clean-tree check.
+
 - Menu-bar follow-up fixes: the Detailed power column now reads
   `SYS`/`SOC` after its source (`PWR` when unavailable) instead of
   an unlabeled `PWR`; toggling Detailed on shows `--` for Disk

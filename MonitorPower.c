@@ -768,4 +768,3 @@ void mm_record_power_history(MMSystemMonitor *m) {
         }
     }
 }
-

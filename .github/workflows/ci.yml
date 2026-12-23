@@ -21,10 +21,7 @@ jobs:
       - name: Check shell scripts
         run: bash -n build.sh tests/run_tests.sh
 
-      - name: Run unit tests (C + Swift)
-        run: ./tests/run_tests.sh
-
-      - name: Build & verify app bundle
+      - name: Test, build & verify app bundle
         run: ./build.sh
 
       - name: Verify build leaves working tree clean

@@ -5,7 +5,7 @@ Monitor sistem menu bar super-ringan untuk **Mac mini M4** (`arm64`, macOS 15+).
 ## Arsitektur
 
 - **UI / App layer:** Swift + AppKit (tanpa SwiftUI, tanpa dependensi eksternal; runtime Swift sudah bawaan macOS).
-- **Sampler core:** C murni ([`SystemMonitor.c`](SystemMonitor.c) + [`CoreHelpers.c`](CoreHelpers.c)) berjalan di serial queue QoS `.utility` (E-core friendly).
+- **Sampler core:** C murni modular ([`SystemMonitor.c`](SystemMonitor.c), `MonitorThermal.c`, `MonitorPower.c`, `MonitorDisk.c`, `MonitorNetwork.c`, dan [`CoreHelpers.c`](CoreHelpers.c)) berjalan di serial queue QoS `.utility` (E-core friendly).
 - **Seam C ↔ Swift:** Terisolasi di [`CInterop.swift`](CInterop.swift) (bounded `cString`, anti-NaN formatter, `AtomicFlag`).
 - **Single-instance guard:** Memakai `flock()` di `main.swift` (bebas race condition); instance kedua otomatis mengaktifkan instance yang sudah berjalan lalu keluar.
 

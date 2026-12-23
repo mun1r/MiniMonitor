@@ -882,4 +882,3 @@ void mm_update_fan(MMSystemMonitor *m) {
     }
     mm_log_availability(&m->logged_fan_ok, m->snap.hasFan, "Fan speed");
 }
-
