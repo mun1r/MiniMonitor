@@ -425,16 +425,33 @@ enum PureTests {
         check(compactMenuBarRate(-1) == "--", "menu rate negative")
         check(compactMenuBarRate(.nan) == "--", "menu rate NaN")
 
+        // Icon-only width: symbol width + 2 pt padding per side,
+        // 26 pt fallback when the symbol width is unknown.
+        check(iconOnlyMenuBarWidth(symbolWidth: 17.2) == 22,
+              "icon width symbol plus padding")
+        check(iconOnlyMenuBarWidth(symbolWidth: 18) == 22,
+              "icon width exact symbol")
+        check(iconOnlyMenuBarWidth(symbolWidth: 24.1) == 29,
+              "icon width wider symbol widens slot")
+        check(iconOnlyMenuBarWidth(symbolWidth: nil) == 26,
+              "icon width unknown fallback")
+        check(iconOnlyMenuBarWidth(symbolWidth: 0) == 26,
+              "icon width zero fallback")
+        check(iconOnlyMenuBarWidth(symbolWidth: .nan) == 26,
+              "icon width NaN fallback")
+
         // Detailed 2-line menu bar values: honest "--" when unavailable.
         check(detailedMenuBarValues(
                 cpuAvailable: true, cpuUsage: 6.4,
                 gpuAvailable: true, gpuUsage: 10.2,
                 memoryAvailable: true, memoryPercent: 64.1,
-                powerAvailable: true, powerWatts: 3.54,
+                powerAvailable: true, powerSourceLabel: "System",
+                powerWatts: 3.54,
                 networkRateAvailable: true, netInBps: 1_258_291, netOutBps: 348_160,
                 diskIORateAvailable: true, diskReadBps: 12_288, diskWriteBps: 18_432)
               == DetailedMenuBarValues(
-                    cpu: "6%", gpu: "10%", ram: "64%", power: "3.5W",
+                    cpu: "6%", gpu: "10%", ram: "64%",
+                    powerLabel: "SYS", power: "3.5W",
                     netDown: "1.2M", netUp: "340K",
                     diskRead: "12K", diskWrite: "18K"),
               "detailed menu bar all available")
@@ -442,14 +459,65 @@ enum PureTests {
                 cpuAvailable: false, cpuUsage: 0,
                 gpuAvailable: false, gpuUsage: 0,
                 memoryAvailable: false, memoryPercent: 0,
-                powerAvailable: false, powerWatts: 0,
+                powerAvailable: false, powerSourceLabel: "Power",
+                powerWatts: 0,
                 networkRateAvailable: false, netInBps: 0, netOutBps: 0,
                 diskIORateAvailable: false, diskReadBps: 0, diskWriteBps: 0)
               == DetailedMenuBarValues(
-                    cpu: "--", gpu: "--", ram: "--", power: "--",
+                    cpu: "--", gpu: "--", ram: "--",
+                    powerLabel: "PWR", power: "--",
                     netDown: "--", netUp: "--",
                     diskRead: "--", diskWrite: "--"),
               "detailed menu bar unavailable stays dashes")
+        // Extreme values still format to the widest strings the
+        // fixed columns were sized for; mixed availability keeps
+        // each column honest independently, and the power label
+        // follows the source (SYS/SOC, PWR when unavailable).
+        check(detailedMenuBarValues(
+                cpuAvailable: true, cpuUsage: 100,
+                gpuAvailable: true, gpuUsage: 99.6,
+                memoryAvailable: true, memoryPercent: 100,
+                powerAvailable: true, powerSourceLabel: "System",
+                powerWatts: 65.04,
+                networkRateAvailable: true,
+                netInBps: 1_073_741_824 * 0.95 - 1,
+                netOutBps: 1.5 * 1_073_741_824,
+                diskIORateAvailable: true,
+                diskReadBps: 1_073_741_824 * 0.95 - 1,
+                // 972.8 MiB exactly is the 0.95 GiB promotion
+                // threshold, so the widest M value is 1 below it.
+                diskWriteBps: 1_073_741_824 * 0.95 - 1)
+              == DetailedMenuBarValues(
+                    cpu: "100%", gpu: "100%", ram: "100%",
+                    powerLabel: "SYS", power: "65.0W",
+                    netDown: "972.8M", netUp: "1.5G",
+                    diskRead: "972.8M", diskWrite: "972.8M"),
+              "detailed menu bar extreme values")
+        check(detailedMenuBarValues(
+                cpuAvailable: true, cpuUsage: 0.4,
+                gpuAvailable: false, gpuUsage: 50,
+                memoryAvailable: true, memoryPercent: 99.6,
+                powerAvailable: true, powerSourceLabel: "SoC",
+                powerWatts: 0.04,
+                networkRateAvailable: false, netInBps: 5000, netOutBps: 5000,
+                diskIORateAvailable: true,
+                diskReadBps: -1, diskWriteBps: 0)
+              == DetailedMenuBarValues(
+                    cpu: "0%", gpu: "--", ram: "100%",
+                    powerLabel: "SOC", power: "0.0W",
+                    netDown: "--", netUp: "--",
+                    diskRead: "--", diskWrite: "0B"),
+              "detailed menu bar mixed availability, SoC label")
+        check(detailedMenuBarValues(
+                cpuAvailable: false, cpuUsage: 0,
+                gpuAvailable: false, gpuUsage: 0,
+                memoryAvailable: false, memoryPercent: 0,
+                powerAvailable: false, powerSourceLabel: "System",
+                powerWatts: 3.5,
+                networkRateAvailable: false, netInBps: 0, netOutBps: 0,
+                diskIORateAvailable: false, diskReadBps: 0, diskWriteBps: 0)
+              .powerLabel == "PWR",
+              "detailed menu bar unavailable power label stays PWR")
         check(compactMenuBarRate(.infinity) == "--", "menu rate infinite")
 
         // Tuple conversion bounds and C-string handling.

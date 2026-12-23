@@ -85,9 +85,12 @@ build output and a build never dirties the working tree.
   Enabling **Detailed Menu Bar** in the options menu (right-click the
   status item) switches to a fixed-width 2-line readout showing
   **CPU, GPU, RAM, Power, Network (↓/↑), and live Disk I/O (R/W)**;
-  unavailable readings show `--`, never a fabricated 0. Live disk I/O
-  is sampled on background ticks only while Detailed Menu Bar is active
-  (without polling NVMe SMART).
+  unavailable readings show `--`, never a fabricated 0. The power
+  column is labeled `SYS` or `SOC` after its source (`PWR` when
+  unavailable). Live disk I/O is sampled on background ticks only
+  while Detailed Menu Bar is active (without polling NVMe SMART);
+  right after toggling Detailed on, the Disk column shows `--`
+  until the next regular tick samples it, rather than a stale rate.
 - The headline power figure is **System power** from AppleSMC (`PSTR`,
   whole-system draw), selected by one shared presentation used by the
   overview and Power detail, so the wattage never switches source
