@@ -566,16 +566,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
         // Open on the next runloop turn, not inside the mouseUp
-        // dispatch that triggered the action. The first gear click
-        // after the popover opens is also the click that activates
-        // the app / makes the popover key (cooperative activation:
-        // NSApp.activate() at show time does not guarantee it), and
-        // a menu whose tracking starts mid-activation is cancelled
-        // immediately -- the menu flashed and vanished, while the
-        // second click, with the app already active, worked. One
-        // runloop turn lets activation settle first; this is an
-        // event-cycle deferral, not a timed delay. Keyboard and
-        // VoiceOver activation take the same path harmlessly.
+        // dispatch that triggered the action. The primary
+        // first-click fix is acceptsFirstMouse on HoverButton /
+        // PressableView (Dashboard.swift): without it the
+        // activating click never delivered the action at all, so
+        // this deferral alone did not fix Khan's first gear click
+        // on d6f1096. The deferral stays because the action can
+        // now fire during that same activating click, and menu
+        // tracking should not start mid-activation; one runloop
+        // turn is an event-cycle deferral, not a timed delay.
+        // Keyboard and VoiceOver activation take the same path
+        // harmlessly.
         DispatchQueue.main.async { [weak self] in
             // The anchor can leave its window before this runs if
             // the popover closed in the same turn; a menu anchored

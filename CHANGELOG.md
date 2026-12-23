@@ -2,11 +2,16 @@
 
 ## 0.5.0 (build 12) — 2026-12-23
 
-- Fixed the gear options menu vanishing on its first click after
-  the popover opens (the second click worked): the menu now opens
-  on the next runloop turn instead of inside the mouseUp dispatch
-  that also activates the app, so menu tracking no longer starts
-  mid-activation and gets cancelled.
+- Fixed popover controls ignoring the first click after the
+  popover opens (Khan: first gear click opened no menu, popover
+  stayed open, second click worked; deferring the menu to the
+  next runloop turn alone did not fix it on d6f1096). The
+  activating click was being spent making the popover key
+  without delivering the action, so `HoverButton` (Back, gear,
+  Activity Monitor, Quit, Speed test) and `PressableView`
+  overview rows now accept first mouse. The gear menu still
+  opens on the next runloop turn so tracking does not start
+  mid-activation. The IPv4 copy rows are unchanged.
 
 - Opt-in Alerts (off by default): an **Alerts** toggle in the
   options menu (right-click / gear) requests notification
