@@ -88,7 +88,7 @@ enum PureTests {
               "NaN RPM yields nil")
 
         // Popover geometry: refresh measurements never oscillate the
-        // applied height or the anchored status-item length.
+        // applied height.
         check(stablePopoverHeight(current: 0, measured: 400,
                                   reset: false) == 400,
               "popover height first measure")
@@ -101,15 +101,6 @@ enum PureTests {
         check(stablePopoverHeight(current: 430, measured: 360,
                                   reset: true) == 360,
               "popover height resets on page change")
-        check(stableStatusItemLength(current: 80, measured: 72,
-                                     popoverOpen: true) == 80,
-              "status length held while popover open")
-        check(stableStatusItemLength(current: 72, measured: 80,
-                                     popoverOpen: true) == 80,
-              "status length may expand while popover open")
-        check(stableStatusItemLength(current: 80, measured: 72,
-                                     popoverOpen: false) == 72,
-              "status length released when popover closed")
 
         // Number rules: overview integer/one-decimal, detail
         // one/two-decimal, watts always spaced.
@@ -279,10 +270,7 @@ enum PureTests {
                               control: false, characters: "]"),
               "cmd+] rejected")
 
-        // Chart placeholder/ceiling/equality.
-        check(firstFiniteIndex([.nan, .nan]) == nil, "all-NaN no finite")
-        check(firstFiniteIndex([.nan, 1, 2]) == 1, "leading NaN skipped")
-        check(firstFiniteIndex([]) == nil, "empty no finite")
+        // Chart ceiling/equality.
         check(historyValuesEqual([.nan, 1], [.nan, 1]), "NaN arrays equal")
         check(!historyValuesEqual([.nan], [0]), "NaN != zero")
         check(!historyValuesEqual([1], [1, 2]), "count mismatch unequal")

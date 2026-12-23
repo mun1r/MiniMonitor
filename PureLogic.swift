@@ -174,15 +174,6 @@ func stablePopoverHeight(current: Double, measured: Double,
     reset || current <= 0 ? measured : max(current, measured)
 }
 
-/// Status-item length while the popover is anchored to it. A wider
-/// title (100%, a two-digit-M rate) may expand the item once, but it
-/// must not shrink back on the next refresh and drag the popover's
-/// anchor with it. Closing the popover releases the hold.
-func stableStatusItemLength(current: Double, measured: Double,
-                            popoverOpen: Bool) -> Double {
-    popoverOpen ? max(current, measured) : measured
-}
-
 // MARK: - Number formatting rules
 //
 // Overview is the glanceable surface: integer percents, one-decimal
@@ -384,13 +375,6 @@ func isBackShortcut(command: Bool, shift: Bool, option: Bool,
 }
 
 // MARK: - Chart history helpers
-
-/// Index of the first finite point, or nil for an all-gap history.
-/// Placeholder tracks are based on this, never on the raw sample count,
-/// so unmeasured history cannot look like measured zero.
-func firstFiniteIndex(_ values: [Double]) -> Int? {
-    values.firstIndex(where: { $0.isFinite })
-}
 
 /// Equality that treats NaN == NaN, so an unchanged all-gap history
 /// does not trigger a redraw every tick.

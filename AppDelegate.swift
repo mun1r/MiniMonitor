@@ -553,7 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             || event?.modifierFlags.contains(.control) == true
         if isRightClick {
             if popover.isShown { popover.performClose(nil) }
-            showOptionsMenu(anchoredTo: sender)
+            showOptionsMenu(from: sender)
         } else {
             togglePopover(sender)
         }
@@ -562,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     /// The options menu, opened by right-clicking the status
     /// item (the popover is closed first, so "Open MiniMonitor"
     /// always applies).
-    func showOptionsMenu(anchoredTo anchor: NSView) {
+    private func showOptionsMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                          action: #selector(togglePopover(_:)), keyEquivalent: "")
@@ -595,8 +595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
         menu.popUp(positioning: nil,
-                   at: NSPoint(x: 0, y: anchor.bounds.height + 4),
-                   in: anchor)
+                   at: NSPoint(x: 0, y: button.bounds.height + 4),
+                   in: button)
     }
 
     @objc private func toggleMenuBarStyle() {
