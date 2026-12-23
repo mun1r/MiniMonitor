@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (macOS 15)
+    runs-on: macos-15
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell scripts
+        run: bash -n build.sh tests/run_tests.sh
+
+      - name: Run unit tests (C + Swift)
+        run: ./tests/run_tests.sh
+
+      - name: Build & verify app bundle
+        run: ./build.sh
+
+      - name: Verify build leaves working tree clean
+        run: test -z "$(git status --short)"
