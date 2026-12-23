@@ -22,6 +22,20 @@
 
 ## 0.5.0 (build 12) — 2026-12-23
 
+- Fixed high background CPU with the popover closed (~3.3% of one
+  core measured with `top`; a process sample showed 554 of 649
+  sampler samples inside `SCNetworkInterfaceCopyAll()`). The
+  interface-type cache held only 8 entries, so the more than 8 up
+  non-physical interfaces (awdl/llw/bridge/utun/anpi/...) evicted
+  each other every 2 s tick and every miss re-enumerated all
+  interfaces. The cache now holds 64 entries, one enumeration
+  classifies every interface into the cache at once, eviction takes
+  expired/soonest-expiring entries first, and index-to-name lookups
+  are revalidated on a 15 s cadence (and after wake) instead of
+  every tick. TTLs are unchanged (authoritative 5 min, fallback/
+  Other 15 s), so a late USB/Thunderbolt Ethernet is still detected
+  within the same bound.
+
 - Removed the gear button from the popover header. Its menu
   never opened on the first click after the popover opened
   (second click worked), and two fixes — deferring the menu to

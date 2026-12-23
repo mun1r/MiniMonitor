@@ -165,6 +165,7 @@ typedef struct {
     uint64_t curr_out;
     uint64_t baudrate;
     double   last_seen_uptime;
+    double   name_checked_uptime;
 } MMNetIfaceEntry;
 
 // One mapped SMC temperature key with its cached key-info, so periodic
@@ -1093,6 +1094,11 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->fan_read_failures = 0;
     m->smc_power_failures = 0;
     mm_interface_type_cache_invalidate(&m->interface_type_cache);
+    // Force index->name revalidation on the first post-wake tick:
+    // interfaces may have been replugged while asleep.
+    for (int i = 0; i < m->net_iface_count; i++) {
+        m->net_ifaces[i].name_checked_uptime = -1000.0;
+    }
     m->last_ip_uptime = -1000.0;
     mm_clear_temp_readings(m);
     mm_clear_temp_smoothers(m);
@@ -3115,6 +3121,20 @@ static void mm_update_disk_smart(MMSystemMonitor *m) {
 
 static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
                                              double now_uptime) {
+    // Fast path: a tracked index whose name was validated recently
+    // needs no if_indextoname() this tick. The name is re-resolved on
+    // the MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS cadence and after
+    // wake, so index reuse is still caught (see below).
+    for (int i = 0; i < m->net_iface_count; i++) {
+        MMNetIfaceEntry *e = &m->net_ifaces[i];
+        if (e->index != index || e->name[0] == '\0') continue;
+        if (!mm_interface_name_check_due(e->name_checked_uptime,
+                                         now_uptime)) {
+            e->last_seen_uptime = now_uptime;
+            return e;
+        }
+        break;
+    }
     char name_buf[IFNAMSIZ] = {0};
     if (!if_indextoname((unsigned int)index, name_buf)) return NULL;
     for (int i = 0; i < m->net_iface_count; i++) {
@@ -3128,6 +3148,7 @@ static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
             strncpy(e->name, name_buf, sizeof(e->name) - 1);
             e->is_physical = mm_is_physical_iface(e->name);
         }
+        e->name_checked_uptime = now_uptime;
         e->last_seen_uptime = now_uptime;
         return e;
     }
@@ -3151,6 +3172,7 @@ static MMNetIfaceEntry *mm_find_or_add_iface(MMSystemMonitor *m, uint16_t index,
     e->index = index;
     strncpy(e->name, name_buf, sizeof(e->name) - 1);
     e->is_physical = mm_is_physical_iface(e->name);
+    e->name_checked_uptime = now_uptime;
     e->last_seen_uptime = now_uptime;
     return e;
 }
@@ -3179,6 +3201,26 @@ static void mm_primary_interface_name(char *out, size_t out_len) {
     }
 }
 
+// Classify one SystemConfiguration entry. `authoritative` is false
+// only when the entry exists but carries no type string at all.
+static MMNetInterfaceType mm_classify_sc_interface(SCNetworkInterfaceRef iface,
+                                                   bool *out_authoritative) {
+    CFStringRef type = SCNetworkInterfaceGetInterfaceType(iface);
+    *out_authoritative = type != NULL;
+    if (type && CFStringCompare(type, kSCNetworkInterfaceTypeIEEE80211, 0) == kCFCompareEqualTo) {
+        return MM_INTERFACE_TYPE_WIFI;
+    }
+    if (type && CFStringCompare(type, kSCNetworkInterfaceTypeEthernet, 0) == kCFCompareEqualTo) {
+        return MM_INTERFACE_TYPE_ETHERNET;
+    }
+    if (type && CFStringCompare(type, kSCNetworkInterfaceTypeWWAN, 0) == kCFCompareEqualTo) {
+        return MM_INTERFACE_TYPE_CELLULAR;
+    }
+    // Entry exists but its type is missing/unrecognized: Other for
+    // now, short TTL via the cache policy.
+    return MM_INTERFACE_TYPE_OTHER;
+}
+
 static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
                                                     const char *bsd_name,
                                                     const char *wifi_name,
@@ -3191,6 +3233,13 @@ static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
                                        now_uptime, &cached)) {
         return cached;
     }
+    // Cache miss: one SCNetworkInterfaceCopyAll() classifies *every*
+    // interface into the cache, not just the requested one. The old
+    // per-interface enumeration, combined with an 8-slot cache that
+    // >8 up non-physical interfaces kept evicting, ran a full
+    // enumeration per interface per 2 s tick and dominated background
+    // CPU (554 of 649 sampler samples in a process sample). Now a
+    // miss costs one enumeration per TTL window at most.
     MMNetInterfaceType result = MM_INTERFACE_TYPE_UNKNOWN;
     bool authoritative = false;
     CFArrayRef interfaces = SCNetworkInterfaceCopyAll();
@@ -3203,24 +3252,19 @@ static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
             if (!bsd) continue;
             char name_buf[32];
             if (!CFStringGetCString(bsd, name_buf, sizeof(name_buf), kCFStringEncodingUTF8)) continue;
-            if (strcmp(name_buf, bsd_name) != 0) continue;
-            CFStringRef type = SCNetworkInterfaceGetInterfaceType(iface);
-            if (type && CFStringCompare(type, kSCNetworkInterfaceTypeIEEE80211, 0) == kCFCompareEqualTo) {
-                result = MM_INTERFACE_TYPE_WIFI;
-                authoritative = true;
-            } else if (type && CFStringCompare(type, kSCNetworkInterfaceTypeEthernet, 0) == kCFCompareEqualTo) {
-                result = MM_INTERFACE_TYPE_ETHERNET;
-                authoritative = true;
-            } else if (type && CFStringCompare(type, kSCNetworkInterfaceTypeWWAN, 0) == kCFCompareEqualTo) {
-                result = MM_INTERFACE_TYPE_CELLULAR;
-                authoritative = true;
-            } else {
-                // Entry exists but its type is missing/unrecognized:
-                // Other for now, short TTL via the cache policy.
-                result = MM_INTERFACE_TYPE_OTHER;
-                authoritative = type != NULL;
+            bool entry_authoritative = false;
+            MMNetInterfaceType entry_type =
+                mm_classify_sc_interface(iface, &entry_authoritative);
+            if (strcmp(name_buf, bsd_name) == 0) {
+                // Stored after the loop so batch entries cannot evict
+                // the interface this call was asked about.
+                result = entry_type;
+                authoritative = entry_authoritative;
+                continue;
             }
-            break;
+            mm_interface_type_cache_store(&m->interface_type_cache, name_buf,
+                                          entry_type, entry_authoritative,
+                                          now_uptime);
         }
         CFRelease(interfaces);
     }
