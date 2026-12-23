@@ -61,8 +61,8 @@ atomic build lock so two builds cannot race the staging swap, and
 builds the new bundle in a staging directory inside the repo. The
 staged `Info.plist` also records the short source commit
 (`MMBuildCommit`, `-dirty` when the tree is dirty); the right-click
-menu (right-click the status item, or the gear button in the
-popover header) shows `MiniMonitor 0.5.0 (12) · <commit>` so the
+menu (right-click the status item) shows
+`MiniMonitor 0.5.0 (12) · <commit>` so the
 running build is identifiable. If the fallback swap cannot prove the previous
 bundle was restored, the backup is preserved and its path plus the
 manual restore command are printed instead of being deleted. The staged bundle is
@@ -85,7 +85,7 @@ build output and a build never dirties the working tree.
   download/upload rates with the per-second unit implicit
   (`8% ↓542B ↑0B`, `8% ↓45.2M ↑340K`) when **Detailed Menu Bar
   (Network)** is enabled in the options menu (right-click the status
-  item or use the gear button in the popover header); unavailable rates
+  item); unavailable rates
   show `↓-- ↑--`, never a fabricated 0. Temperature and wattage live
   in the overview/detail pages.
 - The headline power figure is **System power** from AppleSMC (`PSTR`,

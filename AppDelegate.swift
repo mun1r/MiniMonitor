@@ -525,17 +525,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
-    /// The one options menu, shared by the status item's
-    /// right-click and the popover header's gear button. Items and
-    /// state are the same, except "Open MiniMonitor" is omitted
-    /// while the popover is already open (the gear path), where it
-    /// would only close the popover it was opened from.
+    /// The options menu, opened by right-clicking the status
+    /// item (the popover is closed first, so "Open MiniMonitor"
+    /// always applies).
     func showOptionsMenu(anchoredTo anchor: NSView) {
         let menu = NSMenu()
-        if !popover.isShown {
-            _ = menu.addItem(withTitle: "Open MiniMonitor",
-                             action: #selector(togglePopover(_:)), keyEquivalent: "")
-        }
+        _ = menu.addItem(withTitle: "Open MiniMonitor",
+                         action: #selector(togglePopover(_:)), keyEquivalent: "")
         let modeTitle = "Detailed Menu Bar (Network)"
         let modeItem = menu.addItem(withTitle: modeTitle,
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
@@ -565,27 +561,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         _ = menu.addItem(withTitle: "Quit MiniMonitor",
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
-        // Open on the next runloop turn, not inside the mouseUp
-        // dispatch that triggered the action. The primary
-        // first-click fix is acceptsFirstMouse on HoverButton /
-        // PressableView (Dashboard.swift): without it the
-        // activating click never delivered the action at all, so
-        // this deferral alone did not fix Khan's first gear click
-        // on d6f1096. The deferral stays because the action can
-        // now fire during that same activating click, and menu
-        // tracking should not start mid-activation; one runloop
-        // turn is an event-cycle deferral, not a timed delay.
-        // Keyboard and VoiceOver activation take the same path
-        // harmlessly.
-        DispatchQueue.main.async { [weak self] in
-            // The anchor can leave its window before this runs if
-            // the popover closed in the same turn; a menu anchored
-            // to a detached view has nowhere sensible to appear.
-            guard self != nil, anchor.window != nil else { return }
-            menu.popUp(positioning: nil,
-                       at: NSPoint(x: 0, y: anchor.bounds.height + 4),
-                       in: anchor)
-        }
+        menu.popUp(positioning: nil,
+                   at: NSPoint(x: 0, y: anchor.bounds.height + 4),
+                   in: anchor)
     }
 
     @objc private func toggleMenuBarStyle() {
@@ -878,9 +856,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let viewController = DashboardViewController()
         viewController.onOpenActivityMonitor = { [weak self] in
             self?.openActivityMonitor()
-        }
-        viewController.onOpenOptionsMenu = { [weak self] anchor in
-            self?.showOptionsMenu(anchoredTo: anchor)
         }
         viewController.onLayoutChanged = { [weak self] in
             // Page changes and speed-test row height changes are

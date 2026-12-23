@@ -4,9 +4,6 @@ import AppKit
 
 final class DashboardViewController: NSViewController {
     var onOpenActivityMonitor: (() -> Void)?
-    /// Opens the same options menu as right-clicking the status
-    /// item, anchored to the header gear button.
-    var onOpenOptionsMenu: ((NSView) -> Void)?
     var onPageChanged: ((DetailPage) -> Void)?
     var onLayoutChanged: (() -> Void)?
 
@@ -23,7 +20,6 @@ final class DashboardViewController: NSViewController {
     private var detailHeaderLeft: NSStackView!
     private var detailTitleLabel: NSTextField!
     private var backButton: HoverButton!
-    private var optionsButton: HoverButton!
     private var systemSection: ClickableSectionView!
     private var networkSection: ClickableSectionView!
     private var storageSection: ClickableSectionView!
@@ -154,27 +150,7 @@ final class DashboardViewController: NSViewController {
                                      orientation: .horizontal, alignment: .centerY, spacing: 8)
         detailHeaderLeft.isHidden = true
 
-        // Visible options affordance: the same menu as the status
-        // item's right-click, discoverable without knowing the
-        // gesture. Same HoverButton pill family as Back/footer;
-        // compact padding keeps the header height (and therefore
-        // the popover height) on its existing rhythm.
-        optionsButton = HoverButton(
-            title: "",
-            image: Symbol.image(name: "gearshape", size: 12.5, weight: .medium) ?? NSImage(),
-            target: self,
-            action: #selector(optionsClicked))
-        optionsButton.isBordered = false
-        optionsButton.imagePosition = .imageOnly
-        optionsButton.horizontalPadding = 6
-        optionsButton.verticalPadding = 2
-        optionsButton.contentTintColor = .labelColor
-        optionsButton.toolTip = "MiniMonitor options"
-        optionsButton.setAccessibilityLabel("MiniMonitor options")
-        optionsButton.setAccessibilityHelp(
-            "Opens the options menu: detailed menu bar, launch at login, version, and quit")
-
-        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView(), optionsButton],
+        let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView()],
                                 width: innerWidth)
 
         // 1: Single clickable System section (CPU + GPU + Memory) -> System detail
@@ -568,10 +544,6 @@ final class DashboardViewController: NSViewController {
         showPage(.overview)
     }
 
-    @objc private func optionsClicked() {
-        onOpenOptionsMenu?(optionsButton)
-    }
-
     @objc private func activityMonitorClicked() {
         onOpenActivityMonitor?()
     }
@@ -892,18 +864,6 @@ class PressableView: NSView {
         isPressEnabled && !isHiddenOrHasHiddenAncestor
     }
 
-    /// The popover is not necessarily the key window on the first
-    /// click after it opens: the app may still be inactive, and
-    /// AppKit's default is to spend that click activating the
-    /// window without delivering mouseDown. Overview rows are
-    /// plain NSViews, so without this the first click on a row
-    /// did nothing and only the second navigated. Accept the
-    /// activating click as the navigation click it visibly is;
-    /// navigation is reversible with Back.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        isPressEnabled
-    }
-
     func setAccessibilityValueIfChanged(_ value: String) {
         guard value != lastAccessibilityValue else { return }
         lastAccessibilityValue = value
@@ -1151,20 +1111,6 @@ final class HoverButton: NSButton {
         super.init(coder: coder)
         focusRingType = .none
         imageHugsTitle = true
-    }
-
-    /// Accept the activating click, like PressableView: Khan's
-    /// first gear click after opening the popover never opened
-    /// the menu (the popover stayed open, the second click
-    /// worked), and deferring the menu to the next runloop turn
-    /// did not help because the action itself never fired. Make
-    /// click-through explicit for this borderless custom button
-    /// instead of relying on NSButton's default. This applies to
-    /// Back, gear, Activity Monitor, Quit, and Speed test alike:
-    /// each is a visible pill the user aimed at, and standard
-    /// buttons already accept the activating click.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        isEnabled
     }
 
     override var intrinsicContentSize: NSSize {

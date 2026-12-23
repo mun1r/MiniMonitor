@@ -2,19 +2,19 @@
 
 ## 0.5.0 (build 12) — 2026-12-23
 
-- Fixed popover controls ignoring the first click after the
-  popover opens (Khan: first gear click opened no menu, popover
-  stayed open, second click worked; deferring the menu to the
-  next runloop turn alone did not fix it on d6f1096). The
-  activating click was being spent making the popover key
-  without delivering the action, so `HoverButton` (Back, gear,
-  Activity Monitor, Quit, Speed test) and `PressableView`
-  overview rows now accept first mouse. The gear menu still
-  opens on the next runloop turn so tracking does not start
-  mid-activation. The IPv4 copy rows are unchanged.
+- Removed the gear button from the popover header. Its menu
+  never opened on the first click after the popover opened
+  (second click worked), and two fixes — deferring the menu to
+  the next runloop turn, then accepting first mouse on popover
+  controls — did not cure it on Khan's Mac, so the button is
+  gone instead of carrying unproven workarounds. The options
+  menu remains on right-click of the status item, unchanged:
+  Open MiniMonitor, Detailed Menu Bar (Network), Alerts,
+  Launch at Login, Open Activity Monitor, version, Quit.
 
 - Opt-in Alerts (off by default): an **Alerts** toggle in the
-  options menu (right-click / gear) requests notification
+  options menu (right-click the status item) requests
+  notification
   permission when first turned on and posts local notifications
   for sustained thermal Serious/Critical, sustained memory-pressure
   Warning/Critical, root volume >= 90% used, internal-SSD SMART
