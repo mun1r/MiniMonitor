@@ -121,30 +121,35 @@ int main(void) {
     memset(&snap, 0, sizeof(snap));
 
     // Sample 1: primes CPU/network baselines and captures memory/sensors.
+    // Never require hardware/host readings to succeed (the sampler treats
+    // transient host failures as honest unavailable); instead assert the
+    // deterministic history-count and available-vs-finite contracts.
     mm_monitor_sample_light(m, true, 0, &snap);
     assert_snapshot_invariants(&snap);
     assert(!snap.cpuAvailable);
     assert(snap.cpuHistoryCount == 1);
     assert(isnan(snap.cpuHistory[0]));
-    assert(snap.memoryAvailable);
+    assert(snap.gpuHistoryCount == 1);
+    assert(isfinite(snap.gpuHistory[0]) == snap.gpuAvailable);
     assert(snap.memHistoryCount == 1);
+    assert(isfinite(snap.memHistory[0]) == snap.memoryAvailable);
 
     // Prime live disk I/O rate baseline before sleeping.
     mm_monitor_sample_disk_io(m, &snap);
     assert_snapshot_invariants(&snap);
 
-    // Wait >0.4 s so the second sample computes a real CPU tick delta.
+    // Wait >0.4 s so the second sample exercises the real CPU/rate delta paths.
     sleep_ms(500);
 
     // Sample 2: full sample including disk volume, IP lookup, and CPU delta.
     mm_monitor_sample_full(m, true, true, 0, &snap);
     assert_snapshot_invariants(&snap);
-    assert(snap.cpuAvailable);
     assert(snap.cpuHistoryCount == 2);
-    assert(isfinite(snap.cpuHistory[1]));
-    assert(snap.memoryAvailable);
+    assert(isfinite(snap.cpuHistory[1]) == snap.cpuAvailable);
+    assert(snap.gpuHistoryCount == 2);
+    assert(isfinite(snap.gpuHistory[1]) == snap.gpuAvailable);
     assert(snap.memHistoryCount == 2);
-    assert(snap.diskAvailable);
+    assert(isfinite(snap.memHistory[1]) == snap.memoryAvailable);
 
     // Warmup & Disk detail (exercises IOBlockStorageDriver + NVMe SMART path).
     mm_monitor_sample_network_warmup(m, &snap);
@@ -162,7 +167,9 @@ int main(void) {
     assert_snapshot_invariants(&snap);
     assert(!snap.cpuAvailable);
     assert(snap.cpuHistoryCount == 1);
+    assert(isnan(snap.cpuHistory[0]));
     assert(snap.memHistoryCount == 1);
+    assert(isfinite(snap.memHistory[0]) == snap.memoryAvailable);
 
     // Explicit reset clears all history counts without pushing new points.
     mm_monitor_reset_histories(m);
