@@ -61,7 +61,7 @@ UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}" \
 # under ASan/UBSan. Skipped with a note on non-macOS hosts.
 if [[ "$(uname -s)" == "Darwin" ]]; then
     cc -O2 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -UNDEBUG \
-        -mmacosx-version-min=15.0 \
+        -mmacosx-version-min=27.0 \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
         SystemMonitor.c MonitorThermal.c MonitorPower.c MonitorDisk.c \
         MonitorNetwork.c CoreHelpers.c tests/test_smoke_macos.c \

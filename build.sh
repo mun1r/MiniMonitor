@@ -3,8 +3,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Personal build target: Mac mini M4 (arm64, macOS 15+; the M4 mini cannot
-# run anything older). No Intel/macOS 12 compatibility is kept.
+# Personal build target: Mac mini M4 (arm64, macOS 27+). No Intel or
+# older macOS compatibility is kept.
 #
 # The new bundle is built, stripped, ad-hoc signed, and verified in a
 # staging directory inside this repo (same filesystem as the destination).
@@ -88,8 +88,8 @@ fi
 # block an urgent rebuild). Baseline flags live in these arrays so they are
 # never empty under Bash 3.2 with `set -u`.
 WERROR="${MINIMONITOR_WERROR:-0}"
-CLANG_FLAGS=(-O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0)
-SWIFTC_FLAGS=(-O -whole-module-optimization -target arm64-apple-macosx15.0)
+CLANG_FLAGS=(-O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=27.0)
+SWIFTC_FLAGS=(-O -whole-module-optimization -target arm64-apple-macosx27.0)
 case "$WERROR" in
     0) ;;
     1)
@@ -189,7 +189,7 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
     fi
 fi
 
-echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 15+, -mcpu=$MCPU)..."
+echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 27+, -mcpu=$MCPU)..."
 # Pure-logic unit tests are fast and platform-independent; fail the build
 # early if they regress.
 bash tests/run_tests.sh
@@ -245,7 +245,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 EOF
-clang -O2 -arch arm64 -mmacosx-version-min=15.0 \
+clang -O2 -arch arm64 -mmacosx-version-min=27.0 \
     "$BUILD_TMP/swap.c" -o "$BUILD_TMP/swap"
 
 STAGE_SIZE="$(du -h "$STAGE_BIN" | cut -f1 || true)"

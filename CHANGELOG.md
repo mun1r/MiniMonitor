@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Target alignment to macOS 27: switched CI runner in
+  `.github/workflows/ci.yml` from `macos-26` to `xcode-27` (macOS 27 +
+  Xcode 27 SDK, arm64) and aligned deployment target across `build.sh`,
+  `tests/run_tests.sh`, `AppSkeleton/Info.plist`, `README.md`, and
+  `REWRITE.md` from `15.0` to `27.0`.
+
 - CI hardening & macOS sampler smoke test: added `tests/test_smoke_macos.c`
   (run automatically on macOS by `tests/run_tests.sh` under ASan/UBSan) to
   exercise `SystemMonitor.c` and all `Monitor*.c` modules across

@@ -1,6 +1,6 @@
 # MiniMonitor
 
-Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, macOS 15+). Written in Swift + AppKit with a plain C sampler core and zero external dependencies.
+Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, macOS 27+). Written in Swift + AppKit with a plain C sampler core and zero external dependencies.
 
 ## Features
 
