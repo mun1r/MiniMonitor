@@ -180,7 +180,7 @@ extension NSImageView {
     }
 }
 
-// MARK: - SF Symbol helpers (macOS 15+)
+// MARK: - SF Symbol helpers
 
 enum Symbol {
     static func image(name: String, size: CGFloat, weight: NSFont.Weight) -> NSImage? {

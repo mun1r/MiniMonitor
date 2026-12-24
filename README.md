@@ -1,6 +1,6 @@
 # MiniMonitor
 
-Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, macOS 27+). Written in Swift + AppKit with a plain C sampler core and zero external dependencies.
+Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, macOS 27). Written in Swift + AppKit with a plain C sampler core and zero external dependencies.
 
 ## Features
 
@@ -13,6 +13,8 @@ Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, 
 - **Opt-in Alerts:** Off by default. Local notifications for sustained thermal or memory pressure, root disk ≥ 90%, internal SSD SMART degradation, and stable Ethernet/Wi-Fi/IPv4 changes.
 
 ## Build & Install
+
+Requires **macOS 27** and **Xcode Command Line Tools 27** (`xcode-select --install`); after a factory reset on a Mac mini M4 (which ships with macOS 15), update to macOS 27 and install CLT 27 before building.
 
 Quit any running MiniMonitor first (the single-instance guard reactivates an already running copy), then run from the repository root:
 

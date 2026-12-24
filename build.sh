@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Personal build target: Mac mini M4 (arm64, macOS 27+). No Intel or
+# Personal build target: Mac mini M4 (arm64, macOS 27). No Intel or
 # older macOS compatibility is kept.
 #
 # The new bundle is built, stripped, ad-hoc signed, and verified in a
@@ -189,7 +189,7 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
     fi
 fi
 
-echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 27+, -mcpu=$MCPU)..."
+echo "Building MiniMonitor for Mac mini M4 (arm64, macOS 27, -mcpu=$MCPU)..."
 # Pure-logic unit tests are fast and platform-independent; fail the build
 # early if they regress.
 bash tests/run_tests.sh
