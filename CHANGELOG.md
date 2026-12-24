@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- CI hardening & macOS sampler smoke test: added `tests/test_smoke_macos.c`
+  (run automatically on macOS by `tests/run_tests.sh` under ASan/UBSan) to
+  exercise `SystemMonitor.c` and all `Monitor*.c` modules across
+  create → light/full/disk/warmup sample → wake → reset → destroy; added
+  opt-in `MINIMONITOR_WERROR=1` to `build.sh` and `tests/run_tests.sh`
+  (`-Werror` for C, `-warnings-as-errors` for Swift) enabled in CI; pinned
+  `.github/workflows/ci.yml` to `macos-26` and bumped `actions/checkout`
+  to `@v7`.
+
 - Modular split & macOS CI: split `DetailViews.swift` into
   `DetailShared.swift`, `SystemDetailView.swift`,
   `NetworkDetailView.swift`, `SpeedTestRunner.swift`,

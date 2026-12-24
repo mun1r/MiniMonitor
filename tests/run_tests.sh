@@ -15,6 +15,24 @@ for src in CoreHelpers.c tests/test_core.c SystemMonitor.h PureLogic.swift tests
     }
 done
 
+WERROR="${MINIMONITOR_WERROR:-0}"
+case "$WERROR" in
+    0|1) ;;
+    *)
+        echo "error: MINIMONITOR_WERROR must be 0 or 1 (got: $WERROR)" >&2
+        exit 1
+        ;;
+esac
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    for src in SystemMonitorInternal.h SystemMonitor.c MonitorThermal.c MonitorPower.c MonitorDisk.c MonitorNetwork.c tests/test_smoke_macos.c; do
+        [[ -f "$src" ]] || {
+            echo "error: required macOS smoke test source missing: $src" >&2
+            exit 1
+        }
+    done
+fi
+
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/minimonitor-tests.XXXXXX")"
 cleanup() {
     local status=$?
@@ -38,12 +56,37 @@ ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
 UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}" \
     "$TMP_DIR/test_core"
 
+# macOS C sampler smoke test: compiles and exercises SystemMonitor.c plus
+# all Monitor*.c modules (create -> sample -> wake -> reset -> destroy)
+# under ASan/UBSan. Skipped with a note on non-macOS hosts.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    cc -O2 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -UNDEBUG \
+        -mmacosx-version-min=15.0 \
+        -fsanitize=address,undefined -fno-sanitize-recover=all \
+        SystemMonitor.c MonitorThermal.c MonitorPower.c MonitorDisk.c \
+        MonitorNetwork.c CoreHelpers.c tests/test_smoke_macos.c \
+        -framework CoreFoundation \
+        -framework IOKit \
+        -framework SystemConfiguration \
+        -lm -o "$TMP_DIR/test_smoke_macos"
+
+    ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
+    UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}" \
+        "$TMP_DIR/test_smoke_macos"
+else
+    echo "note: skipping macOS C sampler smoke test on $(uname -s)"
+fi
+
 # Swift pure-logic tests: mandatory where swiftc exists (Khan's Mac,
 # where build.sh already requires it), skipped with a note on Linux
 # without swiftc so the C tests still run there. On macOS a missing
 # swiftc is a hard failure, never a silent skip.
 if command -v swiftc >/dev/null 2>&1; then
-    swiftc PureLogic.swift tests/test_pure.swift -o "$TMP_DIR/test_pure"
+    SWIFTC_TEST_ARGS=(PureLogic.swift tests/test_pure.swift -o "$TMP_DIR/test_pure")
+    if [[ "$WERROR" == "1" ]]; then
+        SWIFTC_TEST_ARGS=(-warnings-as-errors "${SWIFTC_TEST_ARGS[@]}")
+    fi
+    swiftc "${SWIFTC_TEST_ARGS[@]}"
     "$TMP_DIR/test_pure"
 elif [[ "$(uname -s)" == "Darwin" ]]; then
     echo "error: swiftc not found; Swift pure-logic tests must run on macOS" >&2

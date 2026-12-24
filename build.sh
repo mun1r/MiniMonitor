@@ -54,7 +54,7 @@ fail() {
 for tool in bash clang swiftc strip xattr codesign plutil mktemp cp mv rm mkdir du cut; do
     command -v "$tool" >/dev/null 2>&1 || fail "required tool not found: $tool"
 done
-for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h SystemMonitorInternal.h tests/run_tests.sh tests/test_pure.swift; do
+for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h SystemMonitorInternal.h tests/run_tests.sh tests/test_core.c tests/test_smoke_macos.c tests/test_pure.swift; do
     [[ -f "$src" && ! -L "$src" ]] || fail "required source missing or symlinked: $src"
 done
 [[ ! -L "$APP_DIR" ]] || fail "$APP_DIR is a symlink; refusing to replace through it"
@@ -82,6 +82,22 @@ fi
 if [[ "$MCPU" != "apple-m4" ]]; then
     echo "warning: building with -mcpu=$MCPU instead of apple-m4 (MINIMONITOR_MCPU override)." >&2
 fi
+
+# Treat compiler warnings as errors when MINIMONITOR_WERROR=1 (enabled in CI;
+# off by default locally so a future macOS SDK deprecation warning does not
+# block an urgent rebuild). Baseline flags live in these arrays so they are
+# never empty under Bash 3.2 with `set -u`.
+WERROR="${MINIMONITOR_WERROR:-0}"
+CLANG_FLAGS=(-O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0)
+SWIFTC_FLAGS=(-O -whole-module-optimization -target arm64-apple-macosx15.0)
+case "$WERROR" in
+    0) ;;
+    1)
+        CLANG_FLAGS+=(-Werror)
+        SWIFTC_FLAGS+=(-warnings-as-errors)
+        ;;
+    *) fail "MINIMONITOR_WERROR must be 0 or 1 (got: $WERROR)" ;;
+esac
 
 BUILD_TMP=""
 STAGE_APP=""
@@ -181,16 +197,14 @@ bash tests/run_tests.sh
 C_OBJS=()
 for c_src in "${C_SOURCES[@]}"; do
     obj="$BUILD_TMP/${c_src%.c}.o"
-    clang -O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=15.0 \
-        -c "$c_src" -o "$obj"
+    clang "${CLANG_FLAGS[@]}" -c "$c_src" -o "$obj"
     C_OBJS+=("$obj")
 done
 
 # App layer: Swift. The Swift runtime ships with macOS, so there is nothing
 # extra to bundle. -import-objc-header exposes the C core. The source list
 # is explicit so a stray root-level Swift file cannot join the build.
-swiftc -O -whole-module-optimization \
-    -target arm64-apple-macosx15.0 \
+swiftc "${SWIFTC_FLAGS[@]}" \
     -import-objc-header SystemMonitor.h \
     "${SWIFT_SOURCES[@]}" \
     "${C_OBJS[@]}" \

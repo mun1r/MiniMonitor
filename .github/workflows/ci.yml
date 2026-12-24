@@ -12,16 +12,18 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (macOS)
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Check shell scripts
         run: bash -n build.sh tests/run_tests.sh
 
       - name: Test, build & verify app bundle
+        env:
+          MINIMONITOR_WERROR: "1"
         run: ./build.sh
 
       - name: Verify build leaves working tree clean
