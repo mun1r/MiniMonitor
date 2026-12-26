@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
+  - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted
+    dynamically by **Apple Silicon Thermal Pressure** (green Nominal,
+    yellow Moderate, orange Heavy, red Critical), with no menu-bar style
+    toggle in the right-click menu.
+  - Add **per-core CPU bars**, **load average (1m/5m/15m)**, and **top CPU
+    processes** (full-mode only, zero background overhead) to the System
+    detail view.
+  - Redesign the Thermal & Power detail view around Apple Silicon Thermal
+    Pressure (`Nominal` / `Moderate` / `Heavy` / `Critical`) with full
+    throttling explanations and total power draw.
+  - Remove reverse-engineered °C temperature sensors (`MonitorThermal.c`,
+    IOHID/SMC key enumeration), fan RPM, GPU utilization (`IOAccelerator`),
+    and per-rail SoC power breakdown (CPU/GPU/ANE/DRAM) from both UI and C
+    sampler.
+
 - Reduce redundant sampling without lowering the 2 s CPU/GPU/memory/network
   history cadence or changing temperature/power calculations. Reuse at
   most one SystemConfiguration interface enumeration per network sample

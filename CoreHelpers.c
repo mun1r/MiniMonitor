@@ -1,9 +1,7 @@
 #include "SystemMonitor.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 MMStatusRefresh mm_status_refresh_due(bool full_mode, bool force_status,
@@ -560,14 +558,13 @@ void mm_format_link_speed(double bits_per_second, char *buf, size_t len) {
     }
 }
 
-// ProcessInfo.ThermalState raw values: nominal 0, fair 1, serious 2,
-// critical 3. Unknown future values read as Unknown, never a guessed
-// Normal.
+// ProcessInfo.ThermalState raw values: nominal 0, fair (Moderate) 1,
+// serious (Heavy) 2, critical 3. Unknown future values read as Unknown.
 const char *mm_thermal_state_label(int raw_state) {
     switch (raw_state) {
-        case 0:  return "Normal";
-        case 1:  return "Fair";
-        case 2:  return "Serious";
+        case 0:  return "Nominal";
+        case 1:  return "Moderate";
+        case 2:  return "Heavy";
         case 3:  return "Critical";
         default: return "Unknown";
     }
@@ -1120,184 +1117,71 @@ const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
     return "Weak";
 }
 
-// MARK: - Temperature sensor mapping (measured on Mac mini M4)
-//
-// Tier structure found by probing all 1369 SMC keys + 40 IOHID temperature
-// services on the target machine across idle/gpu/disk/cpu phases:
-// - Tp (P-core), Te (E-core) and Tg (GPU) keys form representation tiers of
-//   the same underlying series: low/middle pairs differ by an exact constant
-//   offset (+8.8/+11.8 C Tp, +7.2 C Te, +5.3 C Tg), so averaging a whole
-//   prefix double-counts sensors and mixes offsets. Each card therefore
-//   uses exactly one tier: hotspot (max) or representative low tier (median).
-// - The middle Tp/Te tier is only a fallback when the hotspot tier and (for
-//   P) TCMz are unavailable; it is never averaged with another tier.
-// - SoC/PMU die is IOHID "PMU tdie1..14" only. "PMU2 tdie*" responds ~3x
-//   less under CPU load and is a separate family, kept as its own reading.
-// - SSD is the median of NAND + TH*: NAND is integer-quantized and spiked
-//   to 44 C for one tick under CPU load while TH* stayed <= 40.3 C, so a
-//   combined max would inherit that spike.
-// - Deliberately unmapped: tcal/TR0Z (constant 51.82 C calibration), Ta*/Tz*
-//   (constant 6.2 C / permanent 0), tdev (channel meaning unproven), TCMb
-//   (aggregate definition unknown), Ts/TV/Tm/Tf and other board keys, and
-//   the low-confidence TVA0/TW0P candidates.
-// Exact per-core key assignment is NOT proven by the probe data; these are
-// cluster-level hotspot/representative groups, not per-core sensors.
+// MARK: - Top CPU processes
 
-typedef struct {
-    int group;
-    const char *keys; // space-separated fourcc keys
-    int min_valid;
-} MMTempGroupDef;
-
-static const MMTempGroupDef kMMTempGroups[] = {
-    { MM_TEMP_GROUP_P_HOTSPOT,
-      "Tp02 Tp06 Tp0A Tp0E Tp0W Tp0Z Tp0c Tp0f Tp1C Tp1G Tp1S Tp3P Tp3T Tp3X", 7 },
-    { MM_TEMP_GROUP_P_MIDDLE,
-      "Tp01 Tp05 Tp09 Tp0D Tp0V Tp0Y Tp0b Tp0e Tp1B Tp1F Tp1R Tp3O Tp3S Tp3W", 7 },
-    { MM_TEMP_GROUP_P_REP,
-      "Tp00 Tp04 Tp08 Tp0C Tp0U Tp0X Tp0a Tp0d Tp1A Tp1E Tp1Q", 6 },
-    { MM_TEMP_GROUP_E_HOTSPOT, "Te06 Te0A Te0I Te0T Te0V Te0X", 3 },
-    { MM_TEMP_GROUP_E_MIDDLE, "Te05 Te09 Te0H Te0S Te0U Te0W", 3 },
-    { MM_TEMP_GROUP_E_REP, "Te04 Te08 Te0G Te0R", 2 },
-    { MM_TEMP_GROUP_GPU_HOTSPOT,
-      "Tg0D Tg0H Tg0L Tg0P Tg0V Tg0Y Tg0e Tg0k Tg0n", 5 },
-    { MM_TEMP_GROUP_GPU_REP,
-      "Tg0C Tg0G Tg0K Tg0O Tg0U Tg0X Tg0d Tg0j Tg0m", 5 },
-    // SMC fallback for SoC/PMU die when IOHID tdie disappears.
-    { MM_TEMP_GROUP_SOC_SMC,
-      "TPD0 TPD1 TPD2 TPD3 TPD4 TPD5 TPD6 TPD7 TPD8 TPD9 "
-      "TPDA TPDB TPDC TPDD TPDE TPDF TPDX", 9 },
-    // SMC fallback for the separate PMU2 die family.
-    { MM_TEMP_GROUP_PMU2_SMC,
-      "TRD0 TRD1 TRD2 TRD3 TRD4 TRD5 TRD6 TRD7 TRDX", 5 },
-    { MM_TEMP_GROUP_SSD_SMC, "TH0a TH0b TH0p TH0x", 3 },
-    // TCMz tracked max(Tp*) exactly on 290/300 CPU-load ticks; it is a good
-    // P-hotspot fallback, not a per-tick replacement (outliers to +16.8 C).
-    { MM_TEMP_GROUP_P_TCMZ, "TCMz", 1 },
-};
-
-static int mm_temp_group_key_count(const char *keys) {
-    int n = 0;
-    for (const char *p = keys; *p; p++) {
-        if (*p == ' ') n++;
-    }
-    return n + 1;
+bool mm_top_process_attempt_due(bool full_mode, bool detail_visible,
+                                double now, double last_attempt) {
+    return full_mode && detail_visible && isfinite(now) && now >= 0.0 &&
+           (!isfinite(last_attempt) || last_attempt < 0.0 ||
+            now < last_attempt || now - last_attempt >= MM_TOP_PROCESS_INTERVAL_SECONDS);
 }
 
-int mm_temp_group_for_smc_key(const char key[4]) {
-    if (!key) return MM_TEMP_GROUP_NONE;
-    for (size_t g = 0; g < sizeof(kMMTempGroups) / sizeof(kMMTempGroups[0]); g++) {
-        const char *p = kMMTempGroups[g].keys;
-        while (*p) {
-            // Every token is a 4-char key, space-separated.
-            if (memcmp(p, key, 4) == 0) return kMMTempGroups[g].group;
-            p += 4;
-            if (*p == ' ') p++;
-        }
-    }
-    return MM_TEMP_GROUP_NONE;
-}
-
-int mm_temp_group_expected_count(int group) {
-    for (size_t g = 0; g < sizeof(kMMTempGroups) / sizeof(kMMTempGroups[0]); g++) {
-        if (kMMTempGroups[g].group == group) {
-            return mm_temp_group_key_count(kMMTempGroups[g].keys);
-        }
-    }
-    return 0;
-}
-
-int mm_temp_group_min_valid(int group) {
-    for (size_t g = 0; g < sizeof(kMMTempGroups) / sizeof(kMMTempGroups[0]); g++) {
-        if (kMMTempGroups[g].group == group) return kMMTempGroups[g].min_valid;
-    }
-    return 0;
-}
-
-int mm_iohid_temp_kind(const char *product) {
-    if (!product) return MM_IOHID_TEMP_NONE;
-    if (strcmp(product, "NAND CH0 temp") == 0) return MM_IOHID_TEMP_NAND;
-    // Exact "PMU tdieN" (N=1..14) / "PMU2 tdieN" (N=1..10). tcal/tdev and
-    // any future substring lookalike stay unmapped on purpose.
-    const char *num = NULL;
-    int kind = MM_IOHID_TEMP_NONE;
-    int max_n = 0;
-    if (strncmp(product, "PMU2 tdie", 9) == 0) {
-        num = product + 9;
-        kind = MM_IOHID_TEMP_PMU2;
-        max_n = 10;
-    } else if (strncmp(product, "PMU tdie", 8) == 0) {
-        num = product + 8;
-        kind = MM_IOHID_TEMP_PMU;
-        max_n = 14;
-    } else {
-        return MM_IOHID_TEMP_NONE;
-    }
-    if (!isdigit((unsigned char)num[0])) return MM_IOHID_TEMP_NONE;
-    char *end = NULL;
-    long n = strtol(num, &end, 10);
-    if (!end || *end != '\0' || n < 1 || n > max_n) return MM_IOHID_TEMP_NONE;
-    return kind;
-}
-
-static int mm_double_cmp(const void *pa, const void *pb) {
-    double a = *(const double *)pa;
-    double b = *(const double *)pb;
-    return (a > b) - (a < b);
-}
-
-bool mm_temp_aggregate(const double *values, int count, int mode, int min_valid,
-                       double *out_celsius, int *out_valid_count) {
-    if (out_valid_count) *out_valid_count = 0;
-    if (!values || count <= 0 || !out_celsius) return false;
-    if (mode != MM_TEMP_AGG_MAX && mode != MM_TEMP_AGG_MEDIAN) return false;
-    if (min_valid < 1) min_valid = 1;
-
-    // Largest mapped group is 17 keys; 64 leaves headroom without malloc.
-    double valid[64];
-    int n = 0;
-    for (int i = 0; i < count && n < 64; i++) {
-        double v = values[i];
-        // 10..125 C inclusive. The GPU tier reports -4.5/0.8 C sentinels
-        // while power-gated; constant 0/6.2 C keys are likewise excluded.
-        if (isfinite(v) && v >= 10.0 && v <= 125.0) valid[n++] = v;
-    }
-    if (out_valid_count) *out_valid_count = n;
-    if (n < min_valid) return false;
-
-    if (mode == MM_TEMP_AGG_MAX) {
-        double best = valid[0];
-        for (int i = 1; i < n; i++) {
-            if (valid[i] > best) best = valid[i];
-        }
-        *out_celsius = best;
-        return true;
-    }
-    qsort(valid, (size_t)n, sizeof(double), mm_double_cmp);
-    *out_celsius = (n % 2 == 1) ? valid[n / 2]
-                                : (valid[n / 2 - 1] + valid[n / 2]) / 2.0;
-    return true;
-}
-
-bool mm_temp_trailing_mean(const double *times, const double *values, int count,
-                           double now, double window_seconds, double *out_mean) {
-    if (!times || !values || count <= 0 || !out_mean) return false;
-    if (!isfinite(now) || !isfinite(window_seconds) || window_seconds <= 0.0) {
+bool mm_proc_cpu_percent(const MMProcCPUSample *prev,
+                         const MMProcCPUSample *curr,
+                         uint32_t timebase_numer, uint32_t timebase_denom,
+                         double *out_percent) {
+    if (!prev || !curr || !out_percent || curr->pid <= 0 ||
+        prev->pid != curr->pid || curr->start_sec == 0 ||
+        curr->start_sec != prev->start_sec ||
+        curr->start_usec >= 1000000 || curr->start_usec != prev->start_usec ||
+        curr->total_cpu_ticks < prev->total_cpu_ticks ||
+        !isfinite(prev->sample_uptime) || prev->sample_uptime < 0.0 ||
+        !isfinite(curr->sample_uptime) || curr->sample_uptime < 0.0 ||
+        !timebase_numer || !timebase_denom) {
         return false;
     }
-    double sum = 0.0;
-    int n = 0;
-    for (int i = 0; i < count; i++) {
-        double t = times[i];
-        double v = values[i];
-        if (isfinite(t) && isfinite(v) && t > now - window_seconds && t <= now) {
-            sum += v;
-            n++;
+    double elapsed = curr->sample_uptime - prev->sample_uptime;
+    if (!isfinite(elapsed) || elapsed < MM_TOP_PROCESS_MIN_DELTA_SECONDS ||
+        elapsed > MM_TOP_PROCESS_MAX_DELTA_SECONDS) return false;
+    double delta_ticks = (double)(curr->total_cpu_ticks - prev->total_cpu_ticks);
+    double pct = delta_ticks * ((double)timebase_numer / timebase_denom) /
+                 (elapsed * 1e9) * 100.0;
+    if (!isfinite(pct)) return false;
+    *out_percent = pct;
+    return true;
+}
+
+void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
+                             int32_t pid, const char *name,
+                             double cpu_percent) {
+    if (!list || !count || max_count <= 0 || pid <= 0 || !name || name[0] == '\0') {
+        return;
+    }
+    if (!isfinite(cpu_percent) || cpu_percent <= 0.0) return;
+
+    int n = *count;
+    if (n < 0) n = 0;
+    if (n > max_count) n = max_count;
+
+    int pos = n;
+    for (int i = 0; i < n; i++) {
+        if (cpu_percent > list[i].cpuPercent ||
+            (cpu_percent == list[i].cpuPercent && pid < list[i].pid)) {
+            pos = i;
+            break;
         }
     }
-    if (n == 0) return false;
-    *out_mean = sum / (double)n;
-    return true;
+    if (pos >= max_count) return;
+
+    int new_count = (n < max_count) ? (n + 1) : max_count;
+    for (int i = new_count - 1; i > pos; i--) {
+        list[i] = list[i - 1];
+    }
+    list[pos].pid = pid;
+    strncpy(list[pos].name, name, sizeof(list[pos].name) - 1);
+    list[pos].name[sizeof(list[pos].name) - 1] = '\0';
+    list[pos].cpuPercent = cpu_percent;
+    *count = new_count;
 }
 
 static int mm_hex_digit(char c) {
@@ -1326,7 +1210,7 @@ bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size
     } else if (size == 2 &&
                (memcmp(type, "fp", 2) == 0 || memcmp(type, "sp", 2) == 0)) {
         // fpXY/spXY: 16-bit big-endian fixed point, Y hex digit = fraction
-        // bits. Covers fpe2 (BE16/4, fan RPM) and sp78 ((int16)BE16/256).
+        // bits. Covers fpe2 (BE16/4) and sp78 ((int16)BE16/256).
         int frac = mm_hex_digit(type[3]);
         if (frac < 0 || mm_hex_digit(type[2]) < 0) return false;
         uint16_t raw = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);

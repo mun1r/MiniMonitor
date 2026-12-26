@@ -6,7 +6,8 @@ Run from a GUI Terminal, with MiniMonitor quit:
 
 Uses temporary detached git worktrees. No sudo, installs, script-written
 preferences, checkout of your current branch, or killing other applications.
-Optional alerts mode requires pre-authorized notifications and manual verification.
+Alerts mode requires pre-authorized notifications and verifies in-process state automatically.
+Synthetic checks exercise each revision without touching hardware or sending notifications.
 Resource and isolated sensor phases are separate. Optional CPU and Metal GPU
 workloads run only during bounded warm-up/measurement windows. Stop with
 Ctrl-C if needed; no sudo, memory pressure, disk fill, or thermal targets.
@@ -29,11 +30,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
+
+import benchmark_alerts as alerts
 import time
 from datetime import datetime, timezone
 
-BEFORE = "5d92e09ab11429e5034faac04a19572becff3a16"
-AFTER = "48760709b636e5df69c4519970054f7b0a0e94f5"
+BEFORE = "48760709b636e5df69c4519970054f7b0a0e94f5"
+AFTER = "HEAD"
 SOURCES = ("SystemMonitor.c", "MonitorThermal.c", "MonitorPower.c",
            "MonitorDisk.c", "MonitorNetwork.c", "CoreHelpers.c")
 MIB = 1024 * 1024
@@ -247,6 +251,12 @@ static void num(const char *key, double v) {
     METRIC(key "_source", (t).available, (t).source); \
     METRIC(key "_valid_count", (t).available, (t).validCount); \
 } while (0)
+#define NO_TEMP(key) do { \
+    num(key "_raw_c", NAN); \
+    num(key "_display_c", NAN); \
+    num(key "_source", NAN); \
+    num(key "_valid_count", NAN); \
+} while (0)
 
 typedef struct {
     mach_port_t host;
@@ -306,7 +316,9 @@ int main(void) {
     while (fgets(line, sizeof(line), stdin)) {
         if (line[0] == 'Q') break;
         if (line[0] != 'S') continue;
+#ifdef MM_BENCH_LEGACY_SENSORS
         double temp_before = m->last_temp_uptime;
+#endif
         double power_before = m->last_power_uptime;
         double disk_before = m->last_disk_uptime;
         double smart_before = m->last_smart_uptime;
@@ -319,7 +331,13 @@ int main(void) {
         double end = stamp();
         printf("{\"start_s\":%.9f", start);
         num("end_s", end);
+#ifdef MM_BENCH_LEGACY_SENSORS
+        num("legacy_sensors", 1);
         num("fresh_temp", m->last_temp_uptime != temp_before);
+#else
+        num("legacy_sensors", 0);
+        num("fresh_temp", 0);
+#endif
         num("fresh_power", m->last_power_uptime != power_before);
         num("fresh_capacity", m->last_disk_uptime != disk_before);
         num("fresh_smart", m->last_smart_uptime != smart_before);
@@ -327,7 +345,11 @@ int main(void) {
         num("ref_ram_gib", ref_mem);
         num("ref_ram_pct", ref_mem_pct);
         METRIC("cpu_pct", s.cpuAvailable, s.cpuUsage);
+#ifdef MM_BENCH_LEGACY_SENSORS
         METRIC("gpu_pct", s.gpuAvailable, s.gpuUsage);
+#else
+        num("gpu_pct", NAN);
+#endif
         METRIC("ram_gib", s.memoryAvailable, s.memoryUsedGB);
         METRIC("ram_pct", s.memoryAvailable, s.memoryPercent);
         METRIC("swap_gib", s.swapAvailable, s.swapUsedGB);
@@ -337,17 +359,33 @@ int main(void) {
         METRIC("disk_write_Bps", s.diskIOAvailable && s.diskIORateAvailable, s.diskWriteBps);
         METRIC("root_used_pct", s.diskAvailable, s.diskPercent);
         METRIC("root_free_GB", s.diskAvailable, s.diskFreeGB);
+#ifdef MM_BENCH_LEGACY_SENSORS
         TEMP("p_hotspot", s.pCoreHotspot);
         TEMP("e_hotspot", s.eCoreHotspot);
         TEMP("gpu_hotspot", s.gpuHotspot);
         TEMP("soc_die", s.socDie);
         TEMP("ssd", s.ssdTemp);
         METRIC("fan_rpm", s.hasFan, s.fanRPM);
+#else
+        NO_TEMP("p_hotspot");
+        NO_TEMP("e_hotspot");
+        NO_TEMP("gpu_hotspot");
+        NO_TEMP("soc_die");
+        NO_TEMP("ssd");
+        num("fan_rpm", NAN);
+#endif
         METRIC("soc_W", s.hasSoCPackagePower, s.socPackagePowerW);
+#ifdef MM_BENCH_LEGACY_SENSORS
         METRIC("cpu_W", s.hasCPUPower, s.cpuPowerW);
         METRIC("gpu_W", s.hasGPUPower, s.gpuPowerW);
         METRIC("ane_W", s.hasANEPower, s.anePowerW);
         METRIC("dram_W", s.hasDRAMPower, s.dramPowerW);
+#else
+        num("cpu_W", NAN);
+        num("gpu_W", NAN);
+        num("ane_W", NAN);
+        num("dram_W", NAN);
+#endif
         METRIC("system_W", s.hasSmcSystemPower, s.smcSystemPowerW);
         METRIC("adapter_W", s.hasAdapterPower, s.adapterPowerW);
         METRIC("smart_temp_c", s.hasSmart && s.smartTempAvailable, s.smartTempC);
@@ -385,6 +423,10 @@ for key in ("p_hotspot", "e_hotspot", "gpu_hotspot", "soc_die", "ssd"):
         METRICS[key + "_" + variant] = ("fresh_temp", key + "_source", "°C")
 for key in ("soc_W", "cpu_W", "gpu_W", "ane_W", "dram_W", "system_W", "adapter_W"):
     METRICS[key] = ("fresh_power", None, "W")
+LEGACY_ONLY = {"gpu_pct", "fan_rpm", "cpu_W", "gpu_W", "ane_W", "dram_W"} | {
+    key + "_" + variant for key in ("p_hotspot", "e_hotspot", "gpu_hotspot", "soc_die", "ssd")
+    for variant in ("raw_c", "display_c")
+}
 REFERENCE = {"cpu_pct": "ref_cpu_pct", "ram_gib": "ref_ram_gib", "ram_pct": "ref_ram_pct"}
 
 
@@ -477,7 +519,10 @@ def compile_helpers(work, trees, out, include_sensors, include_gpu=False):
         source = work / "sensor_probe.c"
         source.write_text(PROBE_C)
         for version, tree in trees.items():
-            call(cmd + ["-I", tree, source] + [tree / s for s in SOURCES] +
+            legacy = (tree / "MonitorThermal.c").exists()
+            sources = [tree / s for s in SOURCES if (tree / s).exists()]
+            defines = ["-DMM_BENCH_LEGACY_SENSORS=1"] if legacy else []
+            call(cmd + defines + ["-I", tree, source] + sources +
                  ["-framework", "CoreFoundation", "-framework", "IOKit",
                   "-framework", "SystemConfiguration", "-lm",
                   "-o", work / ("probe_" + version)], stdout=log, stderr=subprocess.STDOUT)
@@ -561,39 +606,92 @@ class Workload:
         self.close()
 
 
+def alert_environment(token=None, delivery=False):
+    env = dict(os.environ)
+    env.pop("MM_ALERT_BENCH_TOKEN", None)
+    env.pop("MM_ALERT_BENCH_DELIVERY", None)
+    if token:
+        env["MM_ALERT_BENCH_TOKEN"] = token
+        if delivery:
+            env["MM_ALERT_BENCH_DELIVERY"] = "1"
+    return env
+
+
+def app_launch_args(tree, mode):
+    legacy = (tree / "MonitorThermal.c").exists()
+    if mode == "detailed" and not legacy:
+        raise RuntimeError("Detailed menu bar mode was removed; compare compact instead.")
+    args = [str(tree / "MiniMonitor.app/Contents/MacOS/MiniMonitor")]
+    if legacy:
+        args += ["-detailedMenuBar", "YES" if mode == "detailed" else "NO"]
+    return args + ["-alertsEnabled", "YES" if mode == "alerts" else "NO"]
+
+
+def delivery_smoke(version, tree, out):
+    """One clearly labelled real delivery test, outside any resource measurement."""
+    ensure_quit()
+    token = uuid.uuid4().hex
+    log_path = out / f"alerts-delivery-{version}.log"
+    proc = None
+    with log_path.open("w") as log:
+        try:
+            proc = subprocess.Popen(app_launch_args(tree, "alerts"),
+                                    stdout=log, stderr=subprocess.STDOUT,
+                                    env=alert_environment(token, delivery=True))
+            alerts.wait_ready(log_path, token, proc)
+            deadline = time.monotonic() + 18
+            records = []
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError("Delivery test process exited; see log.")
+                records = alerts.read_records(log_path, token, proc.pid)
+                if any(r["kind"] == "delivery" for r in records):
+                    break
+                time.sleep(.2)
+            posts = [r for r in records if r["kind"] == "post" and r.get("test")]
+            ids = {r["id"] for r in posts}
+            additions = [r for r in records if r["kind"] == "add" and r["id"] in ids]
+            observed = any(r["kind"] == "delivery" and r["id"] in ids and r.get("observed")
+                           for r in records)
+            accepted = len(additions) == 1 and additions[0].get("accepted") is True
+            result = {"version": version, "test_posts": len(posts), "accepted": int(accepted),
+                      "observed_in_notification_center": int(observed),
+                      "result": ("observed" if len(posts) == 1 and accepted and observed else
+                                 "rejected" if len(additions) == 1 and additions[0].get("accepted") is False
+                                 else "inconclusive")}
+            print(f"  [DELIVERY] {version}: {result['result']}", flush=True)
+            return result
+        finally:
+            stop(proc)
+
+
 def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
     ensure_quit()
-    app = tree / "MiniMonitor.app/Contents/MacOS/MiniMonitor"
     tag = f"{profile}-{mode}-r{round_no}-{version}"
     seconds = args.alerts_seconds if mode == "alerts" and args.alerts_seconds else args.seconds
     print(f"\n[RESOURCE] {tag} | warm-up {args.warmup}s + measure {seconds}s", flush=True)
     workload = Workload(profile, helper.parent, out, tag, args)
     rows = []
     proc = None
-    with (out / (tag + ".log")).open("w") as log:
+    log_path = out / (tag + ".log")
+    token = uuid.uuid4().hex if mode == "alerts" else None
+    with log_path.open("w") as log:
         try:
             # Argument-domain overrides for this process; do not use defaults write.
-            proc = subprocess.Popen([str(app), "-detailedMenuBar",
-                                     "YES" if mode == "detailed" else "NO",
-                                     "-alertsEnabled", "YES" if mode == "alerts" else "NO"],
-                                    stdout=log, stderr=subprocess.STDOUT)
-            if mode == "open":
+            proc = subprocess.Popen(app_launch_args(tree, mode), stdout=log, stderr=subprocess.STDOUT,
+                                    env=alert_environment(token))
+            if mode in ("open", "system"):
                 if not sys.stdin.isatty():
-                    raise RuntimeError("Mode open membutuhkan Terminal interaktif.")
+                    raise RuntimeError("Mode popover membutuhkan Terminal interaktif.")
                 time.sleep(3)
-                input("Tekan Enter saat siap. Anda punya 10 detik untuk membuka Overview: ")
+                page = "System" if mode == "system" else "Overview"
+                input(f"Tekan Enter saat siap. Anda punya 10 detik untuk membuka {page}: ")
                 print("Buka popover sekarang; jangan klik Terminal atau tempat lain sampai pengukuran selesai.",
                       flush=True)
                 time.sleep(10)
             elif mode == "alerts":
-                if not sys.stdin.isatty():
-                    raise RuntimeError("Mode alerts membutuhkan Terminal interaktif.")
-                time.sleep(3)
-                answer = input(
-                    "Pastikan notifikasi MiniMonitor sudah diizinkan, klik kanan ikon, "
-                    "periksa Alerts dicentang, tutup menu, ketik yes jika benar: ").strip().lower()
-                if answer != "yes":
-                    raise RuntimeError("Alerts belum terverifikasi; run dibatalkan.")
+                alerts.wait_ready(log_path, token, proc)
+                print("  [ALERTS] Authorized; alert engine active. Keep popover closed.", flush=True)
             workload.start()
             time.sleep(args.warmup)
             workload.check()
@@ -636,23 +734,26 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
             ui_verified = "not-checked"
             notifications = ""
             observation = ""
-            if mode == "open":
+            alert_summary = {}
+            if mode in ("open", "system"):
                 print("Pengukuran selesai. Lihat popover sebelum kembali ke Terminal.", flush=True)
-                ui_verified = input("Overview tetap terbuka sepanjang run? (yes/no/unknown): ").strip().lower()
+                ui_verified = input(f"{page} tetap terbuka sepanjang run? (yes/no/unknown): ").strip().lower()
                 if ui_verified not in ("yes", "no"):
                     ui_verified = "unknown"
                 observation = input("Catatan tampilan/sensor (opsional, Enter untuk lewati): ").strip()
             elif mode == "alerts":
-                ui_verified = input("Alerts tetap aktif sepanjang run? (yes/no/unknown): ").strip().lower()
-                if ui_verified not in ("yes", "no"):
-                    ui_verified = "unknown"
-                notifications = input("Jumlah notifikasi MiniMonitor yang terlihat (0/angka/unknown): ").strip()
-                if not notifications.isdecimal():
-                    notifications = "unknown"
-                observation = input("Jenis notifikasi/catatan (opsional, Enter untuk lewati): ").strip()
+                # Give in-flight OS add callbacks a bounded chance to finish,
+                # after the measured CPU interval and load have ended.
+                time.sleep(1)
+                evidence = alerts.read_records(log_path, token, proc.pid)
+                alert_summary = alerts.verify_window(evidence, base[0], last[0])
+                ui_verified = alert_summary["ui_verified"]
+                print(f"  [ALERTS] {alert_summary['alerts_verification']}; "
+                      f"{alert_summary['notification_attempts']} real submission attempt(s)", flush=True)
+                csv_file(out / (tag + "-alert-evidence.csv"), evidence)
             summary = {"profile": profile, "mode": mode, "round": round_no, "version": version,
                        "ui_verified": ui_verified, "observed_notifications": notifications,
-                       "ui_observation": observation,
+                       "ui_observation": observation, **alert_summary,
                        "duration_s": elapsed, "cpu_seconds": cpu_seconds,
                        "host_cpu_median_pct": median([r["host_cpu_pct"] for r in rows if r["host_cpu_pct"] is not None]),
                        "host_cpu_p95_pct": percentile([r["host_cpu_pct"] for r in rows if r["host_cpu_pct"] is not None], .95),
@@ -796,7 +897,7 @@ def summarize_resources(runs):
     for profile, mode in dict.fromkeys((r.get("profile", "idle"), r["mode"]) for r in runs):
         all_runs = [r for r in runs if r["mode"] == mode and r.get("profile", "idle") == profile]
         # Interactive results are only comparable when the intended UI mode was confirmed.
-        if mode in ("open", "alerts"):
+        if mode in ("open", "system", "alerts"):
             rounds = {}
             for run in all_runs:
                 if run.get("ui_verified") == "yes":
@@ -819,12 +920,15 @@ def summarize_resources(runs):
 
 
 def sensor_metric_stats(rows, metric, fresh, source):
-    attempts = [r for r in rows if not fresh or r.get(fresh)]
+    supported = [r for r in rows if metric not in LEGACY_ONLY or r.get("legacy_sensors", 1)]
+    attempts = [r for r in supported if not fresh or r.get(fresh)]
     valid = [r for r in attempts if r.get(metric) is not None and math.isfinite(r[metric])]
     values = [r[metric] for r in valid]
     sources = sorted({r[source] for r in valid if source and r.get(source) is not None})
     zero = sum(v == 0 for v in values)
-    return {"attempts": len(attempts), "available": len(values),
+    return {"support": "unknown" if not rows else "supported" if len(supported) == len(rows)
+            else "unsupported" if not supported else "partial",
+            "attempts": len(attempts), "available": len(values),
             "availability_pct": 100 * len(values) / len(attempts) if attempts else None,
             "zero": zero, "zero_pct": 100 * zero / len(values) if values else None,
             "median": median(values), "p05": percentile(values, .05),
@@ -895,7 +999,13 @@ def fmt(value, digits=3):
     return "N/A" if value is None else f"{value:.{digits}f}"
 
 
-def report(out, meta, runs, rows):
+def availability_label(row, version, numerator="available", denominator="attempts"):
+    if row[version + "_support"] != "supported":
+        return row[version + "_support"]
+    return f"{row[version + '_' + numerator]}/{row[version + '_' + denominator]}"
+
+
+def report(out, meta, runs, rows, alert_checks=(), delivery_checks=()):
     resource = summarize_resources(runs)
     sensor, ref, diag, session_stats = summarize_sensors(rows)
     csv_file(out / "resource_runs.csv", runs)
@@ -939,7 +1049,8 @@ def report(out, meta, runs, rows):
              f"- Resource: {meta['options']['seconds']}s / run, {meta['options']['rounds']} rounds per mode.",
              f"- Sensors: {meta['options'].get('sensor_seconds', 'N/A')}s per version per phase; "
              f"{meta['options'].get('sensor_rounds', 1)} round(s), isolated AB/BA.",
-             "- Popover closed and Alerts disabled for compact/detailed. Open/Alerts mode is user-confirmed, not automatically verified; unconfirmed runs are excluded from summaries but retained in raw CSV.",
+             "- Popover closed and Alerts disabled for compact/detailed. Overview/System popovers are user-confirmed; Alerts is automatically verified with in-process state, notification authorization and engine heartbeats. Incomplete A/B pairs are excluded but retained in raw CSV.",
+             "- The redesigned C probe does not measure the OS thermal state; it is passed as unknown in this probe. Popover/alerts checks exercise the app path separately.",
              "- CPU/GPU load profiles are separated. resource_runs.csv records host CPU median/P95 during app runs. Metal command-buffer timing is workload duty cycle, not the GPU device-utilization percentage.",
              "- CPU % uses cumulative process CPU time converted from Mach ticks to nanoseconds: 100% = one logical core. Positive reduction is improvement.",
              "- RAM is process RSS and physical footprint in MiB. Footprint is generally more informative on macOS.",
@@ -949,11 +1060,39 @@ def report(out, meta, runs, rows):
     for r in resource:
         lines.append(f"| {r['profile']} | {r['mode']} | {r['metric']} | {fmt(r['before_median'])} | "
                      f"{fmt(r['after_median'])} | {fmt(r['reduction_pct'],2)} | {r['excluded_unverified']} |")
+    if any(r["mode"] == "alerts" for r in runs):
+        lines += ["", "## Alerts automatic verification (real workload)",
+                  "| Profile | Round | Version | Verification | Evaluations | Network/disk/SMART fresh | OS attempts / accepted / rejected / unknown |",
+                  "|---|---:|---|---|---:|---|---|"]
+        for r in runs:
+            if r["mode"] == "alerts":
+                lines.append(f"| {r['profile']} | {r['round']} | {r['version']} | {r.get('alerts_verification', 'N/A')} | "
+                             f"{r.get('alert_evaluations', 'N/A')} | "
+                             f"{r.get('alert_network_fresh', 'N/A')}/{r.get('alert_disk_fresh', 'N/A')}/{r.get('alert_smart_fresh', 'N/A')} | "
+                             f"{r.get('notification_attempts', 'N/A')}/{r.get('notification_accepted', 'N/A')}/"
+                             f"{r.get('notification_rejected', 'N/A')}/{r.get('notification_unconfirmed', 'N/A')} |")
+        lines += ["Evidence is PID/token-scoped to the temporary app. Authorization is polled; disabled, open, sleep or stale heartbeat intervals invalidate the pair. An accepted add request is not proof of a visible banner."]
+    if alert_checks:
+        lines += ["", "## Synthetic notification decision accuracy",
+                  "Same independent scenarios run against each revision's real AlertEngine; no stress or actual notifications. Exact category, severity, message and sample step are compared.",
+                  "| Version | Scenario | Steps passed | False positive | False negative |",
+                  "|---|---|---:|---:|---:|"]
+        for r in alert_checks:
+            lines.append(f"| {r['version']} | {r['scenario']} | {r['passed']}/{r['steps']} | "
+                         f"{r['false_positive']} | {r['false_negative']} |")
+    if delivery_checks:
+        lines += ["", "## Optional real delivery smoke test",
+                  "One labelled notification per version, outside measurement. Observed in Notification Center is not proof of banner/sound presentation.",
+                  "| Version | Posts | OS accepted | Observed in Notification Center | Result |",
+                  "|---|---:|---:|---:|---|"]
+        for r in delivery_checks:
+            lines.append(f"| {r['version']} | {r['test_posts']} | {r['accepted']} | "
+                         f"{r['observed_in_notification_center']} | {r['result']} |")
     lines += ["", "## Isolated sensor distributions (after − before)", "",
               "One full + disk-detail C sampler at a time; separate warm-up, measurement, and cooldown windows "
               "in alternating AB/BA round order. Only rounds with timing-qualified samples on both versions "
               "are included. Unavailable readings are excluded from value summaries, not treated as zero; "
-              "availability and explicit zeros are recorded separately. SMART and other throttled sensors use "
+              "availability and explicit zeros are recorded separately. Removed sensors are unsupported, not failed readings. SMART and other throttled sensors use "
               "fresh attempts only. Medians are pooled within each version across complete rounds, with "
               "per-session distributions in sensor_session_summary.csv. "
               "Median differences are descriptive across different time windows, NOT point-by-point error/MAE.",
@@ -961,7 +1100,7 @@ def report(out, meta, runs, rows):
               "|---|---|---|---:|---:|---:|---:|---:|"]
     for r in sensor:
         lines.append(f"| {r['phase']} | {r['metric']} | {r['unit']} | "
-                     f"{r['before_available']}/{r['before_attempts']} | {r['after_available']}/{r['after_attempts']} | "
+                     f"{availability_label(r, 'before')} | {availability_label(r, 'after')} | "
                      f"{fmt(r['before_median'])} | {fmt(r['after_median'])} | {fmt(r['median_delta'])} |")
     if sensor:
         lines += ["", "## GPU and SMART isolation checks",
@@ -972,8 +1111,8 @@ def report(out, meta, runs, rows):
         for phase in dict.fromkeys(r["phase"] for r in sensor):
             gpu = next(r for r in sensor if r["phase"] == phase and r["metric"] == "gpu_pct")
             smart = next(r for r in sensor if r["phase"] == phase and r["metric"] == "smart_health_ok")
-            lines.append(f"| {phase} | {gpu['before_zero']}/{gpu['before_available']} | "
-                         f"{gpu['after_zero']}/{gpu['after_available']} | "
+            lines.append(f"| {phase} | {availability_label(gpu, 'before', 'zero', 'available')} | "
+                         f"{availability_label(gpu, 'after', 'zero', 'available')} | "
                          f"{smart['before_available']}/{smart['before_attempts']} | "
                          f"{smart['after_available']}/{smart['after_attempts']} |")
     lines += ["", "## Independent OS read checks (sampler − OS reference)", "",
@@ -1013,7 +1152,7 @@ def report(out, meta, runs, rows):
               "- Rates and temperatures can legitimately vary across non-simultaneous runs; equal timing, cooldown and AB/BA order reduce but do not eliminate drift. No point-by-point sensor MAE is valid across these windows.",
               "- The C probe does not call CoreWLAN (Wi-Fi signal and connection UI are not validated), does not exercise AppKit layout, "
               "and does not test the opt-in alert state machine; those require app-level tests.",
-              "- Resource results include the app process only, not WindowServer or system-wide power; do not claim energy savings from this test alone. Alerts mode tests resource cost and records user-observed notifications, not notification correctness. No notification during normal load is not a failure; no dangerous thermal, memory, or disk conditions are induced.",
+              "- Resource results include the app process only, not WindowServer or system-wide power; do not claim energy savings from this test alone. Alerts instrumentation adds small equal logging/authorization overhead to both revisions; it is not present in production builds. Real workload counts OS submission attempts/acceptance, not banners. Synthetic fixtures test decision accuracy separately; no dangerous conditions are induced.",
               "- Only this script’s sampler is isolated; close other GPU/SMART monitoring utilities before running. Metal duty is a workload check, not a GPU utilization reference. No fixed pass/fail tolerance is asserted: compare results under repeatable idle and workload phases. "
               "A single run, small device fluctuations or different background jobs can distort A/B results.",
               "- Raw per-run CSVs, logs and metadata.json are saved alongside this report.", ""]
@@ -1027,6 +1166,7 @@ def report(out, meta, runs, rows):
 
 
 def self_test():
+    alerts.self_test()
     assert percentile([1, 3], .95) == 2.9
     assert errors([-2, 2])["mae"] == 2 and errors([-2, 2])["bias"] == 0
     assert errors([])["n"] == 0 and errors([])["mae"] is None
@@ -1056,6 +1196,10 @@ def self_test():
     assert gpu["before_zero"] == 1 and gpu["after_zero"] == 0 and gpu["before_zero_pct"] == 50
     assert gpu["before_median"] == 47 and gpu["after_median"] == 94 and gpu["median_delta"] == 47
     assert gpu["comparable_rounds"] == 1 and "mae" not in gpu
+    removed = sensor_metric_stats([{"legacy_sensors": 0, "gpu_pct": None}], "gpu_pct", None, None)
+    assert removed["support"] == "unsupported" and removed["attempts"] == 0
+    assert removed["availability_pct"] is None
+    assert sensor_metric_stats([{"legacy_sensors": 1, "gpu_pct": None}], "gpu_pct", None, None)["support"] == "supported"
     smart = next(x for x in result if x["metric"] == "smart_health_ok")
     assert (smart["before_attempts"], smart["before_available"]) == (2, 1)
     assert (smart["after_attempts"], smart["after_available"]) == (1, 1)
@@ -1194,7 +1338,7 @@ def parse_args():
     p.add_argument("--cooldown", type=float, default=3, help="idle seconds between runs/phases (default 3)")
     p.add_argument("--rounds", type=int, default=2, help="number of paired runs per mode; order AB, BA ...")
     p.add_argument("--interval", type=float, default=2, help="process resource polling interval (seconds)")
-    p.add_argument("--modes", default="compact,detailed", help="comma-separated compact,detailed,open,alerts (last two interactive)")
+    p.add_argument("--modes", default="compact", help="comma-separated compact,detailed,open,system,alerts (popover modes are interactive; detailed is legacy-only)")
     p.add_argument("--sensor-seconds", type=float, default=120, help="sensor measurement per version per phase; 0 skips sensors")
     p.add_argument("--sensor-rounds", type=int, default=1, help="isolated A/B rounds per sensor phase (2 gives AB/BA)")
     p.add_argument("--sensor-phases", default=None,
@@ -1208,12 +1352,18 @@ def parse_args():
                    help="comma-separated idle,cpu-load,gpu-load,mixed profiles for app runs")
     p.add_argument("--alerts-seconds", type=float, default=None, help="override resource seconds for alerts mode (360 recommended)")
     p.add_argument("--sensor-only", action="store_true", help="skip app resource runs; run only sensor phases")
+    p.add_argument("--alerts-delivery-test", action="store_true",
+                   help="opt-in: one labelled real notification per version outside measurements")
     checks = p.add_mutually_exclusive_group()
     checks.add_argument("--self-test", action="store_true",
                         help="run portable synthetic reporting tests; no actual measurement")
     checks.add_argument("--check-native", action="store_true",
                         help="compile/link embedded macOS helpers against the current checkout; do not start them")
+    checks.add_argument("--alerts-check-only", action="store_true",
+                        help="compile each revision's pure AlertEngine and run safe synthetic scenarios only")
     args = p.parse_args()
+    if args.alerts_delivery_test and (args.alerts_check_only or args.check_native or args.self_test):
+        p.error("check-only modes never post real notifications")
     if args.self_test or args.check_native:
         return args
     numeric = [args.seconds,args.warmup,args.cooldown,args.interval,args.sensor_seconds,args.sensor_interval,args.max_lag]
@@ -1226,8 +1376,8 @@ def parse_args():
         p.error("invalid duration, interval, rounds or load workers")
     args.modes = [x.strip() for x in args.modes.split(",") if x.strip()]
     if (not args.modes or len(set(args.modes)) != len(args.modes)
-        or any(x not in ("compact","detailed","open","alerts") for x in args.modes)):
-        p.error("--modes expects unique compact,detailed,open,alerts values")
+        or any(x not in ("compact","detailed","open","system","alerts") for x in args.modes)):
+        p.error("--modes expects unique compact,detailed,open,system,alerts values")
     args.resource_loads = [x.strip() for x in args.resource_loads.split(",") if x.strip()]
     if (not args.resource_loads or len(set(args.resource_loads)) != len(args.resource_loads)
             or any(x not in ("idle", "cpu-load", "gpu-load", "mixed") for x in args.resource_loads)):
@@ -1250,8 +1400,10 @@ def parse_args():
         p.error("--sensor-phases needs unique enabled profiles (CPU requires --load-workers, GPU requires --gpu-load)")
     if args.sensor_only and not args.sensor_seconds:
         p.error("--sensor-only requires --sensor-seconds > 0")
-    if not args.sensor_only and any(x in ("open", "alerts") for x in args.modes) and not sys.stdin.isatty():
-        p.error("open/alerts modes require interactive Terminal")
+    if args.alerts_delivery_test and (args.sensor_only or "alerts" not in args.modes):
+        p.error("--alerts-delivery-test requires alerts resource mode")
+    if not args.alerts_check_only and not args.sensor_only and any(m in args.modes for m in ("open", "system")) and not sys.stdin.isatty():
+        p.error("popover modes require interactive Terminal")
     if args.sensor_seconds and args.sensor_seconds < args.sensor_interval * 3:
         p.error("sensor phase is too short for at least three samples")
     return args
@@ -1265,13 +1417,39 @@ def check_native(repo_path):
                                  "rev-parse", "--show-toplevel"]))
     with tempfile.TemporaryDirectory(prefix="minimonitor-native-check-") as d:
         work = pathlib.Path(d)
+        legacy = work / "legacy-native"
+        legacy.mkdir()
+        filenames = capture(["git", "-C", repo, "ls-tree", "--name-only", BEFORE]).splitlines()
+        for name in filenames:
+            if name in SOURCES or name.endswith(".h"):
+                content = subprocess.check_output(["git", "-C", str(repo), "show", f"{BEFORE}:{name}"])
+                (legacy / name).write_bytes(content)
         try:
-            compile_helpers(work, {"current": repo}, work, True, True)
+            compile_helpers(work, {"current": repo, "before": legacy}, work, True, True)
         except subprocess.CalledProcessError:
             log = work / "helper-build.log"
             if log.exists():
                 print(log.read_text(), file=sys.stderr)
             raise
+        # Historical benchmark targets are checked, not just current HEAD.
+        # Typecheck isolated overlay against the exact source sets; no UI launch.
+        for version, ref in (("before", BEFORE), ("after", AFTER)):
+            scratch = work / ("alert-" + version)
+            scratch.mkdir()
+            filenames = capture(["git", "-C", repo, "ls-tree", "--name-only", ref]).splitlines()
+            swift_files = [name for name in filenames if name.endswith(".swift")]
+            for name in swift_files + ["SystemMonitor.h"]:
+                content = subprocess.check_output(["git", "-C", str(repo), "show", f"{ref}:{name}"])
+                (scratch / name).write_bytes(content)
+            alerts.install_overlay(scratch)
+            call(["xcrun", "swiftc", "-typecheck", "-warnings-as-errors",
+                  "-target", "arm64-apple-macosx27.0", "-import-objc-header", "SystemMonitor.h",
+                  *swift_files], cwd=scratch)
+            results = alerts.run_scenarios(scratch / "PureLogic.swift", work / ("oracle-" + version), version)
+            failed = [r["scenario"] for r in results if not r["pass"]]
+            if failed:
+                raise RuntimeError(f"Unexpected synthetic oracle result for {version}: {failed}")
+            print(f"PASS: {version} overlay typecheck and synthetic oracle")
     print("PASS: native helpers including Metal workload compiled and linked; CPU time conversion tested (no sensor/GPU sampling).")
 
 
@@ -1282,6 +1460,33 @@ def main():
         return
     if args.check_native:
         check_native(args.repo)
+        return
+    if args.alerts_check_only:
+        repo = pathlib.Path(capture(["git", "-C", args.repo.expanduser(), "rev-parse", "--show-toplevel"]))
+        out = (args.out or pathlib.Path.cwd() / ("mm-benchmark-alert-check-" + datetime.now().strftime("%Y%m%d-%H%M%S"))).expanduser().resolve()
+        out.mkdir(parents=True, exist_ok=False)
+        results = []
+        refs = {}
+        with tempfile.TemporaryDirectory(prefix="mm-alert-oracle-") as d:
+            work = pathlib.Path(d)
+            for version, ref in (("before", args.before), ("after", args.after)):
+                sha = capture(["git", "-C", repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"])
+                refs[version] = sha
+                pure = work / (version + "_PureLogic.swift")
+                pure.write_bytes(subprocess.check_output(["git", "-C", str(repo), "show", f"{sha}:PureLogic.swift"]))
+                results.extend(alerts.run_scenarios(pure, work / ("oracle-" + version), version))
+        if refs["before"] == refs["after"]:
+            raise RuntimeError("Before and after resolve to the same commit.")
+        summary = alerts.summarize_scenarios(results)
+        csv_file(out / "alert_synthetic_steps.csv", results)
+        csv_file(out / "alert_synthetic_summary.csv", summary)
+        (out / "metadata.json").write_text(json.dumps({"utc_start":iso_now(), **refs,
+                  "method":"synthetic-alert-oracle-v1", "real_notifications":False}, indent=2)+"\n")
+        for r in summary:
+            print(f"{r['version']} {r['scenario']}: {r['passed']}/{r['steps']}")
+        print(f"Results: {out}")
+        if any(r["version"] == "after" and not r["pass"] for r in results):
+            raise RuntimeError("One or more optimized synthetic alert scenarios failed; see CSV.")
         return
     # SIGTERM also runs the same cleanup path as Ctrl-C.
     def interrupted(_signum, _frame):
@@ -1310,6 +1515,11 @@ def main():
             raise RuntimeError(f"Commit {ref} not available. Run git fetch origin main first (unshallow if needed).")
     if shas["before"] == shas["after"]:
         raise RuntimeError("Before and after resolve to the same commit.")
+    if not args.sensor_only and "detailed" in args.modes:
+        for version, sha in shas.items():
+            files = capture(["git", "-C", repo, "ls-tree", "--name-only", sha]).splitlines()
+            if "MonitorThermal.c" not in files:
+                raise RuntimeError(f"{version} does not support detailed menu bar mode; choose compact.")
     out = (args.out or pathlib.Path.cwd() / ("mm-benchmark-" + datetime.now().strftime("%Y%m%d-%H%M%S"))).expanduser().resolve()
     out.mkdir(parents=True, exist_ok=False)
     meta = {"utc_start":iso_now(),"before":shas["before"],"after":shas["after"],
@@ -1323,6 +1533,11 @@ def main():
     (out/"metadata.json").write_text(json.dumps(meta,indent=2)+"\n")
     print(f"Results: {out}\nBefore {shas['before']}\nAfter  {shas['after']}",flush=True)
     runs, resource_rows, sensor_rows = [], [], []
+    alert_checks, delivery_checks = [], []
+    instrument_alerts = not args.sensor_only and "alerts" in args.modes
+    if instrument_alerts:
+        meta["alerts_method"] = "benchmark-overlay-automatic-v1"
+        (out/"metadata.json").write_text(json.dumps(meta,indent=2)+"\n")
     # No current checkout modification. Only the script-owned worktrees are removed.
     with tempfile.TemporaryDirectory(prefix="minimonitor-ab-") as directory:
         work = pathlib.Path(directory)
@@ -1333,9 +1548,20 @@ def main():
                 tree = work / version
                 call(["git","-C",repo,"worktree","add","--detach",tree,sha])
                 trees[version] = tree
+                if instrument_alerts:
+                    alert_checks.extend(alerts.run_scenarios(tree / "PureLogic.swift",
+                                                            work / ("oracle-" + version), version))
+                    csv_file(out / "alert_synthetic_steps.csv", alert_checks)
+                    csv_file(out / "alert_synthetic_summary.csv", alerts.summarize_scenarios(alert_checks))
+                    alerts.install_overlay(tree)
                 print(f"[BUILD] {version} — logs: {out / ('build-'+version+'.log')}",flush=True)
                 with (out / ("build-"+version+".log")).open("w") as log:
                     call(["bash","build.sh"], cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT)
+            if args.alerts_delivery_test:
+                for version, tree in trees.items():
+                    delivery_checks.append(delivery_smoke(version, tree, out))
+                    csv_file(out / "alert_delivery.csv", delivery_checks)
+                    time.sleep(args.cooldown)
             compile_helpers(work, trees, out, bool(args.sensor_seconds), args.gpu_load)
             numer, denom = map(int, capture([work / "process_usage", "--timebase"]).split(","))
             if numer <= 0 or denom <= 0:
@@ -1358,7 +1584,7 @@ def main():
             if args.sensor_seconds:
                 for profile in args.sensor_phases:
                     sensor_rows.extend(sensor_phase(profile,work,out,args))
-            report(out,meta,runs,sensor_rows)
+            report(out,meta,runs,sensor_rows,alerts.summarize_scenarios(alert_checks),delivery_checks)
         finally:
             for tree in reversed(list(trees.values())):
                 removal = subprocess.run(["git","-C",str(repo),"worktree","remove","--force",str(tree)])

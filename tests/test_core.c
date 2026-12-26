@@ -605,9 +605,9 @@ static void test_extracted_formatters(void) {
     assert(strcmp(buf, "10 Gbps") == 0);
 
     // ProcessInfo.ThermalState raw values; unknown reads as Unknown.
-    assert(strcmp(mm_thermal_state_label(0), "Normal") == 0);
-    assert(strcmp(mm_thermal_state_label(1), "Fair") == 0);
-    assert(strcmp(mm_thermal_state_label(2), "Serious") == 0);
+    assert(strcmp(mm_thermal_state_label(0), "Nominal") == 0);
+    assert(strcmp(mm_thermal_state_label(1), "Moderate") == 0);
+    assert(strcmp(mm_thermal_state_label(2), "Heavy") == 0);
     assert(strcmp(mm_thermal_state_label(3), "Critical") == 0);
     assert(strcmp(mm_thermal_state_label(99), "Unknown") == 0);
     assert(strcmp(mm_thermal_state_label(-1), "Unknown") == 0);
@@ -907,118 +907,110 @@ static uint32_t test_fourcc(const char s[4]) {
            ((uint32_t)(uint8_t)s[2] << 8) | (uint32_t)(uint8_t)s[3];
 }
 
-static void test_temp_group_classification(void) {
-    // One representative key per mapped tier, incl. first/last tokens.
-    assert(mm_temp_group_for_smc_key("Tp02") == MM_TEMP_GROUP_P_HOTSPOT);
-    assert(mm_temp_group_for_smc_key("Tp3X") == MM_TEMP_GROUP_P_HOTSPOT);
-    assert(mm_temp_group_for_smc_key("Tp01") == MM_TEMP_GROUP_P_MIDDLE);
-    assert(mm_temp_group_for_smc_key("Tp00") == MM_TEMP_GROUP_P_REP);
-    assert(mm_temp_group_for_smc_key("Tp1Q") == MM_TEMP_GROUP_P_REP);
-    assert(mm_temp_group_for_smc_key("Te06") == MM_TEMP_GROUP_E_HOTSPOT);
-    assert(mm_temp_group_for_smc_key("Te05") == MM_TEMP_GROUP_E_MIDDLE);
-    assert(mm_temp_group_for_smc_key("Te04") == MM_TEMP_GROUP_E_REP);
-    assert(mm_temp_group_for_smc_key("Tg0D") == MM_TEMP_GROUP_GPU_HOTSPOT);
-    assert(mm_temp_group_for_smc_key("Tg0n") == MM_TEMP_GROUP_GPU_HOTSPOT);
-    assert(mm_temp_group_for_smc_key("Tg0C") == MM_TEMP_GROUP_GPU_REP);
-    assert(mm_temp_group_for_smc_key("TPD0") == MM_TEMP_GROUP_SOC_SMC);
-    assert(mm_temp_group_for_smc_key("TPDX") == MM_TEMP_GROUP_SOC_SMC);
-    assert(mm_temp_group_for_smc_key("TRD0") == MM_TEMP_GROUP_PMU2_SMC);
-    assert(mm_temp_group_for_smc_key("TRDX") == MM_TEMP_GROUP_PMU2_SMC);
-    assert(mm_temp_group_for_smc_key("TH0p") == MM_TEMP_GROUP_SSD_SMC);
-    assert(mm_temp_group_for_smc_key("TCMz") == MM_TEMP_GROUP_P_TCMZ);
-    // Deliberately unmapped: calibration, constant/zero, unknown aggregate,
-    // board keys, low-confidence candidates, near-miss spellings.
-    assert(mm_temp_group_for_smc_key("TR0Z") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("Ta01") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("Tz11") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("TCMb") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("Ts00") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("TVA0") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("TW0P") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("tp02") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key("F0Ac") == MM_TEMP_GROUP_NONE);
-    assert(mm_temp_group_for_smc_key(NULL) == MM_TEMP_GROUP_NONE);
+static void test_top_processes_cadence_and_identity(void) {
+    // Opt-in is strictly scoped to full + System detail. Attempts (even
+    // failures) throttle for five seconds; a reset is immediately due.
+    assert(!mm_top_process_attempt_due(false, false, 5.0, -1.0));
+    assert(!mm_top_process_attempt_due(false, true, 5.0, -1.0));
+    assert(!mm_top_process_attempt_due(true, false, 5.0, -1.0));
+    assert(mm_top_process_attempt_due(true, true, 0.0, -1.0));
+    assert(!mm_top_process_attempt_due(true, true, 4.999, 0.0));
+    assert(mm_top_process_attempt_due(true, true, 5.0, 0.0));
+    assert(mm_top_process_attempt_due(true, true, 10.0, 5.0));
+    assert(mm_top_process_attempt_due(true, true, 0.0, 5.0));
+    assert(!mm_top_process_attempt_due(true, true, NAN, 0.0));
 
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_P_HOTSPOT) == 14);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_P_MIDDLE) == 14);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_P_REP) == 11);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_E_HOTSPOT) == 6);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_GPU_HOTSPOT) == 9);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_SOC_SMC) == 17);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_PMU2_SMC) == 9);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_SSD_SMC) == 4);
-    assert(mm_temp_group_expected_count(MM_TEMP_GROUP_NONE) == 0);
-    assert(mm_temp_group_min_valid(MM_TEMP_GROUP_P_HOTSPOT) == 7);
-    assert(mm_temp_group_min_valid(MM_TEMP_GROUP_E_REP) == 2);
+    MMProcCPUSample prev = {
+        .pid = 42, .start_sec = 1000, .start_usec = 10,
+        .total_cpu_ticks = 24000000, .sample_uptime = 10.0
+    };
+    MMProcCPUSample curr = prev;
+    curr.sample_uptime = 15.0;
+    curr.total_cpu_ticks += 120000000;
+    double pct = -1.0;
+    // M4: 24M absolute ticks per second (125/3 ns per tick). One CPU
+    // fully utilized for five seconds is 100%; >100% is valid for threads.
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert_near(pct, 100.0, 1e-9);
+    curr.total_cpu_ticks += 120000000;
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert_near(pct, 200.0, 1e-9);
+    // Two PIDs can be sampled at different points within scans. Use their
+    // actual counter-read intervals (even when one is below scan cadence).
+    curr.sample_uptime = 14.5;
+    curr.total_cpu_ticks = prev.total_cpu_ticks + 108000000;
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert_near(pct, 100.0, 1e-9);
+    MMProcCPUSample other_prev = prev;
+    other_prev.pid = 43;
+    other_prev.sample_uptime = 10.2;
+    MMProcCPUSample other_curr = other_prev;
+    other_curr.sample_uptime = 15.7;
+    other_curr.total_cpu_ticks += 132000000;
+    assert(mm_proc_cpu_percent(&other_prev, &other_curr, 125, 3, &pct));
+    assert_near(pct, 100.0, 1e-9);
+    // First sample or no comparable identity can't establish availability.
+    assert(!mm_proc_cpu_percent(NULL, &curr, 125, 3, &pct));
+    curr.pid++;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.pid = prev.pid;
+    curr.start_usec++;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.start_usec = prev.start_usec;
+    curr.start_sec++;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.start_sec = 0;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.start_sec = prev.start_sec;
+    curr.total_cpu_ticks = prev.total_cpu_ticks - 1;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    // A comparable unchanged counter is a valid 0%, not an error.
+    curr = prev;
+    curr.sample_uptime = 15.0;
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert(pct == 0.0);
+    curr.sample_uptime = 10.399;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = 25.001;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = 9.9;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = NAN;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = 15.0;
+    prev.sample_uptime = INFINITY;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    prev.sample_uptime = -1.0;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    prev.sample_uptime = 10.0;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 0, 3, &pct));
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 0, &pct));
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, NULL));
 }
 
-static void test_iohid_temp_kind(void) {
-    assert(mm_iohid_temp_kind("PMU tdie1") == MM_IOHID_TEMP_PMU);
-    assert(mm_iohid_temp_kind("PMU tdie14") == MM_IOHID_TEMP_PMU);
-    assert(mm_iohid_temp_kind("PMU2 tdie1") == MM_IOHID_TEMP_PMU2);
-    assert(mm_iohid_temp_kind("PMU2 tdie10") == MM_IOHID_TEMP_PMU2);
-    assert(mm_iohid_temp_kind("NAND CH0 temp") == MM_IOHID_TEMP_NAND);
-    // Exact match only: calibration/device channels and lookalikes excluded.
-    assert(mm_iohid_temp_kind("PMU tcal") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("PMU2 tcal") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("PMU tdev1") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("PMU tdie0") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("PMU tdie15") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("PMU2 tdie11") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("PMU tdie1x") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("gdie") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind("") == MM_IOHID_TEMP_NONE);
-    assert(mm_iohid_temp_kind(NULL) == MM_IOHID_TEMP_NONE);
-}
+static void test_top_processes_insert(void) {
+    MMTopProcess list[3];
+    int count = 0;
 
-static void test_temp_aggregate(void) {
-    double out = 0.0;
-    int valid = -1;
-    const double hot[] = { 40.0, 93.0, -4.5, 0.8, 55.0 };
-    assert(mm_temp_aggregate(hot, 5, MM_TEMP_AGG_MAX, 3, &out, &valid));
-    assert_near(out, 93.0, 1e-9);
-    assert(valid == 3);
-    // Sentinels/constants/out-of-range/non-finite never count as sensors.
-    const double junk[] = { -4.5, 0.8, 0.0, 6.2, 126.0, NAN, INFINITY, 9.99 };
-    assert(!mm_temp_aggregate(junk, 8, MM_TEMP_AGG_MAX, 1, &out, &valid));
-    assert(valid == 0);
-    // Boundaries are inclusive.
-    const double edges[] = { 10.0, 125.0 };
-    assert(mm_temp_aggregate(edges, 2, MM_TEMP_AGG_MAX, 2, &out, &valid));
-    assert_near(out, 125.0, 1e-9);
-    // Median: odd, even (mean of middle pair), input not mutated.
-    const double odd[] = { 50.0, 30.0, 40.0 };
-    assert(mm_temp_aggregate(odd, 3, MM_TEMP_AGG_MEDIAN, 3, &out, &valid));
-    assert_near(out, 40.0, 1e-9);
-    assert_near(odd[0], 50.0, 1e-9);
-    const double even[] = { 30.0, 40.0, 50.0, 60.0 };
-    assert(mm_temp_aggregate(even, 4, MM_TEMP_AGG_MEDIAN, 4, &out, &valid));
-    assert_near(out, 45.0, 1e-9);
-    // Minimum-valid gate: partial answers below the floor are unavailable.
-    assert(!mm_temp_aggregate(even, 4, MM_TEMP_AGG_MEDIAN, 5, &out, &valid));
-    assert(valid == 4);
-    assert(!mm_temp_aggregate(NULL, 0, MM_TEMP_AGG_MAX, 1, &out, &valid));
-    assert(!mm_temp_aggregate(even, 4, 99, 1, &out, &valid));
-}
+    // Invalid/zero/non-finite entries are ignored.
+    mm_top_processes_insert(list, &count, 3, 0, "bad", 10.0);
+    mm_top_processes_insert(list, &count, 3, 1, "", 10.0);
+    mm_top_processes_insert(list, &count, 3, 1, "zero", 0.0);
+    mm_top_processes_insert(list, &count, 3, 1, "nan", NAN);
+    assert(count == 0);
 
-static void test_temp_trailing_mean(void) {
-    double out = 0.0;
-    const double times[] = { 0.0, 4.0, 8.0, 12.0 };
-    const double values[] = { 40.0, 80.0, 60.0, 50.0 };
-    // Window (2, 12]: 80, 60, 50.
-    assert(mm_temp_trailing_mean(times, values, 4, 12.0, 10.0, &out));
-    assert_near(out, 190.0 / 3.0, 1e-9);
-    // Sample exactly at now-window is excluded; at now is included.
-    assert(mm_temp_trailing_mean(times, values, 4, 12.0, 4.0, &out));
-    assert_near(out, 50.0, 1e-9);
-    // Stale/future/non-finite samples do not count.
-    assert(!mm_temp_trailing_mean(times, values, 4, 100.0, 10.0, &out));
-    const double bad_values[] = { NAN, 50.0 };
-    const double bad_times[] = { 11.0, 12.0 };
-    assert(mm_temp_trailing_mean(bad_times, bad_values, 2, 12.0, 10.0, &out));
-    assert_near(out, 50.0, 1e-9);
-    assert(!mm_temp_trailing_mean(times, values, 0, 12.0, 10.0, &out));
-    assert(!mm_temp_trailing_mean(times, values, 4, 12.0, 0.0, &out));
+    // Descending CPU order, ties broken by ascending PID, capped at max_count.
+    mm_top_processes_insert(list, &count, 3, 200, "Safari", 12.5);
+    mm_top_processes_insert(list, &count, 3, 100, "WindowServer", 25.0);
+    mm_top_processes_insert(list, &count, 3, 150, "clang", 12.5);
+    mm_top_processes_insert(list, &count, 3, 300, "idle_app", 1.0);
+    mm_top_processes_insert(list, &count, 3, 400, "swiftc", 80.0);
+
+    assert(count == 3);
+    assert(list[0].pid == 400 && strcmp(list[0].name, "swiftc") == 0);
+    assert_near(list[0].cpuPercent, 80.0, 1e-9);
+    assert(list[1].pid == 100 && strcmp(list[1].name, "WindowServer") == 0);
+    assert(list[2].pid == 150 && strcmp(list[2].name, "clang") == 0);
 }
 
 static void test_smc_decode_value(void) {
@@ -1033,7 +1025,7 @@ static void test_smc_decode_value(void) {
     };
     assert(mm_smc_decode_value(test_fourcc("flt "), flt_bytes, 4, &out));
     assert_near(out, 51.82, 0.01);
-    // flt sentinel -4.5 decodes; the temperature filter rejects it later.
+    // Negative flt value (-4.5) decodes cleanly as a finite float.
     f = -4.5f;
     memcpy(&bits, &f, sizeof(bits));
     const uint8_t neg_bytes[4] = {
@@ -1049,7 +1041,7 @@ static void test_smc_decode_value(void) {
     const uint8_t sp_pos[2] = { 0x2A, 0x80 };
     assert(mm_smc_decode_value(test_fourcc("sp78"), sp_pos, 2, &out));
     assert_near(out, 42.5, 1e-9);
-    // fpe2 fan regression: BE16 / 4; 1000 rpm = 4000 = 0x0FA0.
+    // fpe2 fixed-point regression: BE16 / 4; 1000.0 = 4000 = 0x0FA0.
     const uint8_t fan[2] = { 0x0F, 0xA0 };
     assert(mm_smc_decode_value(test_fourcc("fpe2"), fan, 2, &out));
     assert_near(out, 1000.0, 1e-9);
@@ -1241,10 +1233,8 @@ int main(void) {
     test_disk_io_state_invalid();
     test_ux_timing_and_reason_labels();
     test_smart_helpers();
-    test_temp_group_classification();
-    test_iohid_temp_kind();
-    test_temp_aggregate();
-    test_temp_trailing_mean();
+    test_top_processes_cadence_and_identity();
+    test_top_processes_insert();
     test_smc_decode_value();
     test_ioreport_component_validation();
     test_network_state();

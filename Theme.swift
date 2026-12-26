@@ -20,19 +20,16 @@ enum Theme {
     }
 
     static let cpu = adaptive(dark: (0.29, 0.56, 0.99), light: (0.14, 0.42, 0.88))     // Azure Blue
-    static let gpu = adaptive(dark: (0.94, 0.34, 0.44), light: (0.84, 0.17, 0.28))     // Coral Red
     static let memory = adaptive(dark: (0.76, 0.30, 0.94), light: (0.58, 0.16, 0.80))  // Vivid Purple
     static let network = adaptive(dark: (0.32, 0.82, 0.93), light: (0.04, 0.56, 0.69)) // Cyan
     /// Storage identity is a saturated teal: alive beside the other
-    /// identity colors (not slate/disabled-looking), distinct from
-    /// Network cyan (bluer), good green (yellower), CPU azure, GPU
-    /// coral, and Memory purple. Amber/red stay reserved for the
-    /// >=75%/>=90% warning states (see diskUsageColor), so a
-    /// normally-filled disk never reads as a warning.
+    /// identity colors, distinct from Network cyan, good green, CPU azure,
+    /// and Memory purple. Amber/red stay reserved for warning states.
     static let storage = adaptive(dark: (0.24, 0.84, 0.71), light: (0.02, 0.52, 0.46)) // Teal
-    static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
-    static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
-    static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
+    static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green (Nominal)
+    static let warn = adaptive(dark: (0.98, 0.78, 0.20), light: (0.85, 0.54, 0.02))    // Yellow/Amber (Moderate)
+    static let heavy = adaptive(dark: (0.98, 0.54, 0.22), light: (0.88, 0.36, 0.04))   // Orange (Heavy)
+    static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red (Critical)
     // Shared pill geometry: badges, copy rows, and header/footer
     // buttons all use one radius and resting/hover alpha ladder.
     static let pillCornerRadius: CGFloat = 6
@@ -45,11 +42,7 @@ enum Theme {
         percent >= 90 ? hot : percent >= 75 ? warn : storage
     }
 
-    /// Power accent from Apple's official thermal state, never from
-    /// wattage: nominal is a neutral primary accent, fair is amber, and
-    /// serious/critical are red. Unavailable power is secondary neutral
-    /// even if the machine is hot, because there is no reading to color;
-    /// the thermal-pressure text still names the state.
+    /// Power accent from Apple's official thermal state, never from wattage.
     static func powerColor(
         available: Bool,
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
@@ -67,9 +60,39 @@ enum Theme {
     private static func color(for accent: ThermalAccent) -> NSColor {
         switch accent {
         case .warn: return warn
+        case .heavy: return heavy
         case .hot: return hot
         case .secondaryNeutral: return secondaryText
         case .neutral: return .labelColor
+        }
+    }
+
+    /// Thermal pressure indicator color (green / yellow / orange / red).
+    static func thermalIndicatorColor(rawValue: Int) -> NSColor {
+        switch thermalIconLevel(rawValue: rawValue) {
+        case .nominal:  return good
+        case .moderate: return warn
+        case .heavy:    return heavy
+        case .critical: return hot
+        case .unknown:  return secondaryText
+        }
+    }
+
+    // A smaller icon needs legible color against either menu-bar appearance,
+    // especially when Increase Contrast is enabled. Keep the thermal hue.
+    private static let iconGreen = adaptive(dark: (0.50, 0.95, 0.58), light: (0.10, 0.43, 0.17))
+    private static let iconAmber = adaptive(dark: (1.0, 0.87, 0.35), light: (0.55, 0.35, 0.02))
+    private static let iconOrange = adaptive(dark: (1.0, 0.66, 0.36), light: (0.65, 0.27, 0.02))
+    private static let iconRed = adaptive(dark: (1.0, 0.50, 0.53), light: (0.70, 0.08, 0.13))
+
+    static func menuBarThermalIndicatorColor(rawValue: Int, increasedContrast: Bool) -> NSColor {
+        guard increasedContrast else { return thermalIndicatorColor(rawValue: rawValue) }
+        switch thermalIconLevel(rawValue: rawValue) {
+        case .nominal: return iconGreen
+        case .moderate: return iconAmber
+        case .heavy: return iconOrange
+        case .critical: return iconRed
+        case .unknown: return .labelColor
         }
     }
 
@@ -77,16 +100,9 @@ enum Theme {
     static func thermalStatus(
         _ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) -> (label: String, color: NSColor) {
-        // Label mapping is pure C logic (unit-tested); only the color
-        // choice stays in Swift.
         let label = mm_thermal_state_label(Int32(state.rawValue))
             .map { String(cString: $0) } ?? "Unknown"
-        switch state {
-        case .nominal:            return (label, .labelColor)
-        case .fair:               return (label, warn)
-        case .serious, .critical: return (label, hot)
-        default:                  return (label, secondaryText)
-        }
+        return (label, thermalIndicatorColor(rawValue: state.rawValue))
     }
 
     /// Secondary text with clear hierarchy below primary labels. Under
@@ -100,10 +116,9 @@ enum Theme {
             : NSColor(white: 0.0, alpha: increased ? 0.84 : 0.58)
     }
 
-    /// Third level for the small Thermal context column and its
-    /// averaging-window footnote. Clearly dimmer than secondaryText
-    /// so the headline value stays primary, but still lifted under
-    /// Increase Contrast.
+    /// Third level for muted empty-state and secondary hints (such as
+    /// `topProcEmptyLabel`). Clearly dimmer than secondaryText so primary
+    /// values stay prominent, but still lifted under Increase Contrast.
     static let tertiaryText = NSColor(name: nil) { appearance in
         let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -207,7 +222,7 @@ enum Symbol {
 // MARK: - Small view builders
 
 /// One section-title token for every detail page (Memory, Local
-/// IPv4, Live activity, SMART, SoC breakdown, Thermal).
+/// IPv4, Live activity, SMART, Thermal Pressure).
 func makeSectionTitle(_ text: String) -> NSTextField {
     makeLabel(text, font: .systemFont(ofSize: 11, weight: .semibold),
               color: Theme.secondaryText)

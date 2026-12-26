@@ -36,7 +36,6 @@ SWIFT_SOURCES=(
 )
 C_SOURCES=(
     SystemMonitor.c
-    MonitorThermal.c
     MonitorPower.c
     MonitorDisk.c
     MonitorNetwork.c

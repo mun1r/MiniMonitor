@@ -19,6 +19,7 @@ func format(_ format: String, _ arguments: CVarArg...) -> String {
 /// Read once per sample tick, so a plain lock costs nothing measurable.
 final class AtomicFlag {
     private var storage = false
+    private var revision: UInt64 = 0
     private let lock = NSLock()
 
     var value: Bool {
@@ -29,9 +30,19 @@ final class AtomicFlag {
         }
         set {
             lock.lock()
-            storage = newValue
+            if storage != newValue {
+                storage = newValue
+                revision &+= 1
+            }
             lock.unlock()
         }
+    }
+
+    /// Capture both values under one lock for stale-page completion guards.
+    var state: (visible: Bool, revision: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (storage, revision)
     }
 }
 
@@ -178,7 +189,7 @@ func stablePopoverHeight(current: Double, measured: Double,
 //
 // Overview is the glanceable surface: integer percents, one-decimal
 // memory. Detail pages are the precise surface: one-decimal percents
-// for both CPU and GPU, two-decimal memory. Units always carry a
+// for CPU, two-decimal memory. Units always carry a
 // space ("3.2 W") on both surfaces, and accessibility values use
 // these same strings so VoiceOver never disagrees with the screen.
 
@@ -196,20 +207,6 @@ func wattsText(_ watts: Double) -> String {
     format("%.1f W", watts)
 }
 
-/// Package power not accounted for by the named CPU/GPU/ANE/DRAM
-/// rails (DCS/media/fabric and other unlisted SoC blocks). Nil when
-/// any input is non-finite or the components exceed the package by
-/// more than the sampler's plausibility tolerance, so the UI shows
-/// "--" instead of inventing a negative remainder.
-func socOtherPowerW(packageW: Double, cpuW: Double, gpuW: Double,
-                    aneW: Double, dramW: Double) -> Double? {
-    let values = [packageW, cpuW, gpuW, aneW, dramW]
-    guard values.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
-    let remainder = packageW - (cpuW + gpuW + aneW + dramW)
-    guard remainder >= -0.05 else { return nil }
-    return max(0, remainder)
-}
-
 /// Visible Power-history subtitle: the chart's top-right span label
 /// already names the ~5-6 min window, so the subtitle only names
 /// the locked source. The full label stays for accessibility.
@@ -219,148 +216,44 @@ func powerHistoryVisibleLabel(_ fullLabel: String) -> String {
     return "History \u{00B7} unavailable"
 }
 
-// MARK: - Thermal accent decision
+// MARK: - Thermal pressure (Apple Silicon)
 
 /// Power accent from Apple's official thermal state, never wattage.
-/// Raw values match ProcessInfo.ThermalState (nominal 0, fair 1,
-/// serious 2, critical 3); unknown values are neutral, and unavailable
-/// power is secondary neutral even when the machine is hot.
+/// Raw values match ProcessInfo.ThermalState (nominal 0, fair/Moderate 1,
+/// serious/Heavy 2, critical 3); unknown values are neutral.
 enum ThermalAccent: Equatable {
     case neutral
     case secondaryNeutral
     case warn
+    case heavy
     case hot
 }
 
 func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
     guard available else { return .secondaryNeutral }
     switch thermalRawValue {
+    case 0: return .neutral
     case 1: return .warn
-    case 2, 3: return .hot
+    case 2: return .heavy
+    case 3: return .hot
     default: return .neutral
     }
 }
 
-// MARK: - Thermal detail row text
-//
-// Visible middle column of each one-line Power-detail temperature
-// row, plus the fuller spoken form for the row's accessibility
-// value. The headline hotspot is a trailing mean; its window is
-// named once in the section footnote and spelled out in the spoken
-// form, while the visible column carries median/peak, PMU2,
-// fallback source, or unavailable reason in short form that fits
-// the 286pt popover without reaching the value column. Source raw
-// values match MM_TEMP_SOURCE_* in SystemMonitor.h (none 0,
-// primary 1, fallback 2, last 3).
-
-struct ThermalDetailText: Equatable {
-    let visible: String
-    let spoken: String
-}
-
-private func tempUnavailableDetail(validCount: Int32,
-                                   expectedCount: Int32)
-    -> ThermalDetailText {
-    guard expectedCount > 0 else {
-        return ThermalDetailText(visible: "unavailable",
-                                 spoken: "unavailable")
-    }
-    return ThermalDetailText(
-        visible: "Insufficient data",
-        spoken: "unavailable; insufficient sensor data "
-            + "(\(validCount) of \(expectedCount) sensors)")
-}
-
-func hotspotThermalDetail(available: Bool,
-                          sourceRawValue: Int32,
-                          validCount: Int32,
-                          expectedCount: Int32,
-                          averageSeconds: Int,
-                          representativeAvailable: Bool,
-                          representativeCelsius: Double,
-                          rawCelsius: Double,
-                          fallbackText: String,
-                          lastText: String) -> ThermalDetailText {
-    guard available else {
-        return tempUnavailableDetail(validCount: validCount,
-                                     expectedCount: expectedCount)
-    }
-    let spokenAverage = "\(averageSeconds)-second trailing average"
-    if sourceRawValue == 2 {
-        return ThermalDetailText(
-            visible: fallbackText,
-            spoken: "\(spokenAverage), \(fallbackText)")
-    }
-    if sourceRawValue == 3 {
-        return ThermalDetailText(
-            visible: lastText,
-            spoken: "\(spokenAverage), \(lastText)")
-    }
-    let median = representativeAvailable
-        ? format("med %.0f°", representativeCelsius) : "med --"
-    let spokenMedian = representativeAvailable
-        ? "representative median "
-            + format("%.0f°", representativeCelsius)
-        : "representative median unavailable"
-    return ThermalDetailText(
-        visible: "\(median) · now \(format("%.0f°", rawCelsius))",
-        spoken: "\(spokenAverage), \(spokenMedian), "
-            + "current raw maximum \(format("%.0f°", rawCelsius))")
-}
-
-func socThermalDetail(available: Bool,
-                      sourceRawValue: Int32,
-                      validCount: Int32,
-                      expectedCount: Int32,
-                      pmu2Available: Bool,
-                      pmu2SourceRawValue: Int32,
-                      pmu2Celsius: Double) -> ThermalDetailText {
-    guard available else {
-        return tempUnavailableDetail(validCount: validCount,
-                                     expectedCount: expectedCount)
-    }
-    let pmu2Visible = pmu2Available
-        ? "PMU2 \(format("%.0f°", pmu2Celsius))"
-            + (pmu2SourceRawValue == 2 ? " · TRD fallback" : "")
-        : "PMU2 --"
-    let pmu2Spoken = pmu2Available
-        ? "PMU2 \(format("%.0f°", pmu2Celsius))"
-            + (pmu2SourceRawValue == 2
-               ? ", SMC TRD median fallback" : "")
-        : "PMU2 unavailable"
-    if sourceRawValue == 2 {
-        // Double fallback: the full visible form ("TPD fallback ·
-        // PMU2 55° · TRD fallback") truncates its tail in the
-        // context column, losing the reason. Keep the visible
-        // form short; the spoken form still names both fallbacks.
-        let pmu2Short = pmu2Available
-            ? "PMU2 \(format("%.0f°", pmu2Celsius))" : "PMU2 --"
-        return ThermalDetailText(
-            visible: "TPD fallback · \(pmu2Short)",
-            spoken: "SMC TPD median fallback, \(pmu2Spoken)")
-    }
-    return ThermalDetailText(visible: pmu2Visible, spoken: pmu2Spoken)
-}
-
-func ssdThermalDetail(available: Bool,
-                      sourceRawValue: Int32,
-                      validCount: Int32,
-                      expectedCount: Int32) -> ThermalDetailText {
-    guard available else {
-        return tempUnavailableDetail(validCount: validCount,
-                                     expectedCount: expectedCount)
-    }
-    switch sourceRawValue {
+/// Explain macOS-reported thermal states, not measured clock speeds,
+/// device temperatures or guaranteed performance.
+func thermalPressureDescription(_ rawValue: Int) -> String {
+    switch rawValue {
+    case 0:
+        return "Thermal conditions are within normal limits."
+    case 1:
+        return "Slightly elevated thermal conditions. Performance management may occur."
     case 2:
-        return ThermalDetailText(visible: "TH0p fallback",
-                                 spoken: "TH0p fallback")
+        return "High thermal pressure. Performance may be reduced to manage heat."
     case 3:
-        return ThermalDetailText(visible: "NAND only fallback",
-                                 spoken: "NAND only fallback")
+        return "Critical thermal pressure. Performance may be significantly affected; let the Mac cool down."
     default:
-        return ThermalDetailText(
-            visible: "NAND + TH",
-            spoken: "median of NAND and SMC TH sensors")
+        return "Thermal pressure status is currently unavailable from macOS."
     }
 }
 
@@ -477,40 +370,10 @@ func ceilingLabel(_ formatted: String) -> String {
     "≤" + formatted
 }
 
-// MARK: - Detailed menu-bar network rate
-
-/// Compact download/upload rate for the detailed menu bar, where the
-/// per-second unit is implicit: "542B", "340K", "45.2M", "1.5G".
-/// Thresholds mirror the rounding-aware bands of `mm_format_rate` /
-/// `mm_format_bytes` (1024-based; B/K integer, M/G one decimal, each
-/// band promoting before its rounded value could reach the next
-/// unit's magnitude, so no "1024B"/"1024K"/"1000.0M"), with a G band
-/// the overview formatter does not need. Non-finite or negative input
-/// is "--", never a fabricated 0; the caller additionally gates on
-/// the snapshot's network availability flags.
-func compactMenuBarRate(_ bytesPerSecond: Double) -> String {
-    guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else {
-        return "--"
-    }
-    if bytesPerSecond >= 1_073_741_824 * 0.95 {
-        return format("%.1fG", bytesPerSecond / 1_073_741_824)
-    }
-    if bytesPerSecond >= 1_048_576 * 0.95 {
-        return format("%.1fM", bytesPerSecond / 1_048_576)
-    }
-    if bytesPerSecond >= 1023.5 {
-        return format("%.0fK", bytesPerSecond / 1024)
-    }
-    return format("%.0fB", bytesPerSecond)
-}
+// MARK: - Menu bar (Thermal Pressure colored icon)
 
 /// Icon-only status-item width: the symbol's own width rounded up
-/// plus 2 pt of padding per side, instead of a fixed 26 pt slot
-/// that left visibly loose spacing around a 13 pt symbol. A wider
-/// symbol widens the slot rather than clipping; an unknown width
-/// (symbol failed to load, text fallback) keeps the old 26 pt.
-/// The symbol is created once at launch, so the width is constant
-/// across ticks: no jitter, stable popover anchor.
+/// plus 2 pt of padding per side, instead of a fixed 26 pt slot.
 func iconOnlyMenuBarWidth(symbolWidth: Double?) -> Double {
     guard let symbolWidth, symbolWidth.isFinite, symbolWidth > 0 else {
         return 26
@@ -518,64 +381,42 @@ func iconOnlyMenuBarWidth(symbolWidth: Double?) -> Double {
     return ceil(symbolWidth) + 4
 }
 
-/// Formatted values for the 2-line Detailed Menu Bar (CPU, GPU, RAM,
-/// Power, Network ↓/↑, live Disk R/W). Unavailable readings stay "--",
-/// never fabricated zeros.
-struct DetailedMenuBarValues: Equatable {
-    let cpu: String
-    let gpu: String
-    let ram: String
-    /// "SYS" / "SOC" following the power source, "PWR" when the
-    /// source is unavailable or unknown; same 3-character width.
-    let powerLabel: String
-    let power: String
-    let netDown: String
-    let netUp: String
-    let diskRead: String
-    let diskWrite: String
+enum ThermalIconLevel: Equatable {
+    case nominal
+    case moderate
+    case heavy
+    case critical
+    case unknown
 }
 
-func detailedMenuBarValues(cpuAvailable: Bool, cpuUsage: Double,
-                           gpuAvailable: Bool, gpuUsage: Double,
-                           memoryAvailable: Bool, memoryPercent: Double,
-                           powerAvailable: Bool, powerSourceLabel: String,
-                           powerWatts: Double,
-                           networkRateAvailable: Bool,
-                           netInBps: Double, netOutBps: Double,
-                           diskIORateAvailable: Bool,
-                           diskReadBps: Double, diskWriteBps: Double)
-    -> DetailedMenuBarValues {
-    let cpu = cpuAvailable && cpuUsage.isFinite
-        ? format("%.0f%%", cpuUsage) : "--"
-    let gpu = gpuAvailable && gpuUsage.isFinite
-        ? format("%.0f%%", gpuUsage) : "--"
-    let ram = memoryAvailable && memoryPercent.isFinite
-        ? format("%.0f%%", memoryPercent) : "--"
-    let powerOK = powerAvailable && powerWatts.isFinite && powerWatts >= 0
-    let power = powerOK ? format("%.1fW", powerWatts) : "--"
-    let powerLabel: String
-    if powerOK, powerSourceLabel == "System" {
-        powerLabel = "SYS"
-    } else if powerOK, powerSourceLabel == "SoC" {
-        powerLabel = "SOC"
-    } else {
-        powerLabel = "PWR"
+func thermalIconLevel(rawValue: Int) -> ThermalIconLevel {
+    switch rawValue {
+    case 0: return .nominal
+    case 1: return .moderate
+    case 2: return .heavy
+    case 3: return .critical
+    default: return .unknown
     }
-    let netDown = networkRateAvailable ? compactMenuBarRate(netInBps) : "--"
-    let netUp = networkRateAvailable ? compactMenuBarRate(netOutBps) : "--"
-    let diskRead = diskIORateAvailable ? compactMenuBarRate(diskReadBps) : "--"
-    let diskWrite = diskIORateAvailable ? compactMenuBarRate(diskWriteBps) : "--"
-    return DetailedMenuBarValues(
-        cpu: cpu, gpu: gpu, ram: ram,
-        powerLabel: powerLabel, power: power,
-        netDown: netDown, netUp: netUp,
-        diskRead: diskRead, diskWrite: diskWrite)
 }
+
+/// Keep the ECG in standard mode. The macOS color-independent setting
+/// uses different silhouettes for every level, with no width or text change.
+func thermalIconSymbolName(rawValue: Int, differentiateWithoutColor: Bool) -> String {
+    guard differentiateWithoutColor else { return "waveform.path.ecg" }
+    switch thermalIconLevel(rawValue: rawValue) {
+    case .nominal: return "waveform.path.ecg"
+    case .moderate: return "thermometer.medium"
+    case .heavy: return "thermometer.sun"
+    case .critical: return "exclamationmark.triangle.fill"
+    case .unknown: return "questionmark.circle"
+    }
+}
+
 
 // MARK: - One-line overview row text
 //
-// The overview Network/Power rows are single-line like Storage: normal
-// secondary detail (Eth/Wi-Fi summary, fan RPM, thermal Normal) lives
+// The overview Network/Thermal rows are single-line like Storage: normal
+// secondary detail (Eth/Wi-Fi summary, power source label) lives
 // on the detail pages and in the rows' accessibility values. Abnormal
 // states stay visible in the row itself, in concise wording audited
 // against the 286 pt popover (icon + 56 pt title + chevron leaves
@@ -650,18 +491,12 @@ func overviewNetworkText(countersAvailable: Bool,
     return rateText
 }
 
-/// Visible one-line Power value beside the fixed "Power" title:
-/// source-labeled watts, honest "-- W" when unavailable, and the
-/// thermal label appended only when it is not nominal (raw 0), so
-/// Fair/Serious/Critical/Unknown stay visible without opening detail.
-func overviewPowerText(available: Bool,
-                       sourceLabel: String,
-                       wattsText: String,
-                       thermalRawValue: Int,
-                       thermalLabel: String) -> String {
-    let base = available ? "\(sourceLabel) \(wattsText)" : "-- W"
-    guard thermalRawValue != 0 else { return base }
-    return "\(base) · \(thermalLabel)"
+/// Visible one-line Thermal & Power value beside the fixed "Thermal" title:
+/// thermal pressure label paired with total watts (or "-- W" when unavailable).
+func overviewThermalPowerText(thermalLabel: String,
+                              powerAvailable: Bool,
+                              wattsText: String) -> String {
+    "\(thermalLabel) · \(powerAvailable ? wattsText : "-- W")"
 }
 
 // MARK: - Opt-in alerts decision engine
@@ -876,8 +711,8 @@ struct AlertEngine {
 
     private mutating func evaluateThermal(_ rawValue: Int,
                                           now: Double) -> AlertEvent? {
-        // Fair (1) is not an alert condition; it re-arms like
-        // nominal. Serious = severity 1, critical = severity 2.
+        // Moderate (1) is not an alert condition; it re-arms like
+        // nominal. Heavy = severity 1, Critical = severity 2.
         let level: Int
         switch rawValue {
         case 2: level = 1
@@ -890,10 +725,10 @@ struct AlertEngine {
             requiredSamples: Self.thermalRequiredSamples,
             cooldownSeconds: Self.thermalCooldownSeconds,
             now: now) else { return nil }
-        let stateName = severity >= 2 ? "Critical" : "Serious"
+        let stateName = severity >= 2 ? "Critical" : "Heavy"
         return AlertEvent(
             category: .thermal, severity: severity,
-            message: "Thermal state is \(stateName). "
+            message: "Thermal pressure is \(stateName). "
                 + "The Mac is running hot.")
     }
 

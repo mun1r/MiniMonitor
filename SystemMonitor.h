@@ -19,38 +19,31 @@ typedef enum {
     MMMemoryPressureCritical = 4,
 } MMMemoryPressure;
 
-// One temperature card reading. `celsius` is the display value (trailing-mean
-// smoothed for hotspots, the aggregate itself otherwise); `rawCelsius` is the
-// unsmoothed aggregate of the latest sample. When `available` is false the UI
-// must show "--", never 0. `source` is MM_TEMP_SOURCE_* below; which fallback
-// a non-primary source means depends on the card (see SystemMonitor.c).
-typedef struct {
-    bool   available;
-    double celsius;
-    double rawCelsius;
-    int    validCount;
-    int    expectedCount;
-    int    source;
-} MMTempReading;
+#define MM_MAX_CPU_CORES     64
+#define MM_MAX_TOP_PROCESSES 5
 
-#define MM_TEMP_SOURCE_NONE     0
-#define MM_TEMP_SOURCE_PRIMARY  1
-#define MM_TEMP_SOURCE_FALLBACK 2
-#define MM_TEMP_SOURCE_LAST     3
+typedef struct {
+    int32_t pid;
+    char    name[32];
+    double  cpuPercent;
+} MMTopProcess;
 
 /// Flat, self-contained snapshot passed by value from background .utility queue to UI.
 typedef struct {
-    // CPU
-    bool   cpuAvailable;
-    double cpuUsage;
-    int    cpuHistoryCount;
-    double cpuHistory[MM_HISTORY_LEN];
-
-    // GPU. gpuHistory uses NAN for unavailable samples so chart time stays aligned.
-    bool   gpuAvailable;
-    double gpuUsage;
-    int    gpuHistoryCount;
-    double gpuHistory[MM_HISTORY_LEN];
+    // CPU (overall always; per-core, load average and top processes on System detail)
+    bool         cpuAvailable;
+    double       cpuUsage;
+    int          cpuCoreCount;
+    double       cpuCoreUsage[MM_MAX_CPU_CORES];
+    bool         loadAvgAvailable;
+    double       loadAvg[3];
+    // Available iff a readable process had a comparable delta. Entries
+    // rank measured processes (not necessarily all system processes).
+    bool         topProcessesAvailable;
+    int          topProcessCount; // may be zero if all measured rates <0.1%
+    MMTopProcess topProcesses[MM_MAX_TOP_PROCESSES];
+    int          cpuHistoryCount;
+    double       cpuHistory[MM_HISTORY_LEN];
 
     // Memory (Activity Monitor formula: App + Wired + Compressed)
     bool             memoryAvailable;
@@ -85,8 +78,6 @@ typedef struct {
     char   ethInterface[32];
     char   ethIPAddress[64];
     double ethLinkSpeedBps;
-    // Reserved for a future per-interface rate display on the Network
-    // detail page; sampled but not shown yet.
     double ethInBps;
     double ethOutBps;
     double netInBps;
@@ -101,21 +92,17 @@ typedef struct {
     bool   wifiPowerOn;
     bool   wifiConnected;
     int    wifiRSSI;       // dBm (e.g. -58)
-    // Reserved for a future Wi-Fi link-quality display on the Network
-    // detail page; sampled but not shown yet.
     int    wifiNoise;      // dBm (e.g. -92)
     double wifiTxRateMbps;
     char   wifiInterface[32];
     char   wifiIPAddress[64];
-    // Reserved, see ethInBps above.
     double wifiInBps;
     double wifiOutBps;
 
     // Storage, live I/O, and NVMe SMART (I/O & SMART sampled on-demand on
     // Disk detail). Volume fields describe the root volume only; live I/O
     // and session totals cover all physical non-virtual drives; SMART is
-    // bound to the internal SSD only. Unknown volume metadata stays empty /
-    // not-known so the UI omits it instead of guessing a badge.
+    // bound to the internal SSD only.
     bool     diskAvailable;
     bool     diskIOAvailable;
     bool     diskIORateAvailable;
@@ -154,28 +141,11 @@ typedef struct {
     uint64_t smartPowerCycles;
     uint64_t smartPowerOnHours;
 
-    // Power (IOReport "Energy Model" SoC breakdown + AppleSMC System/Adapter).
-    // Headline presentation is derived by mm_power_presentation() so the
-    // menu bar, overview, and Power detail cannot pick different sources.
-    // powerHistorySource is MM_POWER_SOURCE_* for the chart points below;
-    // it can differ from the current headline source while the locked
-    // history source is failing but has not yet reached the relock bound.
-    // SoC package power (IOReport/CLPC), NOT whole-system power: the
-    // SMC PSTR field below is the whole-system reading. The package
-    // can be available without a complete component breakdown; each
-    // component carries its own availability so a missing rail is
-    // shown as unavailable, never invented as 0 W.
+    // Total Power (AppleSMC System/Adapter + IOReport/CLPC SoC package fallback).
+    // Headline presentation is derived by mm_power_presentation() so overview
+    // and Thermal & Power detail never disagree on source.
     bool   hasSoCPackagePower;
     double socPackagePowerW;
-    bool   hasSoCBreakdown;
-    bool   hasCPUPower;
-    bool   hasGPUPower;
-    bool   hasANEPower;
-    bool   hasDRAMPower;
-    double cpuPowerW;
-    double gpuPowerW;
-    double anePowerW;
-    double dramPowerW;
     bool   hasSmcSystemPower;
     double smcSystemPowerW;
     bool   hasAdapterPower;
@@ -183,28 +153,8 @@ typedef struct {
     int    powerHistorySource;
     int    powerHistoryCount;
     double powerHistory[MM_HISTORY_LEN];
-    // ProcessInfo.ThermalState raw value at each history point, so
-    // chart color describes the state when the point was sampled,
-    // not the state at redraw time. -1 = unknown (gap points).
+    // ProcessInfo.ThermalState raw value at each history point (-1 = gap).
     int    powerHistoryThermalStates[MM_HISTORY_LEN];
-
-    // Thermal. Sensor mapping measured on this Mac mini M4 (SMC key + IOHID
-    // probe, idle/gpu/disk/cpu phases): one representation tier per card,
-    // never a mix of offset-duplicate tiers. Hotspot = max of the hotspot
-    // tier, representative = median of the low tier, SoC/PMU die = median of
-    // IOHID "PMU tdie*" (not a CPU temperature), SSD = median of NAND + TH*.
-    MMTempReading pCoreHotspot;
-    MMTempReading pCoreRepresentative;
-    MMTempReading eCoreHotspot;
-    MMTempReading eCoreRepresentative;
-    MMTempReading gpuHotspot;
-    MMTempReading gpuRepresentative;
-    MMTempReading socDie;
-    MMTempReading pmu2Die;
-    MMTempReading ssdTemp;
-    bool   hasFan;
-    double fanRPM;
-    double fanMaxRPM;
 } MMMonitorSnapshot;
 
 typedef struct MMSystemMonitor MMSystemMonitor;
@@ -220,6 +170,11 @@ void mm_monitor_destroy(MMSystemMonitor *m);
 void mm_monitor_reset_histories(MMSystemMonitor *m);
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m);
 void mm_monitor_handle_wake(MMSystemMonitor *m);
+// Opt in only while the System detail page is visible. Call on the sampler
+// queue before sampling and on page exit/close. False clears cached detail
+// and process baselines immediately. Light/alerts samples and wake also
+// disable this opt-in; explicitly enable it again if the page is visible.
+void mm_monitor_set_system_detail_visible(MMSystemMonitor *m, bool visible);
 
 void mm_monitor_record_wifi(MMSystemMonitor *m,
                             bool power_on,
@@ -258,10 +213,6 @@ void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out
 bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 // SMART only: no disk I/O enumeration, baseline or history mutation.
 bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
-// Live disk read/write rates only (no SMART IOKit probe); used when the
-// Detailed Menu Bar is active so live disk I/O updates every tick without
-// polling NVMe SMART.
-void mm_monitor_sample_disk_io(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
 // Full-mode IP retry: 4 s when missing, otherwise 15 s; capacity 30 s.
@@ -394,7 +345,7 @@ void mm_setup_retry_force_due(MMSetupRetryState *state);
 // of being locked to Other until relaunch, and a BSD name reused by a
 // different adapter is revalidated. Wake invalidates the whole cache.
 // The cache must hold every tracked interface (MM_MAX_NET_IFACES in
-// SystemMonitor.c): at 8 slots, the >8 up non-physical interfaces on
+// SystemMonitorInternal.h): at 8 slots, the >8 up non-physical interfaces on
 // Khan's Mac (awdl/llw/bridge/utun/anpi/...) evicted each other every
 // 2 s tick and each miss re-ran a full SCNetworkInterfaceCopyAll(),
 // which a process sample showed dominating background CPU.
@@ -419,7 +370,6 @@ typedef struct {
 
 typedef struct {
     MMInterfaceTypeCacheEntry entries[MM_INTERFACE_TYPE_CACHE_SIZE];
-    int                       next;
 } MMInterfaceTypeCache;
 
 void mm_interface_type_cache_init(MMInterfaceTypeCache *cache);
@@ -670,44 +620,38 @@ bool mm_smc_response_ok(bool kern_success, uint8_t result_byte);
 bool mm_network_record_is_valid(size_t remaining, size_t msglen,
                                 bool is_ifinfo2, size_t ifinfo2_size);
 
-// Temperature sensor mapping (pure logic, unit-tested). Group ids returned by
-// mm_temp_group_for_smc_key; MM_TEMP_GROUP_NONE means "not a mapped sensor"
-// (constant/calibration/duplicate-tier/board keys are deliberately unmapped).
-#define MM_TEMP_GROUP_NONE        0
-#define MM_TEMP_GROUP_P_HOTSPOT   1
-#define MM_TEMP_GROUP_P_MIDDLE    2
-#define MM_TEMP_GROUP_P_REP       3
-#define MM_TEMP_GROUP_E_HOTSPOT   4
-#define MM_TEMP_GROUP_E_MIDDLE    5
-#define MM_TEMP_GROUP_E_REP       6
-#define MM_TEMP_GROUP_GPU_HOTSPOT 7
-#define MM_TEMP_GROUP_GPU_REP     8
-#define MM_TEMP_GROUP_SOC_SMC     9
-#define MM_TEMP_GROUP_PMU2_SMC    10
-#define MM_TEMP_GROUP_SSD_SMC     11
-#define MM_TEMP_GROUP_P_TCMZ      12
-#define MM_TEMP_GROUP_COUNT       13
+// Top process CPU sampling is on-demand, with a minimum 5 s interval
+// between attempts and at most 15 s of baseline continuity.
+#define MM_TOP_PROCESS_INTERVAL_SECONDS 5.0
+// Actual per-PID reads may be slightly closer than scan attempts because
+// enumeration order/latency can vary. Validate the measured interval.
+#define MM_TOP_PROCESS_MIN_DELTA_SECONDS 0.4
+#define MM_TOP_PROCESS_MAX_DELTA_SECONDS 15.0
 
-// IOHID Product classification (exact match, no substrings).
-#define MM_IOHID_TEMP_NONE 0
-#define MM_IOHID_TEMP_PMU  1
-#define MM_IOHID_TEMP_PMU2 2
-#define MM_IOHID_TEMP_NAND 3
+typedef struct {
+    int32_t pid;
+    uint64_t start_sec;
+    uint64_t start_usec;
+    uint64_t total_cpu_ticks;
+    double sample_uptime; // midpoint of this PID's counter read
+} MMProcCPUSample;
 
-#define MM_TEMP_AGG_MAX    1
-#define MM_TEMP_AGG_MEDIAN 2
+bool mm_top_process_attempt_due(bool full_mode, bool detail_visible,
+                                double now, double last_attempt);
+// True only for the same process with a valid, non-decreasing counter
+// and timebase, using each PID's own measured interval. A measured 0%
+// is valid (not a missing sample).
+bool mm_proc_cpu_percent(const MMProcCPUSample *prev,
+                         const MMProcCPUSample *curr,
+                         uint32_t timebase_numer, uint32_t timebase_denom,
+                         double *out_percent);
 
-int mm_temp_group_for_smc_key(const char key[4]);
-int mm_temp_group_expected_count(int group);
-int mm_temp_group_min_valid(int group);
-int mm_iohid_temp_kind(const char *product);
-// Aggregate after dropping non-finite / sentinel values outside 10..125 C.
-// Returns false (and validCount < minValid) when too few sensors answered.
-bool mm_temp_aggregate(const double *values, int count, int mode, int min_valid,
-                       double *out_celsius, int *out_valid_count);
-// Mean of samples with timestamp in (now - window, now]; false when empty.
-bool mm_temp_trailing_mean(const double *times, const double *values, int count,
-                           double now, double window_seconds, double *out_mean);
+// Pure helper: insert a candidate process into a descending top-N list
+// (ties broken by ascending PID). Non-finite or <= 0% entries are ignored.
+void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
+                             int32_t pid, const char *name,
+                             double cpu_percent);
+
 // Decode an AppleSMC payload by its fourcc data type ("flt ", "sp78"/"fpXY",
 // "fpe2", "ui8 "). Unknown types and non-finite results are rejected.
 bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size,

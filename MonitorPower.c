@@ -1,8 +1,8 @@
 #include "SystemMonitorInternal.h"
 
+#include <ctype.h>
 #include <dlfcn.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -167,11 +167,6 @@ static int mm_append_clpc_channels(CFMutableDictionaryRef desired,
 void mm_clear_soc_power(MMSystemMonitor *m) {
     m->snap.hasSoCPackagePower = false;
     m->snap.socPackagePowerW = 0.0;
-    m->snap.hasSoCBreakdown = false;
-    m->snap.hasCPUPower = m->snap.hasGPUPower = false;
-    m->snap.hasANEPower = m->snap.hasDRAMPower = false;
-    m->snap.cpuPowerW = m->snap.gpuPowerW = 0.0;
-    m->snap.anePowerW = m->snap.dramPowerW = 0.0;
 }
 
 
@@ -576,10 +571,8 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     typedef struct {
         const double *joules;
         const bool *saw;
-        bool breakdown;
-        bool package_only;
     } MMSourceChoice;
-    MMSourceChoice choice = {NULL, NULL, false, false};
+    MMSourceChoice choice = {NULL, NULL};
     const double *candidate_j[2] = {clpc_j, energy_j};
     const bool *candidate_saw[2] = {clpc_saw, energy_saw};
     for (int c = 0; c < 2 && !choice.joules; c++) {
@@ -598,7 +591,6 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
                                              elapsed)) {
             choice.joules = j;
             choice.saw = saw;
-            choice.breakdown = true;
         }
     }
     if (!choice.joules && mm_ioreport_package_available(clpc_saw)) {
@@ -606,7 +598,6 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         if (isfinite(package_w) && package_w > 0.01 && package_w <= 80.0) {
             choice.joules = clpc_j;
             choice.saw = clpc_saw;
-            choice.package_only = true;
         }
     }
     if (invalid || !choice.joules) {
@@ -630,23 +621,94 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     mm_clear_soc_power(m);
     m->snap.hasSoCPackagePower = true;
     m->snap.socPackagePowerW = package_w;
-    m->snap.hasSoCBreakdown = choice.breakdown;
-    // Per-component availability: CPU/DRAM exactly zero is the frozen
-    // signature, not a reading; GPU/ANE may legitimately sit at zero.
-    m->snap.hasCPUPower = src_saw[1] && cpu_w > 0.01 && cpu_w <= 65.0;
-    m->snap.hasGPUPower = (src_saw[2] || src_saw[5]) &&
-                          gpu_w >= 0.0 && gpu_w <= 65.0;
-    m->snap.hasANEPower = src_saw[3] && ane_w >= 0.0 && ane_w <= 65.0;
-    m->snap.hasDRAMPower = src_saw[4] && dram_w > 0.01 && dram_w <= 65.0;
-    if (choice.breakdown) {
-        m->snap.hasCPUPower = m->snap.hasGPUPower = true;
-        m->snap.hasANEPower = m->snap.hasDRAMPower = true;
-    }
-    m->snap.cpuPowerW = m->snap.hasCPUPower ? cpu_w : 0.0;
-    m->snap.gpuPowerW = m->snap.hasGPUPower ? gpu_w : 0.0;
-    m->snap.anePowerW = m->snap.hasANEPower ? ane_w : 0.0;
-    m->snap.dramPowerW = m->snap.hasDRAMPower ? dram_w : 0.0;
 }
+
+// MARK: - Minimal AppleSMC client (total system/adapter power only)
+
+static uint32_t mm_smc_fourcc(const char s[4]) {
+    return ((uint32_t)(uint8_t)s[0] << 24) |
+           ((uint32_t)(uint8_t)s[1] << 16) |
+           ((uint32_t)(uint8_t)s[2] << 8)  |
+           ((uint32_t)(uint8_t)s[3]);
+}
+
+static bool mm_smc_call(io_connect_t conn, MMSMCKeyData *in, MMSMCKeyData *out) {
+    if (conn == 0 || !in || !out) return false;
+    size_t out_sz = sizeof(*out);
+    memset(out, 0, sizeof(*out));
+    kern_return_t kr = IOConnectCallStructMethod(
+        conn, 2, in, sizeof(*in), out, &out_sz);
+    (void)out_sz;
+    return mm_smc_response_ok(kr == KERN_SUCCESS, out->result);
+}
+
+static bool mm_smc_get_key_info(io_connect_t conn, const char key_str[4],
+                                uint32_t *out_type, uint32_t *out_size) {
+    MMSMCKeyData in, out;
+    memset(&in, 0, sizeof(in));
+    in.key = mm_smc_fourcc(key_str);
+    in.data8 = 9; // kSMCGetKeyInfo
+    if (!mm_smc_call(conn, &in, &out)) return false;
+    if (out.keyInfo.dataSize == 0 || out.keyInfo.dataSize > 32) return false;
+    if (out_type) *out_type = out.keyInfo.dataType;
+    if (out_size) *out_size = out.keyInfo.dataSize;
+    return true;
+}
+
+static bool mm_smc_read_key(io_connect_t conn, const char key_str[4],
+                            MMSMCKeyData *out_data) {
+    if (!out_data) return false;
+    uint32_t data_type = 0, data_size = 0;
+    if (!mm_smc_get_key_info(conn, key_str, &data_type, &data_size)) return false;
+    MMSMCKeyData in;
+    memset(&in, 0, sizeof(in));
+    in.key = mm_smc_fourcc(key_str);
+    in.keyInfo.dataSize = data_size;
+    in.data8 = 5; // kSMCReadKey
+    if (!mm_smc_call(conn, &in, out_data)) return false;
+    out_data->keyInfo.dataType = data_type;
+    out_data->keyInfo.dataSize = data_size;
+    return true;
+}
+
+static bool mm_smc_read_float(io_connect_t conn, const char key_str[4],
+                              double *out_val) {
+    MMSMCKeyData data;
+    if (!mm_smc_read_key(conn, key_str, &data)) return false;
+    return mm_smc_decode_value(data.keyInfo.dataType, data.bytes,
+                               data.keyInfo.dataSize, out_val);
+}
+
+bool mm_open_smc(MMSystemMonitor *m) {
+    if (!m) return false;
+    if (m->smc_conn != 0) return true;
+    io_service_t svc = IOServiceGetMatchingService(
+        MM_IO_MAIN_PORT, IOServiceMatching("AppleSMC"));
+    if (svc == 0) {
+        os_log_info(mm_log(), "AppleSMC service unavailable; SMC power disabled");
+        return false;
+    }
+    io_connect_t conn = 0;
+    kern_return_t kr = IOServiceOpen(svc, mach_task_self_, 0, &conn);
+    IOObjectRelease(svc);
+    if (kr != KERN_SUCCESS || conn == 0) {
+        os_log_info(mm_log(), "AppleSMC open failed (%d); SMC power disabled", kr);
+        return false;
+    }
+    m->smc_conn = conn;
+    return true;
+}
+
+static void mm_close_smc(MMSystemMonitor *m) {
+    if (!m) return;
+    if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
+    m->smc_conn = 0;
+    m->snap.hasSmcSystemPower = false;
+    m->snap.smcSystemPowerW = 0.0;
+    m->snap.hasAdapterPower = false;
+    m->snap.adapterPowerW = 0.0;
+}
+
 static bool mm_read_smc_power(MMSystemMonitor *m) {
     bool any = false;
     double pstr = 0.0;
@@ -660,11 +722,6 @@ static bool mm_read_smc_power(MMSystemMonitor *m) {
         m->snap.hasSmcSystemPower = false;
         m->snap.smcSystemPowerW = 0.0;
     }
-    // PD0R fallback: probed identical to PDTR on this Mac16,10
-    // (2026-12-22, idle/load/cooldown, ratio 1.000 in every sample),
-    // so it aliases the same adapter rail. It only helps if the
-    // PDTR key itself fails to read; a shared-source failure likely
-    // takes both keys down.
     double pdtr = 0.0;
     bool got_adapter = m->smc_conn != 0 &&
         ((mm_smc_read_float(m->smc_conn, "PDTR", &pdtr) && pdtr > 0.0 && pdtr < 500.0) ||
@@ -682,28 +739,25 @@ static bool mm_read_smc_power(MMSystemMonitor *m) {
 
 void mm_update_power(MMSystemMonitor *m) {
     double now = mm_uptime_seconds();
-    // Retry a failed/incomplete IOReport setup with bounded backoff
-    // before sampling. A just-created subscription only primes its
-    // baseline here; SoC stays unavailable until the next update's
-    // valid delta, and power history sees that honest gap (or the SMC
-    // value) rather than a fabricated recovery point.
     mm_ensure_ioreport(m, now);
     mm_update_ioreport_power(m);
 
     if (m->smc_conn == 0) {
-        // Sensor setup also retries opening SMC; power updates do not
-        // spin on it. System/Adapter are unavailable, never stale.
-        mm_read_smc_power(m);
+        if (mm_setup_retry_due(&m->smc_reopen_retry, now)) {
+            if (mm_open_smc(m) && mm_read_smc_power(m)) {
+                mm_setup_retry_record_success(&m->smc_reopen_retry);
+            } else {
+                mm_setup_retry_record_failure(&m->smc_reopen_retry, now);
+            }
+        } else {
+            mm_read_smc_power(m);
+        }
         m->smc_power_failures = 0;
     } else if (mm_read_smc_power(m)) {
         m->smc_power_failures = 0;
         mm_setup_retry_record_success(&m->smc_reopen_retry);
     } else {
         m->smc_power_failures++;
-        // Both power keys failing can mean absent keys or a stale
-        // connection. Only reopen when the fundamental #KEY probe
-        // also fails, and only with bounded backoff, so a machine
-        // without PSTR/PDTR does not churn its SMC connection.
         if (m->smc_power_failures >= 3 &&
             mm_setup_retry_due(&m->smc_reopen_retry, now)) {
             MMSMCKeyData probe;
@@ -716,14 +770,11 @@ void mm_update_power(MMSystemMonitor *m) {
                 os_log_info(mm_log(),
                             "SMC power and #KEY probe failed; reopening AppleSMC connection");
                 mm_close_smc(m);
-                bool reopened = mm_setup_smc(m);
+                bool reopened = mm_open_smc(m);
                 bool power_any = mm_read_smc_power(m);
-                if (reopened || power_any) {
+                if (reopened && power_any) {
                     mm_setup_retry_record_success(&m->smc_reopen_retry);
                 } else {
-                    // Connection opened but still cannot enumerate or
-                    // read power: back off instead of reopening every
-                    // third power update.
                     mm_setup_retry_record_failure(&m->smc_reopen_retry, now);
                 }
                 m->smc_power_failures = 0;

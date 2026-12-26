@@ -37,9 +37,6 @@ final class DashboardViewController: NSViewController {
     private var cpuValueLabel: NSTextField!
     private var cpuChart: SparklineView!
 
-    private var gpuValueLabel: NSTextField!
-    private var gpuChart: SparklineView!
-
     private var memValueLabel: NSTextField!
     private var memChart: SparklineView!
 
@@ -153,37 +150,30 @@ final class DashboardViewController: NSViewController {
         let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView()],
                                 width: innerWidth)
 
-        // 1: Single clickable System section (CPU + GPU + Memory) -> System detail
+        // 1: Single clickable System section (CPU + Memory) -> System detail
         // Matches storageSection's 6 pt gap + 8 pt chevron so right edges align vertically.
         let systemContentWidth = innerWidth - 14
         let cpuLine = compactSparklineLine(icon: "cpu", color: Theme.cpu, title: "CPU",
                                            value: "N/A", width: systemContentWidth,
                                            valueLabel: &cpuValueLabel, chart: &cpuChart)
-        let gpuLine = compactSparklineLine(icon: "cube", color: Theme.gpu, title: "GPU",
-                                           value: "N/A", width: systemContentWidth,
-                                           valueLabel: &gpuValueLabel, chart: &gpuChart)
         let memLine = compactSparklineLine(icon: "memorychip", color: Theme.memory, title: "Memory",
                                            value: "N/A", width: systemContentWidth,
                                            valueLabel: &memValueLabel, chart: &memChart)
-        let systemLines = makeStack([cpuLine, gpuLine, memLine],
+        let systemLines = makeStack([cpuLine, memLine],
                                     orientation: .vertical, alignment: .leading, spacing: 5)
         systemSection = ClickableSectionView(
             content: makeRow([systemLines, makeChevron()], width: innerWidth, spacing: 6)
         ) { [weak self] in
             self?.showPage(.system)
         }
-        // Subtle resting background groups CPU/GPU/Memory as one
-        // clickable section (one chevron, not three).
         systemSection.showsRestingBackground = true
         systemSection.restingAlpha = Theme.pillRestingAlpha
         systemSection.hoverAlpha = 0.11
         systemSection.setAccessibilityLabel("System details")
-        systemSection.setAccessibilityHelp("Opens CPU, GPU, and memory details")
-        systemSection.setAccessibilityValue("CPU, GPU, and memory status unavailable")
+        systemSection.setAccessibilityHelp("Opens CPU per-core, load average, top processes, and memory details")
+        systemSection.setAccessibilityValue("CPU and memory status unavailable")
 
-        // 2: One-line Network row (live rates; Eth/Wi-Fi summary is on
-        // the detail page and in this row's accessibility value, while
-        // abnormal reasons stay visible in the value itself).
+        // 2: One-line Network row
         let netIcon = Symbol.iconView(name: "globe", color: Theme.network, size: 13)
         let netTitle = makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))
         netTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -220,27 +210,23 @@ final class DashboardViewController: NSViewController {
             self?.showPage(.disk)
         }
         storageSection.setAccessibilityLabel("Storage details")
-        storageSection.setAccessibilityHelp("Opens disk usage, I/O, and internal SSD SMART details")
+        storageSection.setAccessibilityHelp("Opens disk usage, live I/O, and internal SSD SMART details")
         storageSection.setAccessibilityValueIfChanged("Storage status unavailable")
 
-        // 4: One-line Power row -> Power detail. Same fixed 56 pt
-        // title column as CPU/GPU/Memory/Network/Storage, so the
-        // value column starts at the same x; fan RPM and thermal
-        // Normal live on the detail page/accessibility value, while
-        // non-nominal thermal stays in the value text.
-        powerIcon = Symbol.iconView(name: "bolt.fill", color: Theme.secondaryText, size: 13)
-        let powerTitle = makeLabel("Power", font: .systemFont(ofSize: 12.5, weight: .medium))
+        // 4: One-line Thermal & Power row -> Thermal & Power detail
+        powerIcon = Symbol.iconView(name: "thermometer.medium", color: Theme.good, size: 13)
+        let powerTitle = makeLabel("Thermal", font: .systemFont(ofSize: 12.5, weight: .medium))
         powerTitle.translatesAutoresizingMaskIntoConstraints = false
         powerTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        powerValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        powerValueLabel = makeLabel("Nominal · -- W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         let powerLeft = makeStack([powerIcon, powerTitle, powerValueLabel],
                                   orientation: .horizontal, alignment: .centerY, spacing: 6)
         powerSection = ClickableSectionView(content: makeRow([powerLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
             self?.showPage(.power)
         }
-        powerSection.setAccessibilityLabel("Power details")
-        powerSection.setAccessibilityHelp("Opens power, temperatures, fan, and thermal details")
-        powerSection.setAccessibilityValueIfChanged("Power status unavailable")
+        powerSection.setAccessibilityLabel("Thermal and power details")
+        powerSection.setAccessibilityHelp("Opens Apple Silicon thermal pressure and total power details")
+        powerSection.setAccessibilityValueIfChanged("Thermal and power status unavailable")
 
         // Footer
         let activityButton = HoverButton(
@@ -662,34 +648,10 @@ final class DashboardViewController: NSViewController {
             break
         }
 
-        // CPU (temperature = hotter P/E cluster hotspot, smoothed)
-        let cpuText: String
-        if !m.cpuAvailable {
-            cpuText = "N/A"
-        } else if let temp = m.cpuHotspotTempC {
-            cpuText = "\(percentText(m.cpuUsage, detail: false)) · \(format("%.0f °C", temp))"
-        } else {
-            cpuText = percentText(m.cpuUsage, detail: false)
-        }
+        // CPU
+        let cpuText = m.cpuAvailable ? percentText(m.cpuUsage, detail: false) : "N/A"
         cpuValueLabel.setText(cpuText)
         cpuChart.update(values: m.cpuPoints)
-
-        // GPU
-        let gpuText: String
-        if m.gpuAvailable {
-            gpuText = m.gpuHotspot.available
-                ? "\(percentText(m.gpuUsage, detail: false)) · \(format("%.0f °C", m.gpuHotspot.celsius))"
-                : percentText(m.gpuUsage, detail: false)
-            gpuValueLabel.setText(gpuText)
-            gpuValueLabel.setColor(.labelColor)
-            if gpuChart.isHidden { gpuChart.isHidden = false }
-            gpuChart.update(values: m.gpuPoints)
-        } else {
-            gpuText = "N/A"
-            gpuValueLabel.setText(gpuText)
-            gpuValueLabel.setColor(Theme.secondaryText)
-            if !gpuChart.isHidden { gpuChart.isHidden = true }
-        }
 
         // Memory
         let pressure = m.memoryPressureText
@@ -703,14 +665,10 @@ final class DashboardViewController: NSViewController {
         memChart.update(values: m.memPoints)
         systemSection.setAccessibilityValueIfChanged(
             "CPU \(m.cpuAvailable ? cpuText : "counters unavailable"), "
-                + "GPU \(m.gpuAvailable ? gpuText : "utilization unavailable"), "
                 + "Memory \(m.memoryAvailable ? memValueLabel.stringValue : "unavailable")"
                 + (m.memoryAvailable ? ", pressure \(pressure)" : ""))
 
-        // Network: one visible line. The Eth/Wi-Fi summary removed
-        // from the row remains in the accessibility value (and on the
-        // detail page); abnormal reasons stay visible via the pure
-        // overview text decision.
+        // Network: one visible line.
         var netParts: [String] = []
         if m.ethConnected {
             let spd = m.ethLinkSpeedBps > 0 ? " \(formatLinkSpeed(m.ethLinkSpeedBps))" : ""
@@ -755,36 +713,21 @@ final class DashboardViewController: NSViewController {
                 ? format("%.0f GB free, %.0f%% used", m.diskFreeGB, m.diskPercent)
                 : "Storage volume unavailable")
 
-        // Power & Thermal: shared presentation (SMC whole-system
-        // preferred, SoC package fallback). Color follows Apple's
-        // thermal state only; wattage never implies severity.
+        // Thermal Pressure & Total Power
         let power = m.powerPresentation
         let thermalState = ProcessInfo.processInfo.thermalState
-        powerIcon.setTint(Theme.powerColor(available: power.available,
-                                           thermalState: thermalState))
         let thermal = Theme.thermalStatus(thermalState)
-        powerValueLabel.setText(overviewPowerText(
-            available: power.available,
-            sourceLabel: power.label,
-            wattsText: wattsText(power.watts),
-            thermalRawValue: thermalState.rawValue,
-            thermalLabel: thermal.label))
-        // Non-nominal thermal colors the whole value (the label is
-        // appended there); nominal available watts stay primary and
-        // unavailable watts stay secondary.
-        powerValueLabel.setColor(thermalState.rawValue != 0
-                                 ? thermal.color
-                                 : power.available ? .labelColor
-                                                   : Theme.secondaryText)
-        // Fan RPM and thermal Normal are no longer visible text, but
-        // VoiceOver keeps both; fan absence is stated, not omitted.
-        let fanText = m.hasFan ? format("fan %.0f RPM", m.fanRPM)
-                               : "fan unavailable"
+        powerIcon.setTint(thermal.color)
+        powerValueLabel.setText(overviewThermalPowerText(
+            thermalLabel: thermal.label,
+            powerAvailable: power.available,
+            wattsText: wattsText(power.watts)))
+        powerValueLabel.setColor(thermalState.rawValue != 0 ? thermal.color : .labelColor)
         powerSection.setAccessibilityValueIfChanged(
-            (power.available
-                ? "\(power.label) \(wattsText(power.watts))"
-                : "Power unavailable, SMC System and SoC package readings unavailable")
-                + ", \(fanText), thermal pressure \(thermal.label)")
+            "Thermal pressure \(thermal.label), "
+                + (power.available
+                    ? "\(power.label) \(wattsText(power.watts))"
+                    : "Power unavailable"))
     }
 }
 
