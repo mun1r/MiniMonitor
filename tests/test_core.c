@@ -1046,6 +1046,38 @@ static void test_top_processes_insert(void) {
            strcmp(list[0].name, "Microsoft Edge Helper (Renderer)") == 0);
 }
 
+static void test_top_mem_processes_insert(void) {
+    MMTopMemProcess list[3];
+    int count = 0;
+
+    // Invalid/empty/zero-footprint entries are ignored.
+    mm_top_mem_processes_insert(list, &count, 3, 0, "bad", 1024);
+    mm_top_mem_processes_insert(list, &count, 3, 1, "", 1024);
+    mm_top_mem_processes_insert(list, &count, 3, 1, "zero", 0);
+    assert(count == 0);
+
+    // Descending footprint order, ties broken by ascending PID, capped at max_count.
+    mm_top_mem_processes_insert(list, &count, 3, 200, "Safari", 500000000ULL);
+    mm_top_mem_processes_insert(list, &count, 3, 100, "WindowServer", 900000000ULL);
+    mm_top_mem_processes_insert(list, &count, 3, 150, "clang", 500000000ULL);
+    mm_top_mem_processes_insert(list, &count, 3, 300, "idle_app", 10000000ULL);
+    mm_top_mem_processes_insert(list, &count, 3, 400, "swiftc", 1500000000ULL);
+
+    assert(count == 3);
+    assert(list[0].pid == 400 && strcmp(list[0].name, "swiftc") == 0);
+    assert(list[0].footprintBytes == 1500000000ULL);
+    assert(list[1].pid == 100 && strcmp(list[1].name, "WindowServer") == 0);
+    assert(list[2].pid == 150 && strcmp(list[2].name, "clang") == 0);
+
+    // Names longer than the kernel's 31-char pbi_name fit untruncated.
+    mm_top_mem_processes_insert(list, &count, 3, 500,
+                                "Microsoft Edge Helper (Renderer)",
+                                2000000000ULL);
+    assert(count == 3);
+    assert(list[0].pid == 500 &&
+           strcmp(list[0].name, "Microsoft Edge Helper (Renderer)") == 0);
+}
+
 static void test_smc_decode_value(void) {
     double out = 0.0;
     // flt : 51.82f little-endian bytes.
@@ -1282,6 +1314,7 @@ int main(void) {
     test_smart_helpers();
     test_top_processes_cadence_and_identity();
     test_top_processes_insert();
+    test_top_mem_processes_insert();
     test_smc_decode_value();
     test_ioreport_component_validation();
     test_network_state();

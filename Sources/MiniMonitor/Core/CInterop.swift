@@ -50,6 +50,11 @@ extension MMMonitorSnapshot {
     var diskReadPoints: [Double] { tupleElements(diskReadHistory, count: diskIOHistoryCount) }
     var diskWritePoints: [Double] { tupleElements(diskWriteHistory, count: diskIOHistoryCount) }
     var powerPoints: [Double] { tupleElements(powerHistory, count: powerHistoryCount) }
+    var topMemProcessList: [(pid: Int32, name: String, footprintBytes: UInt64)] {
+        guard topMemProcessesAvailable else { return [] }
+        let items: [MMTopMemProcess] = tupleElements(topMemProcesses, count: topMemProcessCount)
+        return items.map { (pid: $0.pid, name: cString($0.name), footprintBytes: $0.footprintBytes) }
+    }
     var externalVolumeList: [(name: String, totalGB: Double, availableGB: Double, usedPercent: Double)] {
         let items: [MMExternalVolume] = tupleElements(externalVolumes, count: externalVolumeCount)
         return items.map {

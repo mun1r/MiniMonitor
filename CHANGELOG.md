@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Ignore activating clicks targeting the popover window itself in the
+  global outside-click monitor (matching `event.windowNumber` against
+  the popover window number) so clicking inside an open popover does
+  not dismiss it, and scope `Esc` dismissal to the popover window.
+- Add a clickable `Memory Pressure ›` row on the Memory page that opens
+  a `Memory Processes` sub-page showing the Top 10 user processes by
+  physical footprint (`proc_pid_rusage` / `ri_phys_footprint`), sampled
+  on demand only while the sub-page is open (5 s throttle, immediate
+  refresh on open), with `< Back` / `Cmd+[` returning to `Memory`.
 - Polish CPU, Memory, Storage, Thermal & Power, and menu bar icon:
   - Resolve truncated top-5 CPU process names (>31-char `pbi_name`) via
     `proc_pidpath` basename into `MMTopProcess.name[64]` and enforce

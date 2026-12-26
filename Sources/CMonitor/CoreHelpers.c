@@ -277,6 +277,39 @@ void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
     *count = new_count;
 }
 
+void mm_top_mem_processes_insert(MMTopMemProcess *list, int *count,
+                                 int max_count, int32_t pid, const char *name,
+                                 uint64_t footprint_bytes) {
+    if (!list || !count || max_count <= 0 || pid <= 0 || !name ||
+        name[0] == '\0' || footprint_bytes == 0) {
+        return;
+    }
+
+    int n = *count;
+    if (n < 0) n = 0;
+    if (n > max_count) n = max_count;
+
+    int pos = n;
+    for (int i = 0; i < n; i++) {
+        if (footprint_bytes > list[i].footprintBytes ||
+            (footprint_bytes == list[i].footprintBytes && pid < list[i].pid)) {
+            pos = i;
+            break;
+        }
+    }
+    if (pos >= max_count) return;
+
+    int new_count = (n < max_count) ? (n + 1) : max_count;
+    for (int i = new_count - 1; i > pos; i--) {
+        list[i] = list[i - 1];
+    }
+    list[pos].pid = pid;
+    strncpy(list[pos].name, name, sizeof(list[pos].name) - 1);
+    list[pos].name[sizeof(list[pos].name) - 1] = '\0';
+    list[pos].footprintBytes = footprint_bytes;
+    *count = new_count;
+}
+
 static int mm_hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;

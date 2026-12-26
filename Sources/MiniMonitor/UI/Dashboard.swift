@@ -31,6 +31,7 @@ final class DashboardViewController: NSViewController {
 
     private var cpuDetailView: CPUDetailView?
     private var memoryDetailView: MemoryDetailView?
+    private var memoryProcessesDetailView: MemoryProcessesDetailView?
     private var networkDetailView: NetworkDetailView?
     private var diskDetailView: DiskDetailView?
     private var powerDetailView: PowerDetailView?
@@ -370,14 +371,6 @@ final class DashboardViewController: NSViewController {
         return line
     }
 
-    private func makeChevron() -> NSTextField {
-        let chevron = makeLabel("›", font: .systemFont(ofSize: 13, weight: .semibold), color: Theme.secondaryText)
-        chevron.alignment = .right
-        chevron.constrain(width: 8)
-        chevron.setContentHuggingPriority(.required, for: .horizontal)
-        return chevron
-    }
-
     private func compactSparklineLine(icon: String,
                                       color: NSColor,
                                       title: String,
@@ -521,7 +514,7 @@ final class DashboardViewController: NSViewController {
                               option: flags.contains(.option),
                               control: flags.contains(.control),
                               characters: event.charactersIgnoringModifiers) {
-                self.showPage(.overview)
+                self.showPage(self.currentPage.parentPage)
                 return nil
             }
             return event
@@ -540,7 +533,7 @@ final class DashboardViewController: NSViewController {
     }
 
     @objc private func backClicked() {
-        showPage(.overview)
+        showPage(currentPage.parentPage)
     }
 
     @objc private func activityMonitorClicked() {
@@ -552,17 +545,19 @@ final class DashboardViewController: NSViewController {
         let previousPage = currentPage
         let isOverview = (page == .overview)
 
-        // If keyboard focus is inside the side being hidden, move it to
-        // the corresponding visible navigation control rather than
-        // leaving first responder on a hidden view.
+        // If keyboard focus is inside the side being hidden (or a detail
+        // view being swapped out), move it to the corresponding visible
+        // navigation control rather than leaving first responder detached.
         let focusedView = view.window?.firstResponder as? NSView
         let focusWillHide: Bool
         if let focusedView {
             focusWillHide = isOverview
                 ? focusedView.isDescendant(of: detailHeaderLeft)
                     || focusedView.isDescendant(of: detailContainer)
-                : focusedView.isDescendant(of: overviewHeaderLeft)
-                    || focusedView.isDescendant(of: overviewBody)
+                : previousPage == .overview
+                    ? focusedView.isDescendant(of: overviewHeaderLeft)
+                        || focusedView.isDescendant(of: overviewBody)
+                    : focusedView.isDescendant(of: detailContainer)
         } else {
             focusWillHide = false
         }
@@ -571,6 +566,10 @@ final class DashboardViewController: NSViewController {
         overviewHeaderLeft.isHidden = !isOverview
         detailHeaderLeft.isHidden = isOverview
         detailTitleLabel.setText(page.title)
+        backButton.setAccessibilityHelpIfChanged(
+            page == .memoryProcesses
+                ? "Back to Memory, Command left bracket"
+                : "Back to overview, Command left bracket")
 
         overviewBody.isHidden = !isOverview
         detailContainer.isHidden = isOverview
@@ -588,7 +587,12 @@ final class DashboardViewController: NSViewController {
                 detailView = v
             case .memory:
                 let v = memoryDetailView ?? MemoryDetailView(width: innerWidth)
+                v.onOpenTopProcesses = { [weak self] in self?.showPage(.memoryProcesses) }
                 memoryDetailView = v
+                detailView = v
+            case .memoryProcesses:
+                let v = memoryProcessesDetailView ?? MemoryProcessesDetailView(width: innerWidth)
+                memoryProcessesDetailView = v
                 detailView = v
             case .network:
                 let v = networkDetailView ?? NetworkDetailView(width: innerWidth)
@@ -624,12 +628,14 @@ final class DashboardViewController: NSViewController {
             if isOverview {
                 switch previousPage {
                 case .cpu: target = cpuSection
-                case .memory: target = memorySection
+                case .memory, .memoryProcesses: target = memorySection
                 case .network: target = networkSection
                 case .disk: target = storageSection
                 case .power: target = powerSection
                 case .overview: target = cpuSection
                 }
+            } else if previousPage == .memoryProcesses && page == .memory {
+                target = memoryDetailView?.pressureControl ?? backButton
             } else {
                 target = backButton
             }
@@ -656,6 +662,9 @@ final class DashboardViewController: NSViewController {
             return
         case .memory:
             memoryDetailView?.update(with: m)
+            return
+        case .memoryProcesses:
+            memoryProcessesDetailView?.update(with: m)
             return
         case .network:
             networkDetailView?.update(with: m)

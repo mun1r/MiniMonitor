@@ -10,7 +10,7 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 
 - **Icon-only menu bar.** The icon reflects the macOS thermal state. CPU and memory readings stay in the popover.
 - **Details on demand.** Separate CPU and Memory pages, plus Network, Storage, and Thermal & Power. Click a row to see its details.
-- **Low-overhead background sampling.** Per-core CPU usage and process enumeration are enabled only on the CPU page; disk activity and SMART details are sampled when needed.
+- **Low-overhead background sampling.** Per-core CPU usage and CPU process enumeration are enabled only on the CPU page; top memory processes are sampled only on the Memory Processes sub-page; disk activity and SMART details are sampled when needed.
 - **Optional notifications.** Alerts are off by default. Enable them from the menu bar icon’s contextual menu with notification permission.
 - **Accessible.** VoiceOver, Full Keyboard Access, Increase Contrast, and Differentiate Without Color. The icon uses distinct shapes when color alone is insufficient.
 
@@ -19,7 +19,7 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 | Page | Information |
 | --- | --- |
 | CPU | CPU Usage, history, per-core usage, load average (1, 5, and 15 min), top CPU processes and uptime |
-| Memory | Memory Pressure, Physical Memory, Memory Used, App Memory, Wired Memory, Compressed, Cached Files, Swap Used, Swap Allocated and history |
+| Memory | Memory Pressure (click to view Top 10 Memory Processes by physical footprint, on demand), Physical Memory, Memory Used, App Memory, Wired Memory, Compressed, Cached Files, Swap Used, Swap Allocated and history |
 | Network | Download and upload rates, session totals, Ethernet and Wi-Fi IPv4 addresses, and an on-demand speed test using `networkQuality` |
 | Storage | Startup disk capacity and purgeable space, all physical-drive read/write activity, compact internal SSD SMART status (`Verified`, with error details only when unhealthy) and mounted External Volumes (on demand) |
 | Thermal & Power | macOS thermal state, System or SoC Power (source explicitly labeled), power history, and AC Power readings |

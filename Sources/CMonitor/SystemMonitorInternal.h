@@ -122,6 +122,7 @@ struct MMSystemMonitor {
     double   last_cpu_uptime;
     double   last_disk_uptime;
     double   last_smart_uptime;
+    double   last_top_mem_uptime;
     double   last_power_uptime;
     // Bounded-backoff retry state for IOReport subscription and SMC reopen.
     MMSetupRetryState ioreport_setup_retry;

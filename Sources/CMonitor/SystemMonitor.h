@@ -19,15 +19,22 @@ typedef enum {
     MMMemoryPressureCritical = 4,
 } MMMemoryPressure;
 
-#define MM_MAX_CPU_CORES        64
-#define MM_MAX_TOP_PROCESSES    5
-#define MM_MAX_EXTERNAL_VOLUMES 4
+#define MM_MAX_CPU_CORES         64
+#define MM_MAX_TOP_PROCESSES     5
+#define MM_MAX_TOP_MEM_PROCESSES 10
+#define MM_MAX_EXTERNAL_VOLUMES  4
 
 typedef struct {
     int32_t pid;
     char    name[64];
     double  cpuPercent;
 } MMTopProcess;
+
+typedef struct {
+    int32_t  pid;
+    char     name[64];
+    uint64_t footprintBytes;
+} MMTopMemProcess;
 
 typedef struct {
     char   name[64];
@@ -71,6 +78,10 @@ typedef struct {
     MMMemoryPressure memoryPressure;
     int              memHistoryCount;
     double           memHistory[MM_HISTORY_LEN];
+    // On-demand top memory processes by physical footprint (Memory Processes page).
+    bool             topMemProcessesAvailable;
+    int              topMemProcessCount;
+    MMTopMemProcess  topMemProcesses[MM_MAX_TOP_MEM_PROCESSES];
 
     // Network (64-bit NET_RT_IFLIST2)
     bool   networkAvailable;
@@ -223,6 +234,10 @@ void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out
 bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 // SMART only: no disk I/O enumeration, baseline or history mutation.
 bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
+// On-demand top-10 memory processes by physical footprint
+// (proc_pid_rusage ri_phys_footprint). Throttled to 5 s unless force=true.
+void mm_monitor_sample_memory_processes(MMSystemMonitor *m, bool force,
+                                        MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
 // Full-mode IP retry: 4 s when missing, otherwise 15 s; capacity 30 s.
@@ -663,6 +678,12 @@ bool mm_proc_cpu_percent(const MMProcCPUSample *prev,
 void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
                              int32_t pid, const char *name,
                              double cpu_percent);
+
+// Pure helper: insert a candidate process into a descending top-N memory
+// list (ties broken by ascending PID). Zero-byte entries are ignored.
+void mm_top_mem_processes_insert(MMTopMemProcess *list, int *count,
+                                 int max_count, int32_t pid, const char *name,
+                                 uint64_t footprint_bytes);
 
 // Decode an AppleSMC payload by its fourcc data type ("flt ", "sp78"/"fpXY",
 // "fpe2", "ui8 "). Unknown types and non-finite results are rejected.

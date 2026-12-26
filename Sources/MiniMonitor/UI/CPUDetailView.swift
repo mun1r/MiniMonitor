@@ -195,7 +195,7 @@ final class CPUDetailView: NSView {
             procRows.append((row, nameLbl, pctLbl))
         }
         topProcRows = procRows
-        topProcEmptyLabel = makeLabel("Process samples unavailable",
+        topProcEmptyLabel = makeLabel("Sampling processes…",
                                       font: .systemFont(ofSize: 11),
                                       color: Theme.tertiaryText)
 
@@ -260,7 +260,7 @@ final class CPUDetailView: NSView {
 
         let procs = m.topProcessList
         if !m.topProcessesAvailable {
-            topProcEmptyLabel.setText("Process samples unavailable")
+            topProcEmptyLabel.setText("Sampling processes…")
             topProcEmptyLabel.setAccessibilityHelpIfChanged(
                 "Waiting for a process CPU baseline, or process counters could not be read")
             topProcEmptyLabel.isHidden = false

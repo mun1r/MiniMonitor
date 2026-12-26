@@ -3,6 +3,9 @@ import AppKit
 // MARK: - Memory detail view (Activity Monitor terminology)
 
 final class MemoryDetailView: NSView {
+    var onOpenTopProcesses: (() -> Void)?
+
+    private let pressureSection: ClickableSectionView
     private let pressureBadge: BadgePillView
     private let memUsedLabel: NSTextField
     private let memTotalLabel: NSTextField
@@ -14,8 +17,24 @@ final class MemoryDetailView: NSView {
     private let memSwapAllocatedLabel: NSTextField
     private let memChart: SparklineView
 
+    var pressureControl: NSView { pressureSection }
+
     init(width: CGFloat) {
         pressureBadge = BadgePillView(text: "● Unknown", textColor: Theme.secondaryText)
+        let pressureTrailing = makeStack([pressureBadge, makeChevron()],
+                                         orientation: .horizontal, alignment: .centerY, spacing: 6)
+        let pressureContent = makeRow([
+            makeLabel("Memory Pressure", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText),
+            NSView(), pressureTrailing
+        ], width: width)
+        var openAction: (() -> Void)?
+        pressureSection = ClickableSectionView(content: pressureContent) {
+            openAction?()
+        }
+        pressureSection.setAccessibilityLabel("Memory Pressure")
+        pressureSection.setAccessibilityHelp("Opens top 10 memory processes by physical footprint")
+        pressureSection.setAccessibilityValueIfChanged("Unknown, opens top 10 memory processes")
+
         let (physicalRow, physicalLbl) = makeKeyValueRow(key: "Physical Memory", value: "N/A", width: width)
         let (usedRow, usedLbl) = makeKeyValueRow(key: "Memory Used", value: "N/A", width: width)
         let (appRow, appLbl) = makeKeyValueRow(key: "App Memory", value: "N/A", width: width)
@@ -41,14 +60,11 @@ final class MemoryDetailView: NSView {
 
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        openAction = { [weak self] in self?.onOpenTopProcesses?() }
 
-        let pressureRow = makeRow([
-            makeLabel("Memory Pressure", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText),
-            NSView(), pressureBadge
-        ], width: width)
         memChart.constrain(width: width, height: 42)
         let stack = makeStack(
-            [pressureRow, physicalRow, usedRow, memChart,
+            [pressureSection, physicalRow, usedRow, memChart,
              makeDetailDivider(width: width),
              appRow, wiredRow, compRow, cacheRow, swapRow, swapAllocatedRow],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
@@ -67,10 +83,12 @@ final class MemoryDetailView: NSView {
             : pressure == "Critical" ? Theme.hot
             : pressure == "Warning" ? Theme.warn : Theme.good
         pressureBadge.label.setText("● \(pressure)")
-        pressureBadge.setAccessibilityHelpIfChanged(m.memoryAvailable
-            ? nil : "Memory statistics unavailable")
         pressureBadge.label.setColor(pColor)
         pressureBadge.pillColor = pColor.withAlphaComponent(0.16)
+        pressureSection.setAccessibilityValueIfChanged("\(pressure), opens top 10 memory processes")
+        pressureSection.setAccessibilityHelpIfChanged(m.memoryAvailable
+            ? "Opens top 10 memory processes by physical footprint"
+            : "Memory statistics unavailable. Click to open top 10 memory processes.")
 
         memTotalLabel.setText(m.memoryAvailable ? memoryAmountText(m.memoryTotalGB) : "N/A")
         memUsedLabel.setText(m.memoryAvailable ? memoryAmountText(m.memoryUsedGB) : "N/A")

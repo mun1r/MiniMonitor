@@ -34,6 +34,7 @@ SWIFT_SOURCES=(
     Sources/MiniMonitor/UI/DiskDetailView.swift
     Sources/MiniMonitor/UI/InteractiveControls.swift
     Sources/MiniMonitor/UI/MemoryDetailView.swift
+    Sources/MiniMonitor/UI/MemoryProcessesDetailView.swift
     Sources/MiniMonitor/UI/NetworkDetailView.swift
     Sources/MiniMonitor/UI/PowerDetailView.swift
     Sources/MiniMonitor/UI/Theme.swift

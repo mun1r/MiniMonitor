@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 
 // Subsystem logger so Console.app can filter without text search.
@@ -98,6 +99,7 @@ MMSystemMonitor *mm_monitor_create(void) {
     m->last_proc_attempt_uptime = -1.0;
     m->last_disk_uptime = -1000.0;
     m->last_smart_uptime = -1000.0;
+    m->last_top_mem_uptime = -1000.0;
     m->last_ip_uptime = -1000.0;
     m->last_power_uptime = -1000.0;
     mm_setup_retry_state_init(&m->ioreport_setup_retry);
@@ -208,6 +210,9 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->snap.cpuCoreCount = 0;
     m->last_cpu_uptime = -1000.0;
     mm_monitor_set_system_detail_visible(m, false);
+    m->snap.topMemProcessesAvailable = false;
+    m->snap.topMemProcessCount = 0;
+    m->last_top_mem_uptime = -1000.0;
 
     // Network session segments survive sleep; rate continuity and
     // identity/IP/link state do not.
@@ -715,4 +720,137 @@ bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_sn
     mm_update_disk_io(m);
     mm_update_external_volumes(m);
     return mm_monitor_sample_smart(m, out_snap);
+}
+
+static void mm_resolve_process_name(int32_t pid, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+
+    struct proc_bsdinfo bsd;
+    memset(&bsd, 0, sizeof(bsd));
+    size_t len = 0;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) == (int)sizeof(bsd)) {
+        const char *source = bsd.pbi_name[0] ? bsd.pbi_name : bsd.pbi_comm;
+        size_t source_cap = bsd.pbi_name[0]
+            ? sizeof(bsd.pbi_name) : sizeof(bsd.pbi_comm);
+        len = strnlen(source, source_cap);
+        if (len > out_cap - 1) len = out_cap - 1;
+        if (len > 0) {
+            memcpy(out, source, len);
+            out[len] = '\0';
+        }
+    }
+
+    if (len == 0 || len >= sizeof(bsd.pbi_name) - 1) {
+        char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+        int pathlen = proc_pidpath(pid, pathbuf, sizeof(pathbuf));
+        if (pathlen > 0) {
+            const char *slash = strrchr(pathbuf, '/');
+            const char *base = slash ? slash + 1 : pathbuf;
+            size_t base_len = strlen(base);
+            if (base_len > 0) {
+                if (base_len > out_cap - 1) base_len = out_cap - 1;
+                memcpy(out, base, base_len);
+                out[base_len] = '\0';
+                return;
+            }
+        }
+    }
+
+    if (out[0] == '\0') {
+        snprintf(out, out_cap, "PID %d", (int)pid);
+    }
+}
+
+void mm_monitor_sample_memory_processes(MMSystemMonitor *m, bool force,
+                                        MMMonitorSnapshot *out_snap) {
+    if (!m) return;
+    double now = mm_uptime_seconds();
+    if (!force && m->snap.topMemProcessesAvailable &&
+        (now - m->last_top_mem_uptime) < 5.0) {
+        if (out_snap) *out_snap = m->snap;
+        return;
+    }
+
+    int estimate = proc_listallpids(NULL, 0);
+    if (estimate <= 0 || estimate >= MM_PROC_PID_LIMIT) {
+        m->snap.topMemProcessesAvailable = false;
+        m->snap.topMemProcessCount = 0;
+        if (out_snap) *out_snap = m->snap;
+        return;
+    }
+
+    int capacity = estimate <= MM_PROC_PID_LIMIT - MM_PROC_PID_HEADROOM
+        ? estimate + MM_PROC_PID_HEADROOM : MM_PROC_PID_LIMIT;
+    pid_t *pids = NULL;
+    int num_pids = 0;
+    for (;;) {
+        pid_t *grown = (pid_t *)realloc(pids, (size_t)capacity * sizeof(*grown));
+        if (!grown) {
+            free(pids);
+            m->snap.topMemProcessesAvailable = false;
+            m->snap.topMemProcessCount = 0;
+            if (out_snap) *out_snap = m->snap;
+            return;
+        }
+        pids = grown;
+        int count = proc_listallpids(pids, capacity * (int)sizeof(pid_t));
+        if (count <= 0) {
+            free(pids);
+            m->snap.topMemProcessesAvailable = false;
+            m->snap.topMemProcessCount = 0;
+            if (out_snap) *out_snap = m->snap;
+            return;
+        }
+        if (count < capacity) {
+            num_pids = count;
+            break;
+        }
+        if (capacity == MM_PROC_PID_LIMIT) {
+            free(pids);
+            m->snap.topMemProcessesAvailable = false;
+            m->snap.topMemProcessCount = 0;
+            if (out_snap) *out_snap = m->snap;
+            return;
+        }
+        capacity = capacity <= MM_PROC_PID_LIMIT / 2
+            ? capacity * 2 : MM_PROC_PID_LIMIT;
+    }
+
+    MMTopMemProcess top[MM_MAX_TOP_MEM_PROCESSES];
+    memset(top, 0, sizeof(top));
+    int top_count = 0;
+
+    for (int i = 0; i < num_pids; i++) {
+        pid_t pid = pids[i];
+        if (pid <= 0) continue;
+        struct rusage_info_v4 ri;
+        memset(&ri, 0, sizeof(ri));
+        if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&ri) != 0) {
+            continue;
+        }
+        uint64_t fp = ri.ri_phys_footprint;
+        if (fp == 0) continue;
+        if (top_count == MM_MAX_TOP_MEM_PROCESSES &&
+            (fp < top[top_count - 1].footprintBytes ||
+             (fp == top[top_count - 1].footprintBytes &&
+              (int32_t)pid > top[top_count - 1].pid))) {
+            continue;
+        }
+        mm_top_mem_processes_insert(top, &top_count, MM_MAX_TOP_MEM_PROCESSES,
+                                    (int32_t)pid, "?", fp);
+    }
+    free(pids);
+
+    for (int i = 0; i < top_count; i++) {
+        mm_resolve_process_name(top[i].pid, top[i].name, sizeof(top[i].name));
+    }
+    m->snap.topMemProcessesAvailable = true;
+    m->snap.topMemProcessCount = top_count;
+    memset(m->snap.topMemProcesses, 0, sizeof(m->snap.topMemProcesses));
+    for (int i = 0; i < top_count; i++) {
+        m->snap.topMemProcesses[i] = top[i];
+    }
+    m->last_top_mem_uptime = now;
+    if (out_snap) *out_snap = m->snap;
 }

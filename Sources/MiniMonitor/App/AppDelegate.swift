@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private let includeCPUDetail = AtomicFlag()
+    private let includeMemoryProcesses = AtomicFlag()
     private var samplerCPUDetailRevision: UInt64? // sampler queue only
     static let alertsEnabledKey = "alertsEnabled"
 
@@ -242,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         lastClosedPage = .overview
         lastClosedAt = nil
         suppressRestoreOnClose = isPopoverOpen
+        includeMemoryProcesses.value = false
         popoverSession += 1
         // A speed test must not saturate the link across sleep or
         // present a pre-sleep run as fresh after wake.
@@ -424,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             let selection = self.includeCPUDetail.state
             self.syncCPUDetail(monitor, selection: selection, fullMode: fullMode)
             let diskDetailAtSample = fullMode && self.includeDiskDetail.value
+            let memProcessesAtSample = fullMode && self.includeMemoryProcesses.value
             var refresh = MMStatusRefresh()
             if fullMode {
                 self.sampleWiFi()
@@ -444,6 +447,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 smartFresh = mm_monitor_sample_smart(monitor, &snap)
             } else {
                 smartFresh = false
+            }
+            if memProcessesAtSample {
+                mm_monitor_sample_memory_processes(monitor, false, &snap)
             }
             let snapshot = snap
             let networkFresh = refresh.networkAttempted
@@ -538,12 +544,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         stopEventMonitors()
         globalEventMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
+        ) { [weak self] event in
+            guard let self, self.popover.isShown else { return }
             // The status item lives in the system menu bar process,
             // so its real mouse-down arrives here too. It is not an
             // outside click: the status-button action owns toggling.
             // Closing here as well made one click toggle twice.
-            guard let self, !self.pointerInStatusButton() else { return }
+            guard !self.pointerInStatusButton() else { return }
+            // AppKit may also deliver a copy of an activating click
+            // targeting the popover window itself to global monitors.
+            // That is not an outside click either.
+            if let panelNumber = self.popoverWindow?.windowNumber,
+               panelNumber > 0, event.windowNumber == panelNumber {
+                return
+            }
             self.closePopover()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
@@ -551,8 +565,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         ) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
-                // Esc (53) closes the popover and goes no further.
-                if event.keyCode == 53 {
+                // Esc (53) closes the popover only when targeting the popover window.
+                if event.keyCode == 53, self.isEventInsidePopover(event) {
                     self.closePopover()
                     return nil
                 }
@@ -578,12 +592,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
+    private var popoverWindow: NSWindow? {
+        dashboard?.view.window ?? popover.contentViewController?.view.window
+    }
+
     private func isEventInsidePopover(_ event: NSEvent) -> Bool {
-        guard let window = dashboard?.view.window
-                ?? popover.contentViewController?.view.window else {
-            return false
-        }
+        guard let window = popoverWindow else { return false }
         return event.window === window
+            || (window.windowNumber > 0 && event.windowNumber == window.windowNumber)
     }
 
     private func isEventOnStatusButton(_ event: NSEvent) -> Bool {
@@ -876,6 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         guard let button = statusItem.button else { return }
 
         includeDiskDetail.value = false
+        includeMemoryProcesses.value = false
         setCPUDetailVisible(false)
         popoverSession += 1
         let session = popoverSession
@@ -892,26 +909,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
+            self.includeMemoryProcesses.value = (page == .memoryProcesses)
             self.setCPUDetailVisible(page == .cpu)
-            guard self.isPopoverOpen, page == .disk else { return }
-            let flag = self.includeDiskDetail
-            let alertsFlag = self.alertsSamplingFlag
-            self.sampleAndRefresh(session: self.popoverSession, checkSleeping: true,
-                sample: { monitor -> (MMMonitorSnapshot, (Bool, AlertCapture?))? in
-                    guard flag.value else { return nil }
-                    let selection = alertsFlag.state
-                    let capture = selection.visible ? AlertCapture(
-                        revision: selection.revision,
-                        sampledAt: ProcessInfo.processInfo.systemUptime,
-                        thermalRawValue: -1) : nil
-                    var snap = MMMonitorSnapshot()
-                    let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
-                    return (snap, (smartFresh, capture))
-                }, onRefresh: { [weak self] snapshot, observation in
-                    // Off-cadence SMART must not advance other debounce counts.
-                    guard let self, observation.0, snapshot.hasSmart else { return }
-                    self.evaluateFreshSmart(with: snapshot, capture: observation.1)
-                })
+            guard self.isPopoverOpen else { return }
+            if page == .disk {
+                let flag = self.includeDiskDetail
+                let alertsFlag = self.alertsSamplingFlag
+                self.sampleAndRefresh(session: self.popoverSession, checkSleeping: true,
+                    sample: { monitor -> (MMMonitorSnapshot, (Bool, AlertCapture?))? in
+                        guard flag.value else { return nil }
+                        let selection = alertsFlag.state
+                        let capture = selection.visible ? AlertCapture(
+                            revision: selection.revision,
+                            sampledAt: ProcessInfo.processInfo.systemUptime,
+                            thermalRawValue: -1) : nil
+                        var snap = MMMonitorSnapshot()
+                        let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
+                        return (snap, (smartFresh, capture))
+                    }, onRefresh: { [weak self] snapshot, observation in
+                        // Off-cadence SMART must not advance other debounce counts.
+                        guard let self, observation.0, snapshot.hasSmart else { return }
+                        self.evaluateFreshSmart(with: snapshot, capture: observation.1)
+                    })
+            } else if page == .memoryProcesses {
+                let flag = self.includeMemoryProcesses
+                self.sampleAndRefresh(session: self.popoverSession, checkSleeping: true,
+                    sample: { monitor -> (MMMonitorSnapshot, Bool)? in
+                        guard flag.value else { return nil }
+                        var snap = MMMonitorSnapshot()
+                        mm_monitor_sample_memory_processes(monitor, true, &snap)
+                        return (snap, false)
+                    }, onRefresh: { _, _ in })
+            }
         }
 
         dashboard = viewController
@@ -995,6 +1024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         // stale Running state).
         NetworkDetailView.cancelActiveSpeedTest()
         includeDiskDetail.value = false
+        includeMemoryProcesses.value = false
         setCPUDetailVisible(false)
         cancelWarmups()
         stopEventMonitors()
