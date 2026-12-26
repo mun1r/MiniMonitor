@@ -28,6 +28,7 @@ SWIFT_SOURCES=(
     Sources/MiniMonitor/App/main.swift
     Sources/MiniMonitor/Core/AlertEngine.swift
     Sources/MiniMonitor/Core/CInterop.swift
+    Sources/MiniMonitor/Core/KeepAwake.swift
     Sources/MiniMonitor/Core/PureLogic.swift
     Sources/MiniMonitor/Core/SpeedTestRunner.swift
     Sources/MiniMonitor/UI/CPUDetailView.swift
