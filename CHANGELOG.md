@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an MIT `LICENSE` (Copyright (c) 2026 mun1r) and a `NOTICE` file
+  carrying the macmon CLPC protocol-facts attribution.
 - Standardize user-facing copy on Apple terminology (US English
   `Canceling…`/`Canceled`, `Clipboard`, `Startup disk` / `available`,
   macOS HIG Title Case labels, `Apple silicon` capitalization, and
