@@ -6,11 +6,16 @@
 void mm_format_rate(double bps, char *buf, size_t len) {
     if (!buf || len == 0) return;
     if (!isfinite(bps) || bps < 0.0) bps = 0.0;
-    // Rounding-aware thresholds: 1023.6 B/s must not print "1024 B/s".
-    if (bps >= 1048576.0 * 0.95) {
-        snprintf(buf, len, "%.1f MB/s", bps / 1048576.0);
-    } else if (bps >= 1023.5) {
-        snprintf(buf, len, "%.0f KB/s", bps / 1024.0);
+    // Decimal (1000-based) transfer rates, matching mm_format_bytes
+    // and macOS Activity Monitor Disk/Network units. Thresholds sit
+    // at each tier's rounding boundary so a value never prints as
+    // "1000 B/s", "1000 KB/s", or "1000.0 MB/s".
+    if (bps >= 999950000.0) {
+        snprintf(buf, len, "%.2f GB/s", bps / 1e9);
+    } else if (bps >= 999500.0) {
+        snprintf(buf, len, "%.1f MB/s", bps / 1e6);
+    } else if (bps >= 999.5) {
+        snprintf(buf, len, "%.0f KB/s", bps / 1e3);
     } else {
         snprintf(buf, len, "%.0f B/s", bps);
     }

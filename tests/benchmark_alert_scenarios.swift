@@ -45,8 +45,13 @@ struct AlertScenarios {
         let thermalCritical = "thermal|2|Thermal state is Critical. The Mac is running hot."
         #endif
         let memWarning = "memoryPressure|1|Memory pressure is Warning and staying there. Memory is 91% used."
+        #if MM_BENCH_STARTUP_DISK
+        let diskWarning = "diskFull|1|Startup disk is 90% full."
+        let diskCritical = "diskFull|2|Startup disk is 97% full."
+        #else
         let diskWarning = "diskFull|1|Root volume is 90% full."
         let diskCritical = "diskFull|2|Root volume is 97% full."
+        #endif
         let smartBad = "smart|2|Internal SSD SMART status is no longer OK."
         let smartError = "smart|2|Internal SSD media errors increased to 2."
         let netChange = "network|1|Network changed: Ethernet IPv4 is now 192.0.2.2."

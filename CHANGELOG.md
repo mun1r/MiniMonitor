@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Standardize user-facing copy on Apple terminology (US English
+  `Canceling…`/`Canceled`, `Clipboard`, `Startup disk` / `available`,
+  macOS HIG Title Case labels, `Apple silicon` capitalization, and
+  `System Settings > ...` menu paths) and switch `mm_format_rate` to
+  decimal 1000-based transfer rates (`B/s`, `KB/s`, `MB/s`, `GB/s`)
+  with rounding-boundary promotion and aligned chart floors.
 - Refactor only, no behavior change: split the monoliths per domain
   (`AppDelegate+Actions.swift`, `InteractiveControls.swift`,
   `CopyIPControl.swift`, `AlertEngine.swift`, `CounterState.c`,

@@ -286,7 +286,7 @@ bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size
     };
     double value = 0.0;
     if (memcmp(type, "flt ", 4) == 0 && size == 4) {
-        // IEEE-754 float32, little-endian on Apple Silicon (explicit byte
+        // IEEE-754 float32, little-endian on Apple silicon (explicit byte
         // assembly, not a native-endian memcpy).
         uint32_t bits = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
                         ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);

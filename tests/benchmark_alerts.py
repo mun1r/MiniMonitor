@@ -261,6 +261,9 @@ def run_scenarios(pure_logic, executable, version):
     # AlertEngine was split out of PureLogic.swift; include it when it
     # sits beside the given file (historical extractions have none).
     alert_engine = pure_logic.with_name("AlertEngine.swift")
+    engine_text = alert_engine.read_text() if alert_engine.exists() else pure_logic.read_text()
+    if "Startup disk is " in engine_text:
+        defines.extend(["-D", "MM_BENCH_STARTUP_DISK"])
     extra = [str(alert_engine)] if alert_engine.exists() else []
     subprocess.run(["swiftc", "-warnings-as-errors", *defines, str(pure_logic), *extra, str(SCENARIOS),
                     "-o", str(executable)], check=True)
@@ -337,6 +340,11 @@ def self_test():
         )
         single = instrument({"AppDelegate.swift": combined})
         assert "mmBenchToken" in single["AppDelegate.swift"]
+    alert_engine = root / "AlertEngine.swift"
+    if alert_engine.exists():
+        assert "Startup disk is " in alert_engine.read_text(), (
+            "AlertEngine.swift should use 'Startup disk is ' wording"
+        )
     try:
         instrument({"AppDelegate.swift": "unrelated code"})
     except RuntimeError:

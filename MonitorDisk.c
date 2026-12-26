@@ -566,7 +566,7 @@ void mm_update_disk_smart(MMSystemMonitor *m) {
     int candidate_count = 0;
     bool ok = true;
 
-    // Apple Silicon (M1-M4) exposes "NVMe SMART Capable" on
+    // Apple silicon (M1-M4) exposes "NVMe SMART Capable" on
     // IONVMeBlockStorageDevice under AppleANS3NVMeController rather than
     // generic IONVMeController. All three sources are internal-filtered;
     // source order is only a read preference within one physical drive.
