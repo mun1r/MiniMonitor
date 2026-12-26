@@ -1,11 +1,16 @@
 import AppKit
+import IOKit
 
 // MARK: - Per-core CPU mini bar grid
 
 /// Compact horizontal strip of vertical per-core utilization bars.
 /// Adapts automatically to any core count (8, 10, 12, 16, etc.) inside
 /// the fixed 286 pt popover width without extra rows or horizontal jitter.
+/// When hardware-reported E/P cluster metadata matches the logical core
+/// count, efficiency cores appear on the left and performance cores on
+/// the right with a subtle divider and track tint.
 private final class CoreUsageGridView: NSView {
+    var coreClusters: [CPUCoreCluster] = []
     private var usages: [Double] = []
 
     override init(frame frameRect: NSRect) {
@@ -33,6 +38,17 @@ private final class CoreUsageGridView: NSView {
         self.usages = usages
         if usages.isEmpty {
             setAccessibilityValue("Unavailable")
+        } else if let layout = cpuCoreClusterLayout(clusters: coreClusters, totalCores: usages.count) {
+            let summary = layout.orderedIndices.enumerated().map { position, coreIndex in
+                let val = usages[coreIndex]
+                let isEfficiency = position < layout.efficiencyCount
+                let label = isEfficiency
+                    ? "Efficiency core \(position + 1)"
+                    : "Performance core \(position - layout.efficiencyCount + 1)"
+                return val.isFinite ? format("%@ %.0f%%", label, val)
+                    : "\(label) unavailable"
+            }.joined(separator: ", ")
+            setAccessibilityValue(summary)
         } else {
             let summary = usages.enumerated().map { idx, val in
                 val.isFinite ? format("Core %d %.0f%%", idx + 1, val)
@@ -43,13 +59,49 @@ private final class CoreUsageGridView: NSView {
         needsDisplay = true
     }
 
+    private func drawBar(x: CGFloat, barWidth: CGFloat, radius: CGFloat,
+                         usage: Double, trackColor: NSColor, fillColor: NSColor) {
+        let trackRect = NSRect(x: x, y: 0, width: barWidth, height: bounds.height)
+        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius)
+        trackColor.setFill()
+        trackPath.fill()
+        if Theme.increaseContrast {
+            let borderRadius = max(0, radius - 0.5)
+            let borderPath = NSBezierPath(
+                roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: borderRadius, yRadius: borderRadius)
+            NSColor.labelColor.withAlphaComponent(0.35).setStroke()
+            borderPath.lineWidth = 1
+            borderPath.stroke()
+        }
+
+        guard usage.isFinite else {
+            let dash = NSBezierPath()
+            dash.move(to: NSPoint(x: trackRect.minX, y: trackRect.midY))
+            dash.line(to: NSPoint(x: trackRect.maxX, y: trackRect.midY))
+            Theme.secondaryText.setStroke()
+            dash.lineWidth = 1
+            dash.stroke()
+            return
+        }
+        let pct = min(max(usage / 100.0, 0.0), 1.0)
+        let fillH = max(pct > 0.01 ? 2 : 0, bounds.height * CGFloat(pct))
+        if fillH > 0 {
+            let fillRect = NSRect(x: x, y: 0, width: barWidth, height: fillH)
+            let color: NSColor = pct >= 0.90 ? Theme.hot
+                : pct >= 0.70 ? Theme.warn : fillColor
+            color.setFill()
+            NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let count = usages.count
-        let trackColor = NSColor.labelColor.withAlphaComponent(
+        let neutralTrack = NSColor.labelColor.withAlphaComponent(
             Theme.contrastAlpha(normal: 0.08, increased: 0.18))
         guard count > 0 else {
             let emptyPath = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
-            trackColor.setFill()
+            neutralTrack.setFill()
             emptyPath.fill()
             if Theme.increaseContrast {
                 let borderPath = NSBezierPath(
@@ -63,44 +115,53 @@ private final class CoreUsageGridView: NSView {
         }
 
         let gap: CGFloat = count > 16 ? 2 : 3
+        if let layout = cpuCoreClusterLayout(clusters: coreClusters, totalCores: count) {
+            let clusterGap: CGFloat = 10
+            let eCount = layout.efficiencyCount
+            let pCount = layout.performanceCount
+            let totalBarGaps = gap * CGFloat(max(0, eCount - 1) + max(0, pCount - 1))
+            let barWidth = max(2, (bounds.width - totalBarGaps - clusterGap) / CGFloat(count))
+            let radius = min(2.5, barWidth * 0.4)
+            let eTrack = NSColor.labelColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.07, increased: 0.16))
+            let pTrack = Theme.cpu.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.13, increased: 0.22))
+            let eFill = Theme.cpu.withAlphaComponent(0.70)
+
+            var x: CGFloat = 0
+            for i in 0..<eCount {
+                drawBar(x: x, barWidth: barWidth, radius: radius,
+                        usage: usages[layout.orderedIndices[i]],
+                        trackColor: eTrack, fillColor: eFill)
+                x += barWidth + (i == eCount - 1 ? 0 : gap)
+            }
+
+            let dividerX = floor(x + clusterGap * 0.5) + 0.5
+            let divider = NSBezierPath()
+            divider.move(to: NSPoint(x: dividerX, y: 2))
+            divider.line(to: NSPoint(x: dividerX, y: max(2, bounds.height - 2)))
+            NSColor.labelColor.withAlphaComponent(
+                Theme.contrastAlpha(normal: 0.16, increased: 0.36)).setStroke()
+            divider.lineWidth = 1
+            divider.stroke()
+
+            x += clusterGap
+            for i in 0..<pCount {
+                drawBar(x: x, barWidth: barWidth, radius: radius,
+                        usage: usages[layout.orderedIndices[eCount + i]],
+                        trackColor: pTrack, fillColor: Theme.cpu)
+                x += barWidth + gap
+            }
+            return
+        }
+
         let totalGap = gap * CGFloat(count - 1)
         let barWidth = max(2, (bounds.width - totalGap) / CGFloat(count))
         let radius = min(2.5, barWidth * 0.4)
-
         for i in 0..<count {
             let x = CGFloat(i) * (barWidth + gap)
-            let trackRect = NSRect(x: x, y: 0, width: barWidth, height: bounds.height)
-            let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius)
-            trackColor.setFill()
-            trackPath.fill()
-            if Theme.increaseContrast {
-                let borderRadius = max(0, radius - 0.5)
-                let borderPath = NSBezierPath(
-                    roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5),
-                    xRadius: borderRadius, yRadius: borderRadius)
-                NSColor.labelColor.withAlphaComponent(0.35).setStroke()
-                borderPath.lineWidth = 1
-                borderPath.stroke()
-            }
-
-            guard usages[i].isFinite else {
-                let dash = NSBezierPath()
-                dash.move(to: NSPoint(x: trackRect.minX, y: trackRect.midY))
-                dash.line(to: NSPoint(x: trackRect.maxX, y: trackRect.midY))
-                Theme.secondaryText.setStroke()
-                dash.lineWidth = 1
-                dash.stroke()
-                continue
-            }
-            let pct = min(max(usages[i] / 100.0, 0.0), 1.0)
-            let fillH = max(pct > 0.01 ? 2 : 0, bounds.height * CGFloat(pct))
-            if fillH > 0 {
-                let fillRect = NSRect(x: x, y: 0, width: barWidth, height: fillH)
-                let color: NSColor = pct >= 0.90 ? Theme.hot
-                    : pct >= 0.70 ? Theme.warn : Theme.cpu
-                color.setFill()
-                NSBezierPath(roundedRect: fillRect, xRadius: radius, yRadius: radius).fill()
-            }
+            drawBar(x: x, barWidth: barWidth, radius: radius,
+                    usage: usages[i], trackColor: neutralTrack, fillColor: Theme.cpu)
         }
     }
 }
@@ -155,6 +216,72 @@ final class CPUDetailView: NSView {
         return (efficiency, performance)
     }
 
+    private static func readIORegistryUInt32(_ entry: io_registry_entry_t, key: String) -> UInt32? {
+        guard let raw = IORegistryEntryCreateCFProperty(
+            entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
+            return nil
+        }
+        if let number = raw as? NSNumber {
+            guard number.int64Value >= 0, number.int64Value <= Int64(UInt32.max) else { return nil }
+            return number.uint32Value
+        }
+        if let data = raw as? Data, data.count == 4 {
+            return UInt32(littleEndian: data.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+        }
+        return nil
+    }
+
+    private static func readIORegistryClusterType(_ entry: io_registry_entry_t) -> CPUCoreCluster? {
+        guard let raw = IORegistryEntryCreateCFProperty(
+            entry, "cluster-type" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() else {
+            return nil
+        }
+        let text: String
+        if let str = raw as? String {
+            text = str
+        } else if let data = raw as? Data {
+            text = String(decoding: data.prefix(while: { $0 != 0 }), as: UTF8.self)
+        } else {
+            return nil
+        }
+        switch text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "E": return .efficiency
+        case "P": return .performance
+        default:  return nil
+        }
+    }
+
+    /// Reads per-CPU cluster membership from IORegistry (`AppleARMCPU`) once at view
+    /// creation. Returns empty if metadata is incomplete or non-contiguous.
+    private static func detectCoreClusters() -> [CPUCoreCluster] {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(
+            kIOMainPortDefault, IOServiceMatching("AppleARMCPU"), &iterator) == KERN_SUCCESS else {
+            return []
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var byCPU: [Int: CPUCoreCluster] = [:]
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            guard let cpuID = readIORegistryUInt32(service, key: "logical-cpu-id"),
+                  let cluster = readIORegistryClusterType(service) else {
+                continue
+            }
+            let index = Int(cpuID)
+            if byCPU[index] != nil { return [] }
+            byCPU[index] = cluster
+        }
+        guard !byCPU.isEmpty else { return [] }
+        var ordered: [CPUCoreCluster] = []
+        ordered.reserveCapacity(byCPU.count)
+        for index in 0..<byCPU.count {
+            guard let cluster = byCPU[index] else { return [] }
+            ordered.append(cluster)
+        }
+        return ordered
+    }
+
     init(width: CGFloat) {
         let clusters = Self.detectEPClusterCounts()
         efficiencyCoreCount = clusters.efficiency
@@ -177,6 +304,7 @@ final class CPUDetailView: NSView {
 
         coreCountLabel = makeLabel("Per-Core Usage", font: .systemFont(ofSize: 11), color: Theme.secondaryText)
         coreGrid = CoreUsageGridView()
+        coreGrid.coreClusters = Self.detectCoreClusters()
         coreGrid.constrain(width: width, height: 22)
 
         var procRows: [(row: NSStackView, name: NSTextField, pct: NSTextField)] = []

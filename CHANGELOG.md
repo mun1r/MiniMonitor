@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- P1 improvements (conditional thermal icon, E/P core separation, and
+  memory process grouping):
+  - Render the menu bar thermal icon as a monochrome template image
+    when `Nominal` and tint only for `Fair` (yellow), `Serious`
+    (orange), and `Critical` (red); popover keeps green for `Nominal`.
+  - Separate efficiency and performance core bars on the CPU page
+    using a vertical divider and subtle track tint when hardware
+    `AppleARMCPU` cluster metadata (`cluster-type` + `logical-cpu-id`)
+    matches the logical core count, keeping the flat grid fallback.
+  - Aggregate readable user processes in `Memory Processes` by outermost
+    `.app` bundle (or process name fallback) across all readable PIDs,
+    showing Top 10 compact rows (`App (N)` for multi-process groups).
 - Refactor only, no behavior change: split `AppDelegate.swift` into
   cohesive extension files (`AppDelegate+Sampling.swift`,
   `AppDelegate+Popover.swift`, and `AppDelegate+MenuBarIcon.swift`),

@@ -8,9 +8,9 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 
 ## At a glance
 
-- **Icon-only menu bar.** The icon reflects the macOS thermal state. CPU and memory readings stay in the popover.
+- **Icon-only menu bar.** The icon stays monochrome when thermal state is Nominal and tints yellow/orange/red only above Nominal. CPU and memory readings stay in the popover.
 - **Details on demand.** Separate CPU and Memory pages, plus Network, Storage, and Thermal & Power. Click a row to see its details.
-- **Low-overhead background sampling.** Per-core CPU usage and CPU process enumeration are enabled only on the CPU page; top memory processes are sampled only on the Memory Processes sub-page; disk activity and SMART details are sampled when needed.
+- **Low-overhead background sampling.** Per-core CPU usage and CPU process enumeration are enabled only on the CPU page; top memory process groups are sampled only on the Memory Processes sub-page; disk activity and SMART details are sampled when needed.
 - **Optional notifications.** Alerts are off by default. Enable them from the menu bar icon’s contextual menu with notification permission.
 - **Accessible.** VoiceOver, Full Keyboard Access, Increase Contrast, and Differentiate Without Color. The icon uses distinct shapes when color alone is insufficient.
 
@@ -18,8 +18,8 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 
 | Page | Information |
 | --- | --- |
-| CPU | CPU Usage, history, per-core usage, load average (1, 5, and 15 min), top CPU processes and uptime |
-| Memory | Memory Pressure (click to view Top 10 Memory Processes by physical footprint, on demand), Physical Memory, Memory Used, App Memory, Wired Memory, Compressed, Cached Files, Swap Used, Swap Allocated and history |
+| CPU | CPU Usage, history, per-core usage (visually grouped by hardware E/P cluster when reported), load average (1, 5, and 15 min), top CPU processes and uptime |
+| Memory | Memory Pressure (click to view Top 10 app groups by physical footprint, aggregated across `.app` bundles on demand), Physical Memory, Memory Used, App Memory, Wired Memory, Compressed, Cached Files, Swap Used, Swap Allocated and history |
 | Network | Download and upload rates, session totals, Ethernet and Wi-Fi IPv4 addresses, and an on-demand speed test using `networkQuality` |
 | Storage | Startup disk capacity and purgeable space, all physical-drive read/write activity, compact internal SSD SMART status (`Verified`, with error details only when unhealthy) and mounted External Volumes (on demand) |
 | Thermal & Power | macOS thermal state, System or SoC Power (source explicitly labeled), power history, and AC Power readings |
@@ -30,13 +30,13 @@ CPU Usage is normalized across the whole CPU; process percentages use 100% per l
 
 The icon reflects Apple's [`ProcessInfo.ThermalState`](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum):
 
-| State | Indicator |
-| --- | --- |
-| Nominal | Green |
-| Fair | Yellow |
-| Serious | Orange |
-| Critical | Red |
-| Unknown (unavailable or future value) | Neutral gray |
+| State | Menu Bar Icon | Popover Status |
+| --- | --- | --- |
+| Nominal | Monochrome (template) | Green |
+| Fair | Yellow | Yellow |
+| Serious | Orange | Orange |
+| Critical | Red | Red |
+| Unknown (unavailable or future value) | Neutral gray | Neutral gray |
 
 Thermal state is not a temperature reading or a measurement of clock speed. System Power and SoC Power are different quantities, not interchangeable. Power and SMART use hardware-dependent interfaces (including private AppleSMC/IOReport power interfaces) and may be unavailable. MiniMonitor does not estimate chip temperatures, GPU utilization, fan RPM or individual power rails. Missing readings are explicitly marked unavailable rather than displayed as invented zeros.
 

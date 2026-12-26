@@ -34,6 +34,7 @@ typedef struct {
     int32_t  pid;
     char     name[64];
     uint64_t footprintBytes;
+    int32_t  processCount;
 } MMTopMemProcess;
 
 typedef struct {
@@ -679,8 +680,30 @@ void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
                              int32_t pid, const char *name,
                              double cpu_percent);
 
-// Pure helper: insert a candidate process into a descending top-N memory
-// list (ties broken by ascending PID). Zero-byte entries are ignored.
+// Pure helper: derive a display group name from an executable path
+// (outermost `<App>.app` component when present, otherwise fallback_name or
+// the path basename). Always NUL-terminates `out` when `out_cap > 0`.
+void mm_process_group_name(const char *exec_path, const char *fallback_name,
+                           char *out, size_t out_cap);
+
+// Pure helper: aggregate a process's footprint into `groups` by group name,
+// saturating footprintBytes, clamping processCount to INT32_MAX, and keeping
+// the minimum PID per group. Invalid/empty/zero-byte entries are ignored.
+void mm_top_mem_groups_add(MMTopMemProcess *groups, int *count, int max_groups,
+                           int32_t pid, const char *group_name,
+                           uint64_t footprint_bytes);
+
+// Pure helper: insert a candidate group into a descending top-N memory
+// list (ties broken by ascending PID). Zero-byte entries are ignored;
+// process_count < 1 is clamped to 1.
+void mm_top_mem_processes_insert_group(MMTopMemProcess *list, int *count,
+                                       int max_count, int32_t pid,
+                                       const char *name,
+                                       uint64_t footprint_bytes,
+                                       int32_t process_count);
+
+// Pure helper: insert a single candidate process into a descending top-N
+// memory list (ties broken by ascending PID). Zero-byte entries are ignored.
 void mm_top_mem_processes_insert(MMTopMemProcess *list, int *count,
                                  int max_count, int32_t pid, const char *name,
                                  uint64_t footprint_bytes);
