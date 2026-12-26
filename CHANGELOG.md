@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add a single **Keep Awake** toggle to the contextual menu. It requests
+  idle-system-sleep prevention only while enabled, without forcing the
+  display on or spawning a helper process. Defaults off at every launch.
 - Simplify `Thermal & Power` detail view for Mac mini by removing the
   redundant `AC Power` row so only `System Power` (or `SoC` fallback)
   and its history chart are shown; remove the unused

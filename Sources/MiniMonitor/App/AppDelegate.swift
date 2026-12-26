@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     UNUserNotificationCenterDelegate {
     var statusItem: NSStatusItem!
     let popover = NSPopover()
+    let keepAwake = KeepAwake()
     var monitor: OpaquePointer?
     let samplerQueue = DispatchQueue(label: "com.local.MiniMonitor.sampler", qos: .utility)
 
@@ -193,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     private func cleanup() {
+        keepAwake.setEnabled(false)
         appearanceObservation?.invalidate()
         appearanceObservation = nil
         cancelWarmups()

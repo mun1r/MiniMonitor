@@ -30,6 +30,11 @@ extension AppDelegate {
                                       action: #selector(toggleAlerts),
                                       keyEquivalent: "")
         alertsItem.state = alertsEnabled ? .on : .off
+        let keepAwakeItem = menu.addItem(withTitle: "Keep Awake",
+                                        action: #selector(toggleKeepAwake),
+                                        keyEquivalent: "")
+        keepAwakeItem.state = keepAwake.isEnabled ? .on : .off
+        keepAwakeItem.toolTip = "Prevent automatic system sleep. The display may still sleep."
         let needsApproval = LaunchAtLogin.needsApproval
         let loginTitle = needsApproval ? "Open at Login (Approval Required)" : "Open at Login"
         let loginItem = menu.addItem(withTitle: loginTitle,
@@ -54,6 +59,10 @@ extension AppDelegate {
         _ = menu.popUp(positioning: nil,
                        at: NSPoint(x: 0, y: button.bounds.height + 4),
                        in: button)
+    }
+
+    @objc private func toggleKeepAwake() {
+        keepAwake.toggle()
     }
 
     // MARK: Opt-in alerts
