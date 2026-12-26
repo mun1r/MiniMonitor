@@ -544,76 +544,69 @@ static void mm_update_memory(MMSystemMonitor *m, bool push_history) {
 
 // MARK: - Public Entry Points
 
-void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
-                             int thermal_state_raw,
-                             MMMonitorSnapshot *out_snap) {
-    if (!m) return;
+// Shared light/full path: status refreshes and sensor cadence are separate.
+static MMStatusRefresh mm_sample(MMSystemMonitor *m, bool force_sensors,
+                                 bool push_history, bool full_mode,
+                                 bool force_status, int thermal_state_raw,
+                                 MMMonitorSnapshot *out_snap) {
+    MMStatusRefresh refresh = {false, false};
+    if (!m) return refresh;
     m->current_thermal_state = thermal_state_raw;
     double now = mm_uptime_seconds();
-    // Keep all 4 sparkline histories continuously populated on the same 2s grid
-    // while skipping heavy/UI-only work (CoreWLAN, configd/IP, Disk).
-    mm_update_cpu(m, true, now);
-    mm_update_gpu(m, true);
-    mm_update_memory(m, true);
-    mm_update_network(m, false, true, false, true, now);
-
-    if (force_sensors || m->light_tick_count == 0 || (now - m->last_temp_uptime) >= 6.0) {
-        mm_update_temperature(m);
-        mm_update_fan(m);
-        m->last_temp_uptime = now;
-    }
-    bool power_updated = force_sensors || m->light_tick_count == 0 ||
-        (now - m->last_power_uptime) >= 6.0;
-    if (power_updated) {
-        mm_update_power(m);
-        m->last_power_uptime = now;
-        mm_record_power_history(m);
-    }
-    m->light_tick_count++;
-    if (out_snap) *out_snap = m->snap;
-}
-
-void mm_monitor_sample_full(MMSystemMonitor *m,
-                            bool force_all,
-                            bool push_history,
-                            int thermal_state_raw,
-                            MMMonitorSnapshot *out_snap) {
-    if (!m) return;
-    m->current_thermal_state = thermal_state_raw;
-    double now = mm_uptime_seconds();
-    bool refresh_ip = force_all
-        // Retry missing IPv4 at most every 4s (offline / IPv6-only networks
-        // would otherwise query configd and getifaddrs on every 2s tick).
-        || (strcmp(m->snap.netIPAddress, "-") == 0 && (now - m->last_ip_uptime) >= 4.0)
-        || (m->snap.wifiConnected && strcmp(m->snap.wifiIPAddress, "-") == 0 &&
-            (now - m->last_ip_uptime) >= 4.0)
-        || (now - m->last_ip_uptime) >= 15.0;
-    bool refresh_disk = force_all || (now - m->last_disk_uptime) >= 30.0;
+    bool missing_ipv4 = full_mode &&
+        (strcmp(m->snap.netIPAddress, "-") == 0 ||
+         (m->snap.wifiConnected && strcmp(m->snap.wifiIPAddress, "-") == 0));
+    refresh = mm_status_refresh_due(full_mode, force_status, missing_ipv4,
+                                    now - m->last_ip_uptime,
+                                    now - m->last_disk_uptime);
 
     mm_update_cpu(m, push_history, now);
     mm_update_gpu(m, push_history);
     mm_update_memory(m, push_history);
-    mm_update_network(m, refresh_ip, push_history, false, true, now);
+    mm_update_network(m, refresh.networkAttempted, push_history, false, true, now);
 
-    if (force_all || (now - m->last_temp_uptime) >= 4.0) {
+    bool first_light = !full_mode && m->light_tick_count == 0;
+    if (force_sensors || first_light ||
+        (now - m->last_temp_uptime) >= (full_mode ? 4.0 : 6.0)) {
         mm_update_temperature(m);
         mm_update_fan(m);
         m->last_temp_uptime = now;
     }
-    bool power_updated = force_all || (now - m->last_power_uptime) >= 5.0;
-    if (power_updated) {
+    if (force_sensors || first_light ||
+        (now - m->last_power_uptime) >= (full_mode ? 5.0 : 6.0)) {
         mm_update_power(m);
         m->last_power_uptime = now;
-        if (push_history) {
-            mm_record_power_history(m);
-        }
+        if (push_history) mm_record_power_history(m);
     }
-    if (refresh_disk) {
+    if (refresh.diskAttempted) {
         mm_update_disk(m);
         m->last_disk_uptime = now;
     }
-
+    if (!full_mode) m->light_tick_count++;
     if (out_snap) *out_snap = m->snap;
+    return refresh;
+}
+
+void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
+                             int thermal_state_raw,
+                             MMMonitorSnapshot *out_snap) {
+    (void)mm_sample(m, force_sensors, true, false, false,
+                    thermal_state_raw, out_snap);
+}
+
+MMStatusRefresh mm_monitor_sample_full(MMSystemMonitor *m, bool force_all,
+                                       bool push_history, int thermal_state_raw,
+                                       MMMonitorSnapshot *out_snap) {
+    return mm_sample(m, force_all, push_history, true, force_all,
+                     thermal_state_raw, out_snap);
+}
+
+MMStatusRefresh mm_monitor_sample_alerts(MMSystemMonitor *m,
+                                         int thermal_state_raw,
+                                         MMMonitorSnapshot *out_snap) {
+    // Explicit status request: timer leeway must not cause a nominal
+    // 30-second alert tick to miss the separate 30-second capacity throttle.
+    return mm_sample(m, false, true, false, true, thermal_state_raw, out_snap);
 }
 
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
@@ -624,19 +617,23 @@ void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out
     if (out_snap) *out_snap = m->snap;
 }
 
-void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
-    if (!m) return;
+bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
+    if (!m) return false;
     double now = mm_uptime_seconds();
-    mm_update_disk_io(m, now);
-    // Throttle by last attempt, not success: a failing match must not
-    // rerun the IOKit search every tick, and reopening the Disk page must
-    // not bypass the throttle. last_smart_uptime starts at -1000, so the
-    // first attempt still runs immediately.
-    if ((now - m->last_smart_uptime) >= 60.0) {
+    // Throttle by attempt, including failure.
+    bool attempted = (now - m->last_smart_uptime) >= 60.0;
+    if (attempted) {
         mm_update_disk_smart(m);
         m->last_smart_uptime = now;
     }
     if (out_snap) *out_snap = m->snap;
+    return attempted;
+}
+
+bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
+    if (!m) return false;
+    mm_update_disk_io(m, mm_uptime_seconds());
+    return mm_monitor_sample_smart(m, out_snap);
 }
 
 void mm_monitor_sample_disk_io(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {

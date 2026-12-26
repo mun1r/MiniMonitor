@@ -555,7 +555,9 @@ enum PureTests {
                          diskPercent: Double? = nil,
                          diskFreeGB: Double? = nil,
                          smart: AlertSmartState? = nil,
-                         network: AlertNetworkState? = nil)
+                         network: AlertNetworkState? = nil,
+                         networkLookupFailed: Bool = false,
+                         diskLookupFailed: Bool = false)
             -> AlertSample {
             AlertSample(thermalRawValue: thermal,
                         memoryPressureRawValue: memoryPressure,
@@ -563,7 +565,9 @@ enum PureTests {
                         diskUsedPercent: diskPercent,
                         diskFreeGB: diskFreeGB,
                         smart: smart,
-                        network: network)
+                        network: network,
+                        networkLookupFailed: networkLookupFailed,
+                        diskLookupFailed: diskLookupFailed)
         }
 
         var thermalEngine = AlertEngine()
@@ -664,6 +668,18 @@ enum PureTests {
                                        now: 60).count == 1,
               "disk stale tick does not reset consecutive run")
 
+        // A failed actual volume read is not a skipped status tick.
+        var failedDiskEngine = AlertEngine()
+        _ = failedDiskEngine.evaluate(alertSample(diskPercent: 95), now: 0)
+        _ = failedDiskEngine.evaluate(alertSample(diskPercent: 95), now: 30)
+        _ = failedDiskEngine.evaluate(alertSample(diskLookupFailed: true), now: 60)
+        check(failedDiskEngine.evaluate(alertSample(diskPercent: 95), now: 90).isEmpty,
+              "failed capacity read resets sustained run")
+        check(failedDiskEngine.evaluate(alertSample(diskPercent: 95), now: 120).isEmpty,
+              "capacity must have three fresh successes after failure")
+        check(failedDiskEngine.evaluate(alertSample(diskPercent: 95), now: 150).count == 1,
+              "disk alerts after three new successes")
+
         var smartEngine = AlertEngine()
         let smartOK = AlertSmartState(statusOK: true, mediaErrors: 0)
         let smartBad = AlertSmartState(statusOK: false, mediaErrors: 0)
@@ -724,6 +740,33 @@ enum PureTests {
         check(networkEngine.evaluate(alertSample(network: netWifiOnly),
                                      now: 240).isEmpty,
               "network new baseline does not repeat")
+
+        // Real background cadence: 14 light ticks between each
+        // IP lookup. Reused or skipped samples cannot advance stability,
+        // but also must not erase the pending change.
+        var backgroundNetwork = AlertEngine()
+        _ = backgroundNetwork.evaluate(alertSample(network: netBoth), now: 0)
+        for i in 1...44 {
+            let observed = i % 15 == 0 ? netWifiOnly : nil
+            check(backgroundNetwork.evaluate(alertSample(network: observed),
+                                             now: Double(i * 2)).isEmpty,
+                  "background network change silent until third fresh lookup")
+        }
+        check(backgroundNetwork.evaluate(alertSample(network: netWifiOnly),
+                                         now: 90).count == 1,
+              "background network debounce survives skipped light ticks")
+
+        var failedNetwork = AlertEngine()
+        _ = failedNetwork.evaluate(alertSample(network: netBoth), now: 0)
+        _ = failedNetwork.evaluate(alertSample(network: netWifiOnly), now: 30)
+        _ = failedNetwork.evaluate(alertSample(network: netWifiOnly), now: 60)
+        _ = failedNetwork.evaluate(alertSample(networkLookupFailed: true), now: 90)
+        check(failedNetwork.evaluate(alertSample(network: netWifiOnly), now: 120).isEmpty,
+              "failed network lookup resets debounce")
+        check(failedNetwork.evaluate(alertSample(network: netWifiOnly), now: 150).isEmpty,
+              "two new successful network observations remain silent")
+        check(failedNetwork.evaluate(alertSample(network: netWifiOnly), now: 180).count == 1,
+              "third new successful network observation alerts")
 
         if failures > 0 {
             fatalError("\(failures) Swift pure-logic test(s) failed")

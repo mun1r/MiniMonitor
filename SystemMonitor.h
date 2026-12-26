@@ -234,21 +234,41 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
 void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
                              int thermal_state_raw,
                              MMMonitorSnapshot *out_snap);
-void mm_monitor_sample_full(MMSystemMonitor *m,
-                            bool force_all,
-                            bool push_history,
-                            int thermal_state_raw,
-                            MMMonitorSnapshot *out_snap);
+// Per-call refresh attempts (not cached availability). Swift uses these to
+// count each independent observation exactly once, including failed reads.
+typedef struct {
+    bool networkAttempted;
+    bool diskAttempted;
+} MMStatusRefresh;
+
+MMStatusRefresh mm_monitor_sample_full(MMSystemMonitor *m,
+                                       bool force_all,
+                                       bool push_history,
+                                       int thermal_state_raw,
+                                       MMMonitorSnapshot *out_snap);
+// Background alerts: refresh IP and volume capacity on this tick while
+// keeping light-mode sensor cadence and adding exactly one history point.
+MMStatusRefresh mm_monitor_sample_alerts(MMSystemMonitor *m,
+                                        int thermal_state_raw,
+                                        MMMonitorSnapshot *out_snap);
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 // SMART attempts are throttled inside the sampler (60 s by attempt, first
 // attempt immediate); opening the Disk page never bypasses the throttle.
-void mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
+// Returns whether SMART was actually attempted on this call.
+bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
+// SMART only: no disk I/O enumeration, baseline or history mutation.
+bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 // Live disk read/write rates only (no SMART IOKit probe); used when the
 // Detailed Menu Bar is active so live disk I/O updates every tick without
 // polling NVMe SMART.
 void mm_monitor_sample_disk_io(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
+// Full-mode IP retry: 4 s when missing, otherwise 15 s; capacity 30 s.
+// A requested status tick bypasses both throttles, not sensor cadence.
+MMStatusRefresh mm_status_refresh_due(bool full_mode, bool force_status,
+                                     bool missing_ipv4, double ip_age,
+                                     double disk_age);
 double mm_clamp(double v, double lo, double hi);
 void mm_history_push(double *arr, int *count, double value);
 // Joules per unit, or -1 for an unknown/absent unit label: an unknown

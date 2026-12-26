@@ -50,10 +50,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var alertsEnabled = false
     private let alertsSamplingFlag = AtomicFlag()
     private var alertEngine = AlertEngine()
-    // Background ticks since launch, sampler queue only; drives the
-    // alerts slow-refresh cadence in the timer handler.
+    // Opt-in alert ticks, sampler queue only; counts across popover
+    // modes so SMART does not stop while a non-Disk page is open.
     private var alertTickCount = 0
     private var popoverSession = 0
+    // Main-thread generation invalidates completion blocks from replaced
+    // timers, including a tick already dispatched when sleep began.
+    private var timerGeneration = 0
     private var latestSnapshot: MMMonitorSnapshot?
     // In-memory only: reopening within 30 s restores the last detail
     // page (accidental close / quick check elsewhere). Wall-clock time
@@ -134,11 +137,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil)
 
+        let launchSession = popoverSession
         samplerQueue.async { [weak self] in
             guard let self else { return }
             let snapshot = self.ensureMonitorAndSampleLight(force: true)
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, !self.isSleeping,
+                      self.popoverSession == launchSession else { return }
                 if let snapshot {
                     self.latestSnapshot = snapshot
                     self.updateMenuBar(with: snapshot, diskIOFresh: false)
@@ -237,13 +242,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
         samplerQueue.async { [weak self] in
             guard let self else { return }
+            self.alertTickCount = 0
             if self.monitor == nil {
                 self.monitorCreateNextAttempt = nil
                 _ = self.ensureMonitorAndSampleLight(force: true)
             }
             guard let monitor = self.monitor else {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.isSleeping else { return }
+                    guard let self, !self.isSleeping,
+                          self.popoverSession == session else { return }
                     self.startTimer(interval: 2, leeway: 0.5,
                                     fullMode: self.isPopoverOpen)
                 }
@@ -255,13 +262,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 ProcessInfo.processInfo.thermalState.rawValue)
             if open {
                 self.sampleWiFi()
-                mm_monitor_sample_full(monitor, true, true, thermal, &snap)
+                _ = mm_monitor_sample_full(monitor, true, true, thermal, &snap)
             } else {
                 mm_monitor_sample_light(monitor, true, thermal, &snap)
             }
             let snapshot = snap
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isSleeping else { return }
+                guard let self, !self.isSleeping,
+                      self.popoverSession == session else { return }
                 self.latestSnapshot = snapshot
                 self.updateMenuBar(with: snapshot, diskIOFresh: false)
                 // A wake sample with the popover open is a full
@@ -273,8 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                                     networkFresh: open,
                                     diskFresh: open,
                                     smartFresh: false)
-                if self.isPopoverOpen, let dashboard = self.dashboard,
-                   self.popoverSession == session {
+                if self.isPopoverOpen, let dashboard = self.dashboard {
                     dashboard.update(with: snapshot)
                     self.resizePopoverToFit(resetStableHeight: true)
                     self.startTimer(interval: 2, leeway: 0.25, fullMode: true)
@@ -289,6 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     // MARK: Sampling timer & warmups
 
     private func stopTimer() {
+        timerGeneration += 1
         sampleTimer?.cancel()
         sampleTimer = nil
     }
@@ -298,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         guard !isSleeping else { return }
 
         let session = popoverSession
+        let generation = timerGeneration
         let timer = DispatchSource.makeTimerSource(queue: samplerQueue)
         timer.schedule(deadline: .now() + max(interval, 0.25),
                        repeating: max(interval, 0.25),
@@ -309,7 +318,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                     self.ensureMonitorAndSampleLight(force: true)
                 else { return }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.isSleeping else { return }
+                    guard let self, !self.isSleeping,
+                          self.timerGeneration == generation else { return }
                     self.latestSnapshot = snapshot
                     self.updateMenuBar(with: snapshot, diskIOFresh: false)
                     self.evaluateAlerts(with: snapshot,
@@ -329,52 +339,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             var snap = MMMonitorSnapshot()
             let thermal = Int32(
                 ProcessInfo.processInfo.thermalState.rawValue)
-            // With alerts on and the popover closed, the light
-            // sample never refreshes IP/disk/SMART, so one tick in
-            // 15 (~30 s) becomes a full sample instead, and one in
-            // 150 (~5 min) also samples disk detail for SMART (the
-            // sampler's own 60 s SMART throttle still applies).
-            // Only while opted in; the 2 s history grid is kept
-            // because the full sample pushes history like the light
-            // one. Freshness flags tell the alert engine which
-            // inputs this tick actually refreshed.
+            // Opt-in status refreshes: every 30 s in light mode, SMART
+            // every 5 min in either mode (60 s internal throttle).
+            // Start with real baselines on the first enabled tick.
             var slowRefresh = false
             var smartRefresh = false
-            if !fullMode, self.alertsSamplingFlag.value {
-                self.alertTickCount += 1
-                slowRefresh = self.alertTickCount % 15 == 0
+            if self.alertsSamplingFlag.value {
+                slowRefresh = !fullMode && self.alertTickCount % 15 == 0
                 smartRefresh = self.alertTickCount % 150 == 0
+                self.alertTickCount = (self.alertTickCount + 1) % 150
+            } else {
+                self.alertTickCount = 0
             }
-            var smartFresh = false
-            // Captured once on the sampler queue so the freshness
-            // flag delivered to main matches what this tick actually
-            // sampled, even if the user toggles Detailed mid-tick.
+
             let detailedAtSample = self.detailedMenuBarFlag.value
-            // mm_monitor_sample_full does not update disk I/O; only
-            // the disk-detail and explicit disk-I/O calls below do.
-            let diskDetailAtSample = (fullMode || slowRefresh)
-                && (self.includeDiskDetail.value || smartRefresh)
-            if fullMode || slowRefresh {
+            let diskDetailAtSample = fullMode && self.includeDiskDetail.value
+            var refresh = MMStatusRefresh()
+            if fullMode {
                 self.sampleWiFi()
-                mm_monitor_sample_full(monitor, false, true, thermal, &snap)
-                if diskDetailAtSample {
-                    mm_monitor_sample_disk_detail(monitor, &snap)
-                    smartFresh = true
-                } else if detailedAtSample {
-                    mm_monitor_sample_disk_io(monitor, &snap)
-                }
+                refresh = mm_monitor_sample_full(monitor, false, true, thermal, &snap)
+            } else if slowRefresh {
+                self.sampleWiFi()
+                refresh = mm_monitor_sample_alerts(monitor, thermal, &snap)
             } else {
                 mm_monitor_sample_light(monitor, false, thermal, &snap)
+            }
+
+            // SMART health does not need live I/O. Only sample disk I/O
+            // when a visible consumer actually needs its rate/history.
+            let smartFresh: Bool
+            if diskDetailAtSample || (detailedAtSample && smartRefresh) {
+                smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
+            } else {
                 if detailedAtSample {
                     mm_monitor_sample_disk_io(monitor, &snap)
                 }
+                if smartRefresh {
+                    smartFresh = mm_monitor_sample_smart(monitor, &snap)
+                } else {
+                    smartFresh = false
+                }
             }
             let snapshot = snap
-            let networkFresh = fullMode || slowRefresh
-            let diskFresh = networkFresh
+            let networkFresh = refresh.networkAttempted
+            let diskFresh = refresh.diskAttempted
             let diskIOFresh = detailedAtSample || diskDetailAtSample
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isSleeping else { return }
+                guard let self, !self.isSleeping,
+                          self.timerGeneration == generation else { return }
                 self.latestSnapshot = snapshot
                 self.updateMenuBar(with: snapshot, diskIOFresh: diskIOFresh)
                 self.evaluateAlerts(with: snapshot,
@@ -711,6 +723,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private func setAlertsEnabled(_ enabled: Bool) {
         alertsEnabled = enabled
         alertsSamplingFlag.value = enabled
+        // Reset the queue-owned cadence even if off/on happens between
+        // timer ticks. The first enabled tick requests status/SMART
+        // baselines, subject to the existing SMART attempt throttle.
+        samplerQueue.async { [weak self] in
+            self?.alertTickCount = 0
+        }
         UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey)
         // Enabling starts from silent SMART/network baselines; a
         // sustained thermal/memory/disk condition may still alert.
@@ -761,6 +779,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             diskFreeGB: nil,
             smart: nil,
             network: nil)
+        sample.networkLookupFailed = networkFresh && !snapshot.networkIPLookupAvailable
+        sample.diskLookupFailed = diskFresh && (!snapshot.diskAvailable || !snapshot.diskPercent.isFinite)
         if diskFresh, snapshot.diskAvailable {
             sample.diskUsedPercent = snapshot.diskPercent
             sample.diskFreeGB = snapshot.diskFreeGB
@@ -919,22 +939,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
-    private func sampleAndRefresh(
-        session: Int,
-        checkSleeping: Bool = false,
-        sample: @escaping (OpaquePointer) -> MMMonitorSnapshot?
-    ) {
-        sampleAndRefresh(
-            session: session,
-            checkSleeping: checkSleeping,
-            sample: { monitor -> (MMMonitorSnapshot, Void)? in
-                guard let snap = sample(monitor) else { return nil }
-                return (snap, ())
-            },
-            onRefresh: { _, _ in }
-        )
-    }
-
     @objc private func togglePopover(_ sender: Any?) {
         guard let button = statusItem.button else { return }
         if popover.isShown {
@@ -960,12 +964,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             self.includeDiskDetail.value = (page == .disk)
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
-            self.sampleAndRefresh(session: self.popoverSession) { monitor in
+            self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
-                mm_monitor_sample_disk_detail(monitor, &snap)
-                return snap
-            }
+                let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
+                return (snap, smartFresh)
+            }, onRefresh: { [weak self] snapshot, smartFresh in
+                // Off-cadence page refreshes must not advance thermal,
+                // memory, network or capacity debounce. SMART has no
+                // sustained counter, so deliver its actual observation.
+                guard let self, self.alertsEnabled, smartFresh, snapshot.hasSmart,
+                      !self.isSleeping else { return }
+                let smart = AlertSmartState(statusOK: snapshot.smartStatusOK,
+                                            mediaErrors: snapshot.smartMediaErrors)
+                if let event = self.alertEngine.evaluateSmart(
+                    smart, now: ProcessInfo.processInfo.systemUptime) {
+                    self.postAlertNotification(event)
+                }
+            })
         }
 
         dashboard = viewController
@@ -1012,7 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             let needsNetWarmup = mm_monitor_needs_net_warmup(monitor)
             self?.sampleWiFi()
             var snap = MMMonitorSnapshot()
-            mm_monitor_sample_full(monitor, true, false, Int32(ProcessInfo.processInfo.thermalState.rawValue), &snap)
+            _ = mm_monitor_sample_full(monitor, true, false, Int32(ProcessInfo.processInfo.thermalState.rawValue), &snap)
             return (snap, needsNetWarmup)
         }, onRefresh: { [weak self] snapshot, needsNetWarmup in
             guard let self else { return }

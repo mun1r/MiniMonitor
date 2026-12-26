@@ -440,8 +440,12 @@ void mm_update_temperature(MMSystemMonitor *m) {
     // forces the next attempt due immediately. Success is recorded
     // after the readings below, because cached counts alone do not
     // prove the services still answer.
+    // Creation has already discovered SMC/HID keys, but the very
+    // first reading has not happened yet. Do not mistake its empty
+    // snapshot for a sensor failure and immediately repeat a full SMC
+    // key enumeration. Wake still forces rediscovery via periodic_due.
     bool incomplete = !mm_sensor_setup_complete(m) ||
-                      !mm_sensor_readings_complete(m);
+        (m->last_temp_uptime >= 0.0 && !mm_sensor_readings_complete(m));
     bool periodic_due = now - m->last_sensor_setup_uptime >= 900.0;
     bool setup_attempted = false;
     if (periodic_due ||
