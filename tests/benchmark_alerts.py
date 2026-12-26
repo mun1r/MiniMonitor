@@ -139,17 +139,32 @@ def instrument(sources):
             "        if mmBenchToken == nil { UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey) }")
     for anchor, label in (("isSleeping = true", "sleep"), ("isSleeping = false", "wake"),
                           ("isPopoverOpen = true", "popover"), ("isPopoverOpen = false", "popover")):
-        replace("        " + anchor + "\n", "        " + anchor + "\n" +
-                '        mmBenchState("' + label + '")\n')
-    replace("        alertsSamplingFlag.value = enabled\n", "        alertsSamplingFlag.value = enabled\n"
-            '        mmBenchState("toggle")\n')
-    replace("        guard alertsEnabled, !isSleeping else { return }\n        var sample = AlertSample(",
-            '        mmBenchState("tick")\n        mmBenchCheckAuthorization()\n'
-            "        guard alertsEnabled, !isSleeping else { return }\n        var sample = AlertSample(")
-    replace("            sample, now: ProcessInfo.processInfo.systemUptime)\n        for event in events {",
-            "            sample, now: ProcessInfo.processInfo.systemUptime)\n"
+        statement = "        " + anchor + "\n"
+        if label in ("sleep", "wake"):
+            boundary = statement + ("        alertsSamplingFlag.value = false\n" if label == "sleep"
+                                    else "        alertsSamplingFlag.value = alertsEnabled\n")
+            if any(boundary in t for t in sources.values()):
+                statement = boundary
+        replace(statement, statement + '        mmBenchState("' + label + '")\n')
+    # Current builds use a capture epoch and sampler timestamp; historical
+    # builds use delivery time. Instrument both without changing semantics.
+    current = any("capture: AlertCapture?" in t for t in sources.values())
+    flag = "        alertsSamplingFlag.value = enabled" + (" && !isSleeping" if current else "") + "\n"
+    replace(flag, flag + '        mmBenchState("toggle")\n')
+    guard = ("        guard let capture, acceptAlertCapture(capture, regular: true) else { return }"
+             if current else "        guard alertsEnabled, !isSleeping else { return }")
+    anchor = guard + "\n        var sample = AlertSample("
+    replace(anchor, '        mmBenchState("tick")\n        mmBenchCheckAuthorization()\n' + anchor)
+    timestamp = "capture.sampledAt" if current else "ProcessInfo.processInfo.systemUptime"
+    evaluation = f"            sample, now: {timestamp})\n"
+    replace(evaluation + "        for event in events {",
+            evaluation +
             '        mmBenchRecord("evaluated", ["events": events.count, "network_fresh": networkFresh,\n'
-            '                                     "disk_fresh": diskFresh, "smart_fresh": smartFresh])\n'
+            '                                     "disk_fresh": diskFresh, "smart_fresh": smartFresh,\n'
+            '                                     "network_available": snapshot.networkIPLookupAvailable,\n'
+            '                                     "disk_available": snapshot.diskAvailable && snapshot.diskPercent.isFinite,\n'
+            '                                     "smart_available": snapshot.hasSmart,\n'
+            f'                                     "sampled_at": {timestamp}])\n'
             "        for event in events {")
     replace("        UNUserNotificationCenter.current().add(\n            request, withCompletionHandler: nil)",
             "        mmBenchPost(request, event: event)")
@@ -267,6 +282,9 @@ def verify_window(records, start, end):
             "alert_network_fresh": sum(within(r) and r.get("network_fresh", False) for r in ticks),
             "alert_disk_fresh": sum(within(r) and r.get("disk_fresh", False) for r in ticks),
             "alert_smart_fresh": sum(within(r) and r.get("smart_fresh", False) for r in ticks),
+            "alert_network_success": sum(within(r) and r.get("network_fresh", False) and r.get("network_available", False) for r in ticks),
+            "alert_disk_success": sum(within(r) and r.get("disk_fresh", False) and r.get("disk_available", False) for r in ticks),
+            "alert_smart_success": sum(within(r) and r.get("smart_fresh", False) and r.get("smart_available", False) for r in ticks),
             "notification_attempts": len(posts), "notification_accepted": accepted,
             "notification_rejected": rejected, "notification_unconfirmed": len(posts)-accepted-rejected,
             "authorization_status": auth[-1].get("status") if auth else None,

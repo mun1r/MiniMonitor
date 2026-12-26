@@ -347,8 +347,10 @@ static bool mm_setup_ioreport(MMSystemMonitor *m) {
     // Prime the baseline so the first power update has a delta. If
     // priming fails, the first update establishes the baseline and
     // reports unavailable; it never invents a delta from setup time.
+    double read_begin = mm_uptime_seconds();
     m->ioreport_prev_sample = m->ioreport_create_samples(subscription, subbed, NULL);
-    m->ioreport_prev_uptime = mm_uptime_seconds();
+    m->ioreport_prev_uptime = m->ioreport_prev_sample
+        ? mm_sample_midpoint(read_begin, mm_uptime_seconds()) : 0.0;
     return mm_ioreport_setup_complete(m);
 }
 
@@ -412,9 +414,11 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         if (elapsed_pre >= 0.0 && elapsed_pre < 0.5) return;
     }
 
+    double read_begin = mm_uptime_seconds();
     CFDictionaryRef sample =
         m->ioreport_create_samples(m->ioreport_subscription,
                                    m->ioreport_subbed_channels, NULL);
+    now = mm_sample_midpoint(read_begin, mm_uptime_seconds());
     if (!sample) {
         mm_ioreport_note_sample_failure(m, now);
         return;
@@ -426,7 +430,7 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         return;
     }
     double elapsed = now - m->ioreport_prev_uptime;
-    if (elapsed < 0.5 || elapsed > 60.0) {
+    if (!isfinite(elapsed) || elapsed < 0.5 || elapsed > 60.0) {
         CFRelease(m->ioreport_prev_sample);
         m->ioreport_prev_sample = sample;
         m->ioreport_prev_uptime = now;
