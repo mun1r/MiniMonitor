@@ -356,7 +356,7 @@ func ceilingLabel(_ formatted: String) -> String {
     "≤" + formatted
 }
 
-// MARK: - Minimal menu bar (CPU % + Thermal Pressure indicator)
+// MARK: - Menu bar (Thermal Pressure colored icon)
 
 /// Icon-only status-item width: the symbol's own width rounded up
 /// plus 2 pt of padding per side, instead of a fixed 26 pt slot.
@@ -367,19 +367,22 @@ func iconOnlyMenuBarWidth(symbolWidth: Double?) -> Double {
     return ceil(symbolWidth) + 4
 }
 
-/// Minimalist menu-bar readout: CPU % plus Apple Silicon thermal pressure
-/// indicator dot (green/yellow/orange/red). Unavailable CPU stays "--%".
-struct MinimalMenuBarState: Equatable {
-    let cpuText: String
-    /// ProcessInfo.ThermalState raw value (0 Nominal, 1 Moderate, 2 Heavy, 3 Critical).
-    let thermalRawValue: Int
+enum ThermalIconLevel: Equatable {
+    case nominal
+    case moderate
+    case heavy
+    case critical
+    case unknown
 }
 
-func minimalMenuBarState(cpuAvailable: Bool, cpuUsage: Double,
-                         thermalRawValue: Int) -> MinimalMenuBarState {
-    let cpuText = cpuAvailable && cpuUsage.isFinite
-        ? format("%.0f%%", cpuUsage) : "--%"
-    return MinimalMenuBarState(cpuText: cpuText, thermalRawValue: thermalRawValue)
+func thermalIconLevel(rawValue: Int) -> ThermalIconLevel {
+    switch rawValue {
+    case 0: return .nominal
+    case 1: return .moderate
+    case 2: return .heavy
+    case 3: return .critical
+    default: return .unknown
+    }
 }
 
 // MARK: - One-line overview row text
