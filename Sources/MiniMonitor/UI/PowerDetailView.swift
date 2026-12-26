@@ -11,9 +11,6 @@ final class PowerDetailView: NSView {
     private let historyLabel: NSTextField
     private let systemValueLabel: NSTextField
     private let powerChart: SparklineView
-    private let adapterIcon: NSImageView
-    private let adapterSublabel: NSTextField
-    private let adapterValueLabel: NSTextField
 
     private var cachedThermalStates: [Int32] = []
     private var cachedPointColors: [NSColor] = []
@@ -47,12 +44,6 @@ final class PowerDetailView: NSView {
         powerChart.setAccessibilityLabel("Power history")
         powerChart.accessibilityValueFormatter = { format("%.1f W", $0) }
 
-        adapterIcon = Symbol.iconView(name: "powerplug.fill", color: Theme.secondaryText, size: 13.5)
-        adapterSublabel = makeLabel("Power unavailable",
-                                    font: .systemFont(ofSize: 10.5), color: Theme.secondaryText)
-        adapterValueLabel = makeLabel("-- W", font: .monospacedDigitSystemFont(ofSize: 13, weight: .semibold))
-        adapterValueLabel.alignment = .right
-
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -68,19 +59,10 @@ final class PowerDetailView: NSView {
 
         powerChart.constrain(width: width, height: 50)
 
-        let adapterTitle = makeLabel("AC Power", font: .systemFont(ofSize: 12, weight: .medium))
-        let adapterText = makeStack([adapterTitle, adapterSublabel],
-                                    orientation: .vertical, alignment: .leading, spacing: 1)
-        let adapterLeft = makeStack([adapterIcon, adapterText],
-                                    orientation: .horizontal, alignment: .centerY, spacing: 6)
-        let adapterRow = makeRow([adapterLeft, NSView(), adapterValueLabel], width: width)
-
         let stack = makeStack(
             [thermalHeaderRow, thermalExplanationLabel,
              makeDetailDivider(width: width),
-             sysHeaderRow, powerChart,
-             makeDetailDivider(width: width),
-             adapterRow],
+             sysHeaderRow, powerChart],
             orientation: .vertical, alignment: .leading, spacing: 6)
         addSubview(stack)
         stack.pinToEdges(of: self)
@@ -116,10 +98,5 @@ final class PowerDetailView: NSView {
         }
         powerChart.lineColor = powerColor
         powerChart.update(values: m.powerPoints, pointColors: cachedPointColors)
-
-        adapterIcon.setTint(m.hasAdapterPower ? .labelColor : Theme.secondaryText)
-        adapterSublabel.setText(m.adapterPowerLabel)
-        adapterValueLabel.setText(m.hasAdapterPower ? wattsText(m.adapterPowerW) : "-- W")
-        adapterValueLabel.setColor(m.hasAdapterPower ? .labelColor : Theme.secondaryText)
     }
 }

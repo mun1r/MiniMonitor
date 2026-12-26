@@ -10,15 +10,20 @@ PREFIX = "MM_ALERT_BENCH "
 SCENARIOS = pathlib.Path(__file__).with_name("benchmark_alert_scenarios.swift")
 MAX_TICK_GAP = 6.5  # normal timer period 2s; tolerate scheduling leeway
 MAX_AUTH_AGE = 40.0  # refresh <=30s plus asynchronous callback leeway
+AUTHORIZATION_TIMEOUT = 120.0  # user response time, never included in measurement
 
 # Injected into each detached worktree, including the historical baseline.
-# All output is gated by a per-run token, no preferences/accessibility changes.
+# All output is gated by a per-run token. Only the authorization preflight
+# may present the macOS consent prompt; no direct preferences writes or
+# Accessibility changes. macOS records the user's explicit choice.
 # mmBenchToken, mmBenchRecord, mmBenchState, mmBenchCheckAuthorization, and
 # mmBenchPost are internal because AppDelegate+Actions.swift calls them from
 # a separate file extension.
 SWIFT_MEMBERS = r'''
     let mmBenchToken = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_TOKEN"]
     private let mmBenchDelivery = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_DELIVERY"] == "1"
+    private let mmBenchMayRequestPermission = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_REQUEST_PERMISSION"] == "1"
+    private var mmBenchRequestedPermission = false
     private var mmBenchLastAuthRequest: Double = -1000
     private var mmBenchAuthInFlight = false
     private var mmBenchTestStarted = false
@@ -58,6 +63,30 @@ SWIFT_MEMBERS = r'''
                     "alert_setting": settings.alertSetting.rawValue,
                     "center_setting": settings.notificationCenterSetting.rawValue
                 ])
+                // Only an explicitly designated, non-measured preflight
+                // process with alerts disabled may request OS consent.
+                if settings.authorizationStatus == .notDetermined
+                    && self.mmBenchMayRequestPermission && !self.mmBenchRequestedPermission
+                    && !self.alertsEnabled && !self.alertsSamplingFlag.value && !self.mmBenchDelivery {
+                    self.mmBenchRequestedPermission = true
+                    self.mmBenchAuthInFlight = true
+                    self.mmBenchRecord("permission_request")
+                    UNUserNotificationCenter.current().requestAuthorization(
+                        options: [.alert, .sound]) { [weak self] granted, error in
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self else { return }
+                                self.mmBenchRecord("permission_result", [
+                                    "granted": granted, "error": error != nil
+                                ])
+                                self.mmBenchAuthInFlight = false
+                                // Verify actual settings immediately, rather
+                                // than treating the callback as proof.
+                                self.mmBenchLastAuthRequest = -1000
+                                self.mmBenchCheckAuthorization()
+                            }
+                        }
+                    return
+                }
                 if self.mmBenchDelivery && !self.mmBenchTestStarted && allowed
                     && self.alertsEnabled && self.alertsSamplingFlag.value && !self.isSleeping {
                     self.mmBenchTestStarted = true
@@ -230,6 +259,61 @@ def state_ok(row):
             and row.get("sleeping") is False and row.get("popover_open") is False)
 
 
+def preflight_state(records, interactive):
+    """Classify permission evidence from this exact, non-measured process."""
+    states = [r for r in records if r["kind"] in
+              ("launch", "toggle", "tick", "sleep", "wake", "popover")]
+    if any(r.get("enabled") is not False or r.get("sampling") is not False for r in states):
+        return "alerts-active"
+    if not states:
+        return "waiting"
+    auth = [(i, r) for i, r in enumerate(records) if r["kind"] == "authorization"]
+    if not auth:
+        return "waiting"
+    index, latest = auth[-1]
+    if latest.get("authorized") is True:
+        return "authorized"
+    # Only .notDetermined (0) may show a prompt. A denial or provisional
+    # authorization must not be repeatedly prompted or treated as success.
+    if latest.get("status") != 0:
+        return "not-authorized"
+    if not interactive:
+        return "needs-interactive-terminal"
+    results = [(i, r) for i, r in enumerate(records) if r["kind"] == "permission_result"]
+    if results:
+        result_index, result = results[-1]
+        if result.get("error") is not False or result.get("granted") is not True:
+            return "request-failed"
+        if index > result_index:
+            return "not-authorized"
+    return "waiting"
+
+
+def wait_authorization(log, token, proc, interactive, timeout=AUTHORIZATION_TIMEOUT):
+    """Wait for verified OS consent outside the resource measurement."""
+    deadline = time.monotonic() + timeout
+    announced = False
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("Notification authorization app exited; see log.")
+        rows = read_records(log, token, proc.pid)
+        state = preflight_state(rows, interactive)
+        if state == "authorized":
+            return
+        if state != "waiting":
+            raise RuntimeError(
+                f"Notification authorization preflight failed ({state}). "
+                "Allow MiniMonitor notifications in macOS System Settings, "
+                "then retry from a GUI Terminal. No measurements started.")
+        if not announced and any(r["kind"] == "permission_request" for r in rows):
+            print("  [PERMISSION] Choose Allow in the macOS notification prompt "
+                  "for this temporary MiniMonitor build.", flush=True)
+            announced = True
+        time.sleep(.2)
+    raise RuntimeError("Notification authorization timed out; no measurements started. "
+                       "Retry from a GUI Terminal and respond to the macOS prompt.")
+
+
 def wait_ready(log, token, proc, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -238,9 +322,9 @@ def wait_ready(log, token, proc, timeout=15):
         rows = read_records(log, token, proc.pid)
         auth = [r for r in rows if r["kind"] == "authorization"]
         if auth and auth[-1].get("authorized") is not True:
-            raise RuntimeError("MiniMonitor notification authorization not granted. Enable it in macOS "
-                               "System Settings > Notifications / Alerts in the installed app first, "
-                               "then quit it and retry. No permission is requested or bypassed.")
+            raise RuntimeError("MiniMonitor authorization is not available to this process. "
+                               "The preflight must verify permission for the same build. "
+                               "No consent requests or measurements run in this unauthorized process.")
         states = [r for r in rows if r["kind"] in ("launch", "toggle", "tick", "sleep", "wake", "popover")]
         if auth and states and state_ok(states[-1]) and any(r["kind"] == "evaluated" for r in rows):
             return
@@ -349,6 +433,52 @@ def summarize_scenarios(rows):
 def self_test():
     def rec(kind, t, **kw):
         return {"kind": kind, "t": t, **kw}
+    # Authorization is a separate process, with alerts disabled. Even
+    # a successful callback is not enough until actual settings agree.
+    inactive = rec("launch", 0, enabled=False, sampling=False)
+    unknown = [inactive, rec("authorization", 1, authorized=False, status=0)]
+    request = rec("permission_request", 2)
+    granted = rec("permission_result", 3, granted=True, error=False)
+    verified = rec("authorization", 4, authorized=True, status=2)
+    assert preflight_state([], True) == "waiting"
+    assert preflight_state([inactive, verified], False) == "authorized"
+    assert preflight_state(unknown, False) == "needs-interactive-terminal"
+    assert preflight_state(unknown + [request], True) == "waiting"
+    assert preflight_state(unknown + [request, granted], True) == "waiting"
+    assert preflight_state(unknown + [request, granted, verified], True) == "authorized"
+    assert preflight_state(unknown + [request, granted,
+        rec("authorization", 4, authorized=False, status=0)], True) == "not-authorized"
+    assert preflight_state(unknown + [request,
+        rec("permission_result", 3, granted=False, error=False)], True) == "request-failed"
+    assert preflight_state(unknown + [request,
+        rec("permission_result", 3, granted=True, error=True)], True) == "request-failed"
+    for status in (1, 3, 4):
+        assert preflight_state([inactive, rec("authorization", 1,
+            authorized=False, status=status)], True) == "not-authorized"
+    assert preflight_state([rec("launch", 0, enabled=True, sampling=True),
+                            verified], True) == "alerts-active"
+
+    # Poll asynchronously, do not accept a callback without a fresh
+    # authorization record, and bound waiting without real notifications.
+    from unittest import mock
+    proc = mock.Mock(pid=123)
+    proc.poll.return_value = None
+    with mock.patch.dict(globals(), {"read_records": mock.Mock(side_effect=[
+            unknown, unknown + [request, granted],
+            unknown + [request, granted, verified]])}), \
+         mock.patch.object(time, "monotonic", side_effect=[0, 0, 1, 2]), \
+         mock.patch.object(time, "sleep"), mock.patch("builtins.print"):
+        wait_authorization(pathlib.Path("unused"), "token", proc, True, timeout=5)
+    with mock.patch.dict(globals(), {"read_records": mock.Mock(return_value=unknown + [request, granted])}), \
+         mock.patch.object(time, "monotonic", side_effect=[0, 0, 5]), \
+         mock.patch.object(time, "sleep"), mock.patch("builtins.print"):
+        try:
+            wait_authorization(pathlib.Path("unused"), "token", proc, True, timeout=5)
+        except RuntimeError as exc:
+            assert "timed out" in str(exc)
+        else:
+            raise AssertionError("unverified callback must not qualify")
+
     state = dict(enabled=True, sampling=True, sleeping=False, popover_open=False)
     rows = [rec("authorization", 0, authorized=True, status=2),
             rec("tick", 0, **state), rec("evaluated", 0)]

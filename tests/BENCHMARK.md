@@ -85,10 +85,20 @@ split-page versions; older revisions prompt for their combined System page
 in all three detail modes. Actual pages are recorded in `ui_page` and
 `before_page`/`after_page`; different pages retain descriptive resource
 medians but have no reported reduction percentage. Confirm the page after
-each run. For `alerts`,
-authorize MiniMonitor notifications first and keep the popover closed:
-benchmark-only instrumentation verifies authorization, enabled state, and
-alert-engine evaluations automatically. Unverified A/B pairs are excluded.
+each run. For `alerts`, run from an interactive GUI Terminal. Before each alerts
+measurement (and optional delivery test), the exact temporary build starts in
+a separate preflight process with Alerts and workloads disabled. If notification
+permission is not yet determined, macOS presents its own consent prompt:
+choose **Allow**. Each separately signed build may need consent. A denial,
+timeout (120 s), or non-interactive run without prior permission stops before
+measurement; re-enable notifications in System Settings if previously denied.
+The script never resets or bypasses notification permissions.
+
+The preflight app is then stopped and a fresh app starts with Alerts enabled.
+Its authorization and engine heartbeat must be verified before warm-up. Keep
+the popover closed. The permission wait, preflight process and its logs
+(`*-authorization.log`) are separate from measured CPU/RAM and alert evidence.
+Unverified A/B pairs are excluded.
 A 360 s alert run is intended to cover the approximately five-minute SMART cadence. Inspect the recorded fresh network, disk and SMART attempts separately; an active alert engine alone is not evidence of sensor cadence.
 No notification during ordinary load is not an alert failure. The
 instrumentation logs OS submission acceptance separately from delivery;
