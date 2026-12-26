@@ -247,6 +247,12 @@ static void num(const char *key, double v) {
     METRIC(key "_source", (t).available, (t).source); \
     METRIC(key "_valid_count", (t).available, (t).validCount); \
 } while (0)
+#define NO_TEMP(key) do { \
+    num(key "_raw_c", NAN); \
+    num(key "_display_c", NAN); \
+    num(key "_source", NAN); \
+    num(key "_valid_count", NAN); \
+} while (0)
 
 typedef struct {
     mach_port_t host;
@@ -306,7 +312,9 @@ int main(void) {
     while (fgets(line, sizeof(line), stdin)) {
         if (line[0] == 'Q') break;
         if (line[0] != 'S') continue;
+#ifdef MM_BENCH_LEGACY_SENSORS
         double temp_before = m->last_temp_uptime;
+#endif
         double power_before = m->last_power_uptime;
         double disk_before = m->last_disk_uptime;
         double smart_before = m->last_smart_uptime;
@@ -319,7 +327,11 @@ int main(void) {
         double end = stamp();
         printf("{\"start_s\":%.9f", start);
         num("end_s", end);
+#ifdef MM_BENCH_LEGACY_SENSORS
         num("fresh_temp", m->last_temp_uptime != temp_before);
+#else
+        num("fresh_temp", 0);
+#endif
         num("fresh_power", m->last_power_uptime != power_before);
         num("fresh_capacity", m->last_disk_uptime != disk_before);
         num("fresh_smart", m->last_smart_uptime != smart_before);
@@ -327,7 +339,11 @@ int main(void) {
         num("ref_ram_gib", ref_mem);
         num("ref_ram_pct", ref_mem_pct);
         METRIC("cpu_pct", s.cpuAvailable, s.cpuUsage);
+#ifdef MM_BENCH_LEGACY_SENSORS
         METRIC("gpu_pct", s.gpuAvailable, s.gpuUsage);
+#else
+        num("gpu_pct", NAN);
+#endif
         METRIC("ram_gib", s.memoryAvailable, s.memoryUsedGB);
         METRIC("ram_pct", s.memoryAvailable, s.memoryPercent);
         METRIC("swap_gib", s.swapAvailable, s.swapUsedGB);
@@ -337,17 +353,33 @@ int main(void) {
         METRIC("disk_write_Bps", s.diskIOAvailable && s.diskIORateAvailable, s.diskWriteBps);
         METRIC("root_used_pct", s.diskAvailable, s.diskPercent);
         METRIC("root_free_GB", s.diskAvailable, s.diskFreeGB);
+#ifdef MM_BENCH_LEGACY_SENSORS
         TEMP("p_hotspot", s.pCoreHotspot);
         TEMP("e_hotspot", s.eCoreHotspot);
         TEMP("gpu_hotspot", s.gpuHotspot);
         TEMP("soc_die", s.socDie);
         TEMP("ssd", s.ssdTemp);
         METRIC("fan_rpm", s.hasFan, s.fanRPM);
+#else
+        NO_TEMP("p_hotspot");
+        NO_TEMP("e_hotspot");
+        NO_TEMP("gpu_hotspot");
+        NO_TEMP("soc_die");
+        NO_TEMP("ssd");
+        num("fan_rpm", NAN);
+#endif
         METRIC("soc_W", s.hasSoCPackagePower, s.socPackagePowerW);
+#ifdef MM_BENCH_LEGACY_SENSORS
         METRIC("cpu_W", s.hasCPUPower, s.cpuPowerW);
         METRIC("gpu_W", s.hasGPUPower, s.gpuPowerW);
         METRIC("ane_W", s.hasANEPower, s.anePowerW);
         METRIC("dram_W", s.hasDRAMPower, s.dramPowerW);
+#else
+        num("cpu_W", NAN);
+        num("gpu_W", NAN);
+        num("ane_W", NAN);
+        num("dram_W", NAN);
+#endif
         METRIC("system_W", s.hasSmcSystemPower, s.smcSystemPowerW);
         METRIC("adapter_W", s.hasAdapterPower, s.adapterPowerW);
         METRIC("smart_temp_c", s.hasSmart && s.smartTempAvailable, s.smartTempC);
@@ -477,7 +509,10 @@ def compile_helpers(work, trees, out, include_sensors, include_gpu=False):
         source = work / "sensor_probe.c"
         source.write_text(PROBE_C)
         for version, tree in trees.items():
-            call(cmd + ["-I", tree, source] + [tree / s for s in SOURCES] +
+            legacy = (tree / "MonitorThermal.c").exists()
+            sources = [tree / s for s in SOURCES if (tree / s).exists()]
+            defines = ["-DMM_BENCH_LEGACY_SENSORS=1"] if legacy else []
+            call(cmd + defines + ["-I", tree, source] + sources +
                  ["-framework", "CoreFoundation", "-framework", "IOKit",
                   "-framework", "SystemConfiguration", "-lm",
                   "-o", work / ("probe_" + version)], stdout=log, stderr=subprocess.STDOUT)
@@ -573,10 +608,12 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
     with (out / (tag + ".log")).open("w") as log:
         try:
             # Argument-domain overrides for this process; do not use defaults write.
-            proc = subprocess.Popen([str(app), "-detailedMenuBar",
-                                     "YES" if mode == "detailed" else "NO",
-                                     "-alertsEnabled", "YES" if mode == "alerts" else "NO"],
-                                    stdout=log, stderr=subprocess.STDOUT)
+            legacy = (tree / "MonitorThermal.c").exists()
+            launch_args = [str(app)]
+            if legacy:
+                launch_args += ["-detailedMenuBar", "YES" if mode == "detailed" else "NO"]
+            launch_args += ["-alertsEnabled", "YES" if mode == "alerts" else "NO"]
+            proc = subprocess.Popen(launch_args, stdout=log, stderr=subprocess.STDOUT)
             if mode == "open":
                 if not sys.stdin.isatty():
                     raise RuntimeError("Mode open membutuhkan Terminal interaktif.")
