@@ -122,10 +122,6 @@ int main(void) {
     assert(snap.memHistoryCount == 1);
     assert(isfinite(snap.memHistory[0]) == snap.memoryAvailable);
 
-    // Prime live disk I/O rate baseline before sleeping.
-    mm_monitor_sample_disk_io(m, &snap);
-    assert_snapshot_invariants(&snap);
-
     // Wait >0.4 s so the second sample exercises the real CPU/rate delta paths.
     sleep_ms(500);
 

@@ -279,30 +279,32 @@ enum PureTests {
               == "Wi-Fi off · no Ethernet",
               "overview network Wi-Fi off")
 
-        // One-line overview Power text: nominal hides Normal text;
-        // non-nominal thermal stays visible, unavailable is honest.
-        check(overviewPowerText(available: true, sourceLabel: "System",
-                                wattsText: "4.9W", thermalRawValue: 0,
-                                thermalLabel: "Normal") == "System 4.9W",
-              "overview power nominal")
-        check(overviewPowerText(available: true, sourceLabel: "SoC",
-                                wattsText: "1.6W", thermalRawValue: 1,
-                                thermalLabel: "Fair") == "SoC 1.6W · Fair",
-              "overview power fair visible")
-        check(overviewPowerText(available: true, sourceLabel: "System",
-                                wattsText: "9.0W", thermalRawValue: 3,
-                                thermalLabel: "Critical")
-              == "System 9.0W · Critical",
-              "overview power critical visible")
-        check(overviewPowerText(available: false, sourceLabel: "Power",
-                                wattsText: "--W", thermalRawValue: 0,
-                                thermalLabel: "Normal") == "-- W",
-              "overview power unavailable")
-        check(overviewPowerText(available: false, sourceLabel: "Power",
-                                wattsText: "--W", thermalRawValue: 2,
-                                thermalLabel: "Serious")
-              == "-- W · Serious",
-              "overview power unavailable serious visible")
+        // One-line overview Thermal & Power text: thermal pressure label
+        // paired with watts when available or "-- W" when unavailable.
+        check(overviewThermalPowerText(thermalLabel: "Nominal",
+                                       powerAvailable: true,
+                                       wattsText: "4.9 W") == "Nominal · 4.9 W",
+              "overview thermal power nominal available")
+        check(overviewThermalPowerText(thermalLabel: "Heavy",
+                                       powerAvailable: true,
+                                       wattsText: "11.2 W") == "Heavy · 11.2 W",
+              "overview thermal power heavy available")
+        check(overviewThermalPowerText(thermalLabel: "Critical",
+                                       powerAvailable: true,
+                                       wattsText: "18.5 W") == "Critical · 18.5 W",
+              "overview thermal power critical available")
+        check(overviewThermalPowerText(thermalLabel: "Nominal",
+                                       powerAvailable: false,
+                                       wattsText: "0.0 W") == "Nominal · -- W",
+              "overview thermal power nominal unavailable")
+        check(overviewThermalPowerText(thermalLabel: "Heavy",
+                                       powerAvailable: false,
+                                       wattsText: "0.0 W") == "Heavy · -- W",
+              "overview thermal power heavy unavailable")
+        check(overviewThermalPowerText(thermalLabel: "Critical",
+                                       powerAvailable: false,
+                                       wattsText: "0.0 W") == "Critical · -- W",
+              "overview thermal power critical unavailable")
 
         // Icon-only width: symbol width + 2 pt padding per side,
         // 26 pt fallback when the symbol width is unknown.
@@ -385,17 +387,19 @@ enum PureTests {
 
         var thermalEngine = AlertEngine()
         check(thermalEngine.evaluate(alertSample(thermal: 2), now: 0)
-              .isEmpty, "thermal serious sample 1 silent")
+              .isEmpty, "thermal heavy sample 1 silent")
         check(thermalEngine.evaluate(alertSample(thermal: 2), now: 2)
-              .isEmpty, "thermal serious sample 2 silent")
+              .isEmpty, "thermal heavy sample 2 silent")
         let thermalEvents = thermalEngine.evaluate(
             alertSample(thermal: 2), now: 4)
         check(thermalEvents.count == 1
               && thermalEvents.first?.category == .thermal
-              && thermalEvents.first?.severity == 1,
-              "thermal serious fires on sample 3")
+              && thermalEvents.first?.severity == 1
+              && thermalEvents.first?.message
+                    == "Thermal pressure is Heavy. The Mac is running hot.",
+              "thermal heavy fires on sample 3")
         check(thermalEngine.evaluate(alertSample(thermal: 2), now: 6)
-              .isEmpty, "thermal serious does not repeat in episode")
+              .isEmpty, "thermal heavy does not repeat in episode")
         // Escalation bypasses the 30-minute cooldown, but still
         // needs its own consecutive samples.
         check(thermalEngine.evaluate(alertSample(thermal: 3), now: 8)
@@ -404,9 +408,11 @@ enum PureTests {
         let criticalEvents = thermalEngine.evaluate(
             alertSample(thermal: 3), now: 12)
         check(criticalEvents.count == 1
-              && criticalEvents.first?.severity == 2,
+              && criticalEvents.first?.severity == 2
+              && criticalEvents.first?.message
+                    == "Thermal pressure is Critical. The Mac is running hot.",
               "thermal critical escalates through cooldown")
-        // Re-arm on nominal, then serious again inside the cooldown
+        // Re-arm on nominal, then heavy again inside the cooldown
         // is suppressed; it fires once the cooldown has elapsed and
         // the condition is still sustained.
         _ = thermalEngine.evaluate(alertSample(thermal: 0), now: 14)

@@ -206,10 +206,6 @@ void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out
 bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 // SMART only: no disk I/O enumeration, baseline or history mutation.
 bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
-// Live disk read/write rates only (no SMART IOKit probe); used when the
-// Detailed Menu Bar is active so live disk I/O updates every tick without
-// polling NVMe SMART.
-void mm_monitor_sample_disk_io(MMSystemMonitor *m, MMMonitorSnapshot *out_snap);
 
 // Pure platform-independent helpers (shared with unit tests)
 // Full-mode IP retry: 4 s when missing, otherwise 15 s; capacity 30 s.

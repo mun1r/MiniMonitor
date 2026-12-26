@@ -620,9 +620,3 @@ bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_sn
     mm_update_disk_io(m, mm_uptime_seconds());
     return mm_monitor_sample_smart(m, out_snap);
 }
-
-void mm_monitor_sample_disk_io(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
-    if (!m) return;
-    mm_update_disk_io(m, mm_uptime_seconds());
-    if (out_snap) *out_snap = m->snap;
-}

@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let image = Symbol.image(name: "waveform.path.ecg", size: 13, weight: .medium) {
-            image.isTemplate = true
+            image.isTemplate = false
             iconOnlyImage = image
         }
         if let button = statusItem.button {
@@ -140,11 +140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 if let snapshot {
                     self.latestSnapshot = snapshot
                     self.updateMenuBar(with: snapshot)
-                    // Light sample: CPU/GPU/memory/network rates
-                    // plus periodic temperature/fan/power, but no
-                    // fresh disk/SMART or IP/configd lookup, so
-                    // those alert baselines wait for a fresh sample
-                    // instead of acting on stale data.
+                    // Light sample: CPU/memory/network rates plus
+                    // periodic total power, but no fresh disk/SMART
+                    // or IP/configd lookup, so those alert baselines
+                    // wait for a fresh sample instead of acting on
+                    // stale data.
                     self.evaluateAlerts(with: snapshot,
                                         networkFresh: false,
                                         diskFresh: false,
@@ -482,9 +482,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     @objc private func thermalStateDidChange(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.updateThermalIcon()
             if let latest = self.latestSnapshot {
                 self.updateMenuBar(with: latest)
+                if self.isPopoverOpen {
+                    self.dashboard?.update(with: latest)
+                }
+            } else {
+                self.updateThermalIcon()
             }
         }
     }

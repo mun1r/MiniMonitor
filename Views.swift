@@ -12,7 +12,7 @@ final class SparklineView: NSView {
         didSet { if lineColor !== oldValue { needsDisplay = true } }
     }
     /// Area gradient under the line. Detail charts keep it; the
-    /// compact overview sparklines turn it off so CPU/GPU/Memory
+    /// compact overview sparklines turn it off so CPU and Memory
     /// read as one line-only family at small size.
     var showsAreaFill = true {
         didSet { if showsAreaFill != oldValue { needsDisplay = true } }
@@ -175,7 +175,7 @@ final class SparklineView: NSView {
         }
 
         // Draw each contiguous valid segment independently. This leaves a
-        // visible gap wherever the sampler recorded an unavailable GPU sample.
+        // visible gap wherever the sampler recorded an unavailable sample.
         // Points carry their sample indices so per-point colors
         // (Power history thermal state) split runs at color changes.
         // Isolated finite points draw as dots, never vanish.
@@ -270,7 +270,7 @@ final class PillBarView: NSView {
     }
 
     /// Unit wording for VoiceOver, e.g. "% used" for storage and "%"
-    /// for CPU/GPU utilization. The bar itself is only a fraction.
+    /// for CPU utilization. The bar itself is only a fraction.
     var accessibilityValueSuffix = "% used" {
         didSet {
             lastQuantized = -1
