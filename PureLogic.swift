@@ -203,6 +203,16 @@ func memoryText(usedGB: Double, totalGB: Double, detail: Bool) -> String {
         : format("%.1f / %.0f GB", usedGB, totalGB)
 }
 
+/// Memory counters are binary-divided values, preserving the app's
+/// GB/MB/KB display convention (storage capacity is decimal GB).
+func memoryAmountText(_ gb: Double) -> String {
+    guard gb.isFinite, gb >= 0 else { return "N/A" }
+    if gb == 0 { return "0 KB" }
+    if gb >= 1 { return format("%.2f GB", gb) }
+    if gb >= 1.0 / 1024 { return format("%.1f MB", gb * 1024) }
+    return format("%.2f KB", gb * 1024 * 1024)
+}
+
 func wattsText(_ watts: Double) -> String {
     format("%.1f W", watts)
 }
@@ -216,16 +226,16 @@ func powerHistoryVisibleLabel(_ fullLabel: String) -> String {
     return "History \u{00B7} unavailable"
 }
 
-// MARK: - Thermal pressure (Apple Silicon)
+// MARK: - Thermal state (Apple silicon)
 
 /// Power accent from Apple's official thermal state, never wattage.
-/// Raw values match ProcessInfo.ThermalState (nominal 0, fair/Moderate 1,
-/// serious/Heavy 2, critical 3); unknown values are neutral.
+/// Raw values match ProcessInfo.ThermalState (nominal 0, fair 1,
+/// serious 2, critical 3); unknown values are neutral.
 enum ThermalAccent: Equatable {
     case neutral
     case secondaryNeutral
     case warn
-    case heavy
+    case serious
     case hot
 }
 
@@ -234,7 +244,7 @@ func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
     switch thermalRawValue {
     case 0: return .neutral
     case 1: return .warn
-    case 2: return .heavy
+    case 2: return .serious
     case 3: return .hot
     default: return .neutral
     }
@@ -242,18 +252,18 @@ func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
 
 /// Explain macOS-reported thermal states, not measured clock speeds,
 /// device temperatures or guaranteed performance.
-func thermalPressureDescription(_ rawValue: Int) -> String {
+func thermalStateDescription(_ rawValue: Int) -> String {
     switch rawValue {
     case 0:
         return "Thermal conditions are within normal limits."
     case 1:
         return "Slightly elevated thermal conditions. Performance management may occur."
     case 2:
-        return "High thermal pressure. Performance may be reduced to manage heat."
+        return "High thermal state. Performance may be reduced to manage heat."
     case 3:
-        return "Critical thermal pressure. Performance may be significantly affected; let the Mac cool down."
+        return "Critical thermal state. Performance may be significantly affected; let the Mac cool down."
     default:
-        return "Thermal pressure status is currently unavailable from macOS."
+        return "Thermal state is currently unavailable from macOS."
     }
 }
 
@@ -370,7 +380,7 @@ func ceilingLabel(_ formatted: String) -> String {
     "≤" + formatted
 }
 
-// MARK: - Menu bar (Thermal Pressure colored icon)
+// MARK: - Menu bar (thermal-state colored icon)
 
 /// Icon-only status-item width: the symbol's own width rounded up
 /// plus 2 pt of padding per side, instead of a fixed 26 pt slot.
@@ -383,8 +393,8 @@ func iconOnlyMenuBarWidth(symbolWidth: Double?) -> Double {
 
 enum ThermalIconLevel: Equatable {
     case nominal
-    case moderate
-    case heavy
+    case fair
+    case serious
     case critical
     case unknown
 }
@@ -392,8 +402,8 @@ enum ThermalIconLevel: Equatable {
 func thermalIconLevel(rawValue: Int) -> ThermalIconLevel {
     switch rawValue {
     case 0: return .nominal
-    case 1: return .moderate
-    case 2: return .heavy
+    case 1: return .fair
+    case 2: return .serious
     case 3: return .critical
     default: return .unknown
     }
@@ -405,8 +415,8 @@ func thermalIconSymbolName(rawValue: Int, differentiateWithoutColor: Bool) -> St
     guard differentiateWithoutColor else { return "waveform.path.ecg" }
     switch thermalIconLevel(rawValue: rawValue) {
     case .nominal: return "waveform.path.ecg"
-    case .moderate: return "thermometer.medium"
-    case .heavy: return "thermometer.sun"
+    case .fair: return "thermometer.medium"
+    case .serious: return "thermometer.sun"
     case .critical: return "exclamationmark.triangle.fill"
     case .unknown: return "questionmark.circle"
     }
@@ -491,12 +501,14 @@ func overviewNetworkText(countersAvailable: Bool,
     return rateText
 }
 
-/// Visible one-line Thermal & Power value beside the fixed "Thermal" title:
-/// thermal pressure label paired with total watts (or "-- W" when unavailable).
+/// Pair the thermal state with watts and the actual power source. SoC
+/// package power and system power are different quantities.
 func overviewThermalPowerText(thermalLabel: String,
                               powerAvailable: Bool,
+                              powerLabel: String,
                               wattsText: String) -> String {
-    "\(thermalLabel) · \(powerAvailable ? wattsText : "-- W")"
+    guard powerAvailable else { return "\(thermalLabel) · -- W" }
+    return "\(thermalLabel) · \(powerLabel) \(wattsText)"
 }
 
 // MARK: - Opt-in alerts decision engine
@@ -711,8 +723,8 @@ struct AlertEngine {
 
     private mutating func evaluateThermal(_ rawValue: Int,
                                           now: Double) -> AlertEvent? {
-        // Moderate (1) is not an alert condition; it re-arms like
-        // nominal. Heavy = severity 1, Critical = severity 2.
+        // Fair (1) is not an alert condition; it re-arms like
+        // nominal. Serious = severity 1, Critical = severity 2.
         let level: Int
         switch rawValue {
         case 2: level = 1
@@ -725,10 +737,10 @@ struct AlertEngine {
             requiredSamples: Self.thermalRequiredSamples,
             cooldownSeconds: Self.thermalCooldownSeconds,
             now: now) else { return nil }
-        let stateName = severity >= 2 ? "Critical" : "Heavy"
+        let stateName = severity >= 2 ? "Critical" : "Serious"
         return AlertEvent(
             category: .thermal, severity: severity,
-            message: "Thermal pressure is \(stateName). "
+            message: "Thermal state is \(stateName). "
                 + "The Mac is running hot.")
     }
 

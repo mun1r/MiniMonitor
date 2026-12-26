@@ -114,6 +114,15 @@ enum PureTests {
               == "10.2 / 16 GB", "overview memory one decimal")
         check(memoryText(usedGB: 10.224, totalGB: 16, detail: true)
               == "10.22 / 16 GB", "detail memory two decimals")
+        check(memoryAmountText(16) == "16.00 GB", "physical memory")
+        check(memoryAmountText(1) == "1.00 GB", "memory GB boundary")
+        check(memoryAmountText(0.5) == "512.0 MB", "memory MB")
+        check(memoryAmountText(1.0 / 1024) == "1.0 MB", "memory MB boundary")
+        check(memoryAmountText(16.0 / (1024 * 1024)) == "16.00 KB", "memory KB")
+        check(memoryAmountText(0) == "0 KB", "memory zero")
+        check(memoryAmountText(-1) == "N/A", "negative memory unavailable")
+        check(memoryAmountText(.nan) == "N/A", "nonfinite memory unavailable")
+        check(memoryAmountText(.infinity) == "N/A", "infinite memory unavailable")
         check(wattsText(3.24) == "3.2 W", "watts spaced")
         check(powerHistoryVisibleLabel("History \u{00B7} System \u{00B7} ~5\u{2013}6 min")
               == "History \u{00B7} System",
@@ -129,9 +138,9 @@ enum PureTests {
         check(thermalAccent(available: true, thermalRawValue: 0) == .neutral,
               "thermal nominal neutral")
         check(thermalAccent(available: true, thermalRawValue: 1) == .warn,
-              "thermal moderate warn")
-        check(thermalAccent(available: true, thermalRawValue: 2) == .heavy,
-              "thermal heavy")
+              "thermal fair warn")
+        check(thermalAccent(available: true, thermalRawValue: 2) == .serious,
+              "thermal serious")
         check(thermalAccent(available: true, thermalRawValue: 3) == .hot,
               "thermal critical hot")
         check(thermalAccent(available: false, thermalRawValue: 3)
@@ -139,16 +148,16 @@ enum PureTests {
         check(thermalAccent(available: true, thermalRawValue: 99) == .neutral,
               "thermal unknown neutral")
 
-        // Apple Silicon thermal pressure descriptions.
-        check(thermalPressureDescription(0).contains("normal limits"),
+        // Apple silicon thermal state descriptions.
+        check(thermalStateDescription(0).contains("normal limits"),
               "thermal nominal description")
-        check(thermalPressureDescription(1).contains("elevated"),
-              "thermal moderate description")
-        check(thermalPressureDescription(2).contains("Performance may be reduced"),
-              "thermal heavy description")
-        check(thermalPressureDescription(3).contains("Performance may be significantly affected"),
+        check(thermalStateDescription(1).contains("elevated"),
+              "thermal fair description")
+        check(thermalStateDescription(2).contains("Performance may be reduced"),
+              "thermal serious description")
+        check(thermalStateDescription(3).contains("Performance may be significantly affected"),
               "thermal critical description")
-        check(thermalPressureDescription(99).contains("unavailable"),
+        check(thermalStateDescription(99).contains("unavailable"),
               "thermal unknown description")
 
         // Cmd+[: Caps Lock/Function are not inputs, so they cannot
@@ -282,30 +291,36 @@ enum PureTests {
               == "Wi-Fi off · no Ethernet",
               "overview network Wi-Fi off")
 
-        // One-line overview Thermal & Power text: thermal pressure label
+        // One-line overview Thermal & Power text: thermal state label
         // paired with watts when available or "-- W" when unavailable.
         check(overviewThermalPowerText(thermalLabel: "Nominal",
                                        powerAvailable: true,
-                                       wattsText: "4.9 W") == "Nominal · 4.9 W",
+                                       powerLabel: "System",
+                                       wattsText: "4.9 W") == "Nominal · System 4.9 W",
               "overview thermal power nominal available")
-        check(overviewThermalPowerText(thermalLabel: "Heavy",
+        check(overviewThermalPowerText(thermalLabel: "Serious",
                                        powerAvailable: true,
-                                       wattsText: "11.2 W") == "Heavy · 11.2 W",
-              "overview thermal power heavy available")
+                                       powerLabel: "SoC",
+                                       wattsText: "11.2 W") == "Serious · SoC 11.2 W",
+              "overview thermal power serious available")
         check(overviewThermalPowerText(thermalLabel: "Critical",
                                        powerAvailable: true,
-                                       wattsText: "18.5 W") == "Critical · 18.5 W",
+                                       powerLabel: "System",
+                                       wattsText: "18.5 W") == "Critical · System 18.5 W",
               "overview thermal power critical available")
         check(overviewThermalPowerText(thermalLabel: "Nominal",
                                        powerAvailable: false,
+                                       powerLabel: "",
                                        wattsText: "0.0 W") == "Nominal · -- W",
               "overview thermal power nominal unavailable")
-        check(overviewThermalPowerText(thermalLabel: "Heavy",
+        check(overviewThermalPowerText(thermalLabel: "Serious",
                                        powerAvailable: false,
-                                       wattsText: "0.0 W") == "Heavy · -- W",
-              "overview thermal power heavy unavailable")
+                                       powerLabel: "",
+                                       wattsText: "0.0 W") == "Serious · -- W",
+              "overview thermal power serious unavailable")
         check(overviewThermalPowerText(thermalLabel: "Critical",
                                        powerAvailable: false,
+                                       powerLabel: "",
                                        wattsText: "0.0 W") == "Critical · -- W",
               "overview thermal power critical unavailable")
 
@@ -327,9 +342,9 @@ enum PureTests {
         // Thermal icon level mapping from ProcessInfo.ThermalState raw values.
         check(thermalIconLevel(rawValue: 0) == .nominal,
               "thermal icon level nominal")
-        check(thermalIconLevel(rawValue: 1) == .moderate,
+        check(thermalIconLevel(rawValue: 1) == .fair,
               "thermal icon level moderate")
-        check(thermalIconLevel(rawValue: 2) == .heavy,
+        check(thermalIconLevel(rawValue: 2) == .serious,
               "thermal icon level heavy")
         check(thermalIconLevel(rawValue: 3) == .critical,
               "thermal icon level critical")
@@ -412,19 +427,19 @@ enum PureTests {
 
         var thermalEngine = AlertEngine()
         check(thermalEngine.evaluate(alertSample(thermal: 2), now: 0)
-              .isEmpty, "thermal heavy sample 1 silent")
+              .isEmpty, "thermal serious sample 1 silent")
         check(thermalEngine.evaluate(alertSample(thermal: 2), now: 2)
-              .isEmpty, "thermal heavy sample 2 silent")
+              .isEmpty, "thermal serious sample 2 silent")
         let thermalEvents = thermalEngine.evaluate(
             alertSample(thermal: 2), now: 4)
         check(thermalEvents.count == 1
               && thermalEvents.first?.category == .thermal
               && thermalEvents.first?.severity == 1
               && thermalEvents.first?.message
-                    == "Thermal pressure is Heavy. The Mac is running hot.",
-              "thermal heavy fires on sample 3")
+                    == "Thermal state is Serious. The Mac is running hot.",
+              "thermal serious fires on sample 3")
         check(thermalEngine.evaluate(alertSample(thermal: 2), now: 6)
-              .isEmpty, "thermal heavy does not repeat in episode")
+              .isEmpty, "thermal serious does not repeat in episode")
         // Escalation bypasses the 30-minute cooldown, but still
         // needs its own consecutive samples.
         check(thermalEngine.evaluate(alertSample(thermal: 3), now: 8)
@@ -435,7 +450,7 @@ enum PureTests {
         check(criticalEvents.count == 1
               && criticalEvents.first?.severity == 2
               && criticalEvents.first?.message
-                    == "Thermal pressure is Critical. The Mac is running hot.",
+                    == "Thermal state is Critical. The Mac is running hot.",
               "thermal critical escalates through cooldown")
         // Re-arm on nominal, then heavy again inside the cooldown
         // is suppressed; it fires once the cooldown has elapsed and

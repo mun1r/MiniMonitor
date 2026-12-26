@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - Super-compact overview + 4 clickable detail pages
+// MARK: - Super-compact overview + 5 clickable detail pages
 
 final class DashboardViewController: NSViewController {
     var onOpenActivityMonitor: (() -> Void)?
@@ -20,7 +20,8 @@ final class DashboardViewController: NSViewController {
     private var detailHeaderLeft: NSStackView!
     private var detailTitleLabel: NSTextField!
     private var backButton: HoverButton!
-    private var systemSection: ClickableSectionView!
+    private var cpuSection: ClickableSectionView!
+    private var memorySection: ClickableSectionView!
     private var networkSection: ClickableSectionView!
     private var storageSection: ClickableSectionView!
     private var powerSection: ClickableSectionView!
@@ -28,7 +29,8 @@ final class DashboardViewController: NSViewController {
     private var detailContainer: NSStackView!
     private var lastSnapshot: MMMonitorSnapshot?
 
-    private var systemDetailView: SystemDetailView?
+    private var cpuDetailView: CPUDetailView?
+    private var memoryDetailView: MemoryDetailView?
     private var networkDetailView: NetworkDetailView?
     private var diskDetailView: DiskDetailView?
     private var powerDetailView: PowerDetailView?
@@ -142,7 +144,7 @@ final class DashboardViewController: NSViewController {
         backButton.contentTintColor = .labelColor
         backButton.setAccessibilityHelp("Back to overview, Command left bracket")
 
-        detailTitleLabel = makeLabel("System", font: .systemFont(ofSize: 14, weight: .semibold))
+        detailTitleLabel = makeLabel("CPU", font: .systemFont(ofSize: 14, weight: .semibold))
         detailHeaderLeft = makeStack([backButton, detailTitleLabel],
                                      orientation: .horizontal, alignment: .centerY, spacing: 8)
         detailHeaderLeft.isHidden = true
@@ -150,30 +152,34 @@ final class DashboardViewController: NSViewController {
         let headerRow = makeRow([overviewHeaderLeft, detailHeaderLeft, NSView()],
                                 width: innerWidth)
 
-        // 1: Single clickable System section (CPU + Memory) -> System detail
-        // Matches storageSection's 6 pt gap + 8 pt chevron so right edges align vertically.
-        let systemContentWidth = innerWidth - 14
+        // CPU and Memory are independent rows with matching trailing
+        // sparklines/chevrons, and each has its own accessible action.
+        let sparklineContentWidth = innerWidth - 14
         let cpuLine = compactSparklineLine(icon: "cpu", color: Theme.cpu, title: "CPU",
-                                           value: "N/A", width: systemContentWidth,
+                                           value: "N/A", width: sparklineContentWidth,
                                            valueLabel: &cpuValueLabel, chart: &cpuChart)
-        let memLine = compactSparklineLine(icon: "memorychip", color: Theme.memory, title: "Memory",
-                                           value: "N/A", width: systemContentWidth,
-                                           valueLabel: &memValueLabel, chart: &memChart)
-        let systemLines = makeStack([cpuLine, memLine],
-                                    orientation: .vertical, alignment: .leading, spacing: 5)
-        systemSection = ClickableSectionView(
-            content: makeRow([systemLines, makeChevron()], width: innerWidth, spacing: 6)
+        cpuSection = ClickableSectionView(
+            content: makeRow([cpuLine, makeChevron()], width: innerWidth, spacing: 6)
         ) { [weak self] in
-            self?.showPage(.system)
+            self?.showPage(.cpu)
         }
-        systemSection.showsRestingBackground = true
-        systemSection.restingAlpha = Theme.pillRestingAlpha
-        systemSection.hoverAlpha = 0.11
-        systemSection.setAccessibilityLabel("System details")
-        systemSection.setAccessibilityHelp("Opens CPU per-core, load average, top processes, and memory details")
-        systemSection.setAccessibilityValue("CPU and memory status unavailable")
+        cpuSection.setAccessibilityLabel("CPU details")
+        cpuSection.setAccessibilityHelp("Opens CPU usage, per-core usage, load average, and top CPU processes")
+        cpuSection.setAccessibilityValueIfChanged("CPU usage unavailable")
 
-        // 2: One-line Network row
+        let memLine = compactSparklineLine(icon: "memorychip", color: Theme.memory, title: "Memory",
+                                           value: "N/A", width: sparklineContentWidth,
+                                           valueLabel: &memValueLabel, chart: &memChart)
+        memorySection = ClickableSectionView(
+            content: makeRow([memLine, makeChevron()], width: innerWidth, spacing: 6)
+        ) { [weak self] in
+            self?.showPage(.memory)
+        }
+        memorySection.setAccessibilityLabel("Memory details")
+        memorySection.setAccessibilityHelp("Opens memory pressure, physical memory, memory usage, and swap details")
+        memorySection.setAccessibilityValueIfChanged("Memory status unavailable")
+
+        // One-line Network row
         let netIcon = Symbol.iconView(name: "globe", color: Theme.network, size: 13)
         let netTitle = makeLabel("Network", font: .systemFont(ofSize: 12.5, weight: .medium))
         netTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -188,7 +194,7 @@ final class DashboardViewController: NSViewController {
         networkSection.setAccessibilityHelp("Opens network throughput, addresses, and speed test")
         networkSection.setAccessibilityValueIfChanged("Network status unavailable")
 
-        // 3: Compact Storage row (free GB + inline pill bar) -> Disk detail
+        // Compact Storage row (free GB + inline pill bar) -> Disk detail
         let diskIcon = Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13)
         let diskTitle = makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))
         diskTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -210,23 +216,29 @@ final class DashboardViewController: NSViewController {
             self?.showPage(.disk)
         }
         storageSection.setAccessibilityLabel("Storage details")
-        storageSection.setAccessibilityHelp("Opens disk usage, live I/O, and internal SSD SMART details")
+        storageSection.setAccessibilityHelp("Opens storage usage, disk activity, and internal SSD SMART details")
         storageSection.setAccessibilityValueIfChanged("Storage status unavailable")
 
-        // 4: One-line Thermal & Power row -> Thermal & Power detail
-        powerIcon = Symbol.iconView(name: "thermometer.medium", color: Theme.good, size: 13)
+        // One-line Thermal & Power row -> Thermal & Power detail
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let initialThermalState = Theme.thermalStatus(thermalState)
+        powerIcon = Symbol.iconView(name: "thermometer.medium", color: initialThermalState.color, size: 13)
         let powerTitle = makeLabel("Thermal", font: .systemFont(ofSize: 12.5, weight: .medium))
         powerTitle.translatesAutoresizingMaskIntoConstraints = false
         powerTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        powerValueLabel = makeLabel("Nominal · -- W", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        powerValueLabel = makeLabel(
+            overviewThermalPowerText(thermalLabel: initialThermalState.label,
+                                     powerAvailable: false, powerLabel: "", wattsText: "-- W"),
+            font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
+            color: thermalState == .nominal ? .labelColor : initialThermalState.color)
         let powerLeft = makeStack([powerIcon, powerTitle, powerValueLabel],
                                   orientation: .horizontal, alignment: .centerY, spacing: 6)
         powerSection = ClickableSectionView(content: makeRow([powerLeft, NSView(), makeChevron()], width: innerWidth)) { [weak self] in
             self?.showPage(.power)
         }
         powerSection.setAccessibilityLabel("Thermal and power details")
-        powerSection.setAccessibilityHelp("Opens Apple Silicon thermal pressure and total power details")
-        powerSection.setAccessibilityValueIfChanged("Thermal and power status unavailable")
+        powerSection.setAccessibilityHelp("Opens macOS thermal state and power details")
+        powerSection.setAccessibilityValueIfChanged("Thermal state \(initialThermalState.label), power unavailable")
 
         // Footer
         let activityButton = HoverButton(
@@ -254,7 +266,8 @@ final class DashboardViewController: NSViewController {
         let footerDivider = makeDivider()
 
         overviewBody = makeStack(
-            [systemSection,
+            [cpuSection,
+             makeDivider(), memorySection,
              makeDivider(), networkSection,
              makeDivider(), storageSection,
              makeDivider(), powerSection],
@@ -415,7 +428,7 @@ final class DashboardViewController: NSViewController {
         if let window = view.window {
             window.autorecalculatesKeyViewLoop = true
             window.initialFirstResponder = currentPage == .overview
-                ? systemSection : backButton
+                ? cpuSection : backButton
             window.recalculateKeyViewLoop()
             window.makeFirstResponder(nil)
         }
@@ -569,9 +582,13 @@ final class DashboardViewController: NSViewController {
             }
             let detailView: NSView
             switch page {
-            case .system:
-                let v = systemDetailView ?? SystemDetailView(width: innerWidth)
-                systemDetailView = v
+            case .cpu:
+                let v = cpuDetailView ?? CPUDetailView(width: innerWidth)
+                cpuDetailView = v
+                detailView = v
+            case .memory:
+                let v = memoryDetailView ?? MemoryDetailView(width: innerWidth)
+                memoryDetailView = v
                 detailView = v
             case .network:
                 let v = networkDetailView ?? NetworkDetailView(width: innerWidth)
@@ -605,11 +622,12 @@ final class DashboardViewController: NSViewController {
             let target: NSView
             if isOverview {
                 switch previousPage {
-                case .system: target = systemSection
+                case .cpu: target = cpuSection
+                case .memory: target = memorySection
                 case .network: target = networkSection
                 case .disk: target = storageSection
                 case .power: target = powerSection
-                case .overview: target = systemSection
+                case .overview: target = cpuSection
                 }
             } else {
                 target = backButton
@@ -632,8 +650,11 @@ final class DashboardViewController: NSViewController {
         let m = snapshot
 
         switch currentPage {
-        case .system:
-            systemDetailView?.update(with: m)
+        case .cpu:
+            cpuDetailView?.update(with: m)
+            return
+        case .memory:
+            memoryDetailView?.update(with: m)
             return
         case .network:
             networkDetailView?.update(with: m)
@@ -652,6 +673,7 @@ final class DashboardViewController: NSViewController {
         let cpuText = m.cpuAvailable ? percentText(m.cpuUsage, detail: false) : "N/A"
         cpuValueLabel.setText(cpuText)
         cpuChart.update(values: m.cpuPoints)
+        cpuSection.setAccessibilityValueIfChanged(m.cpuAvailable ? "CPU usage \(cpuText)" : "CPU counters unavailable")
 
         // Memory
         let pressure = m.memoryPressureText
@@ -663,10 +685,10 @@ final class DashboardViewController: NSViewController {
             : pressure == "Critical" ? Theme.hot
             : pressure == "Warning" ? Theme.warn : .labelColor)
         memChart.update(values: m.memPoints)
-        systemSection.setAccessibilityValueIfChanged(
-            "CPU \(m.cpuAvailable ? cpuText : "counters unavailable"), "
-                + "Memory \(m.memoryAvailable ? memValueLabel.stringValue : "unavailable")"
-                + (m.memoryAvailable ? ", pressure \(pressure)" : ""))
+        memorySection.setAccessibilityValueIfChanged(
+            m.memoryAvailable
+                ? "Memory used \(memValueLabel.stringValue), memory pressure \(pressure)"
+                : "Memory status unavailable")
 
         // Network: one visible line.
         var netParts: [String] = []
@@ -713,7 +735,7 @@ final class DashboardViewController: NSViewController {
                 ? format("%.0f GB free, %.0f%% used", m.diskFreeGB, m.diskPercent)
                 : "Storage volume unavailable")
 
-        // Thermal Pressure & Total Power
+        // Thermal state and power
         let power = m.powerPresentation
         let thermalState = ProcessInfo.processInfo.thermalState
         let thermal = Theme.thermalStatus(thermalState)
@@ -721,10 +743,11 @@ final class DashboardViewController: NSViewController {
         powerValueLabel.setText(overviewThermalPowerText(
             thermalLabel: thermal.label,
             powerAvailable: power.available,
+            powerLabel: power.label,
             wattsText: wattsText(power.watts)))
         powerValueLabel.setColor(thermalState.rawValue != 0 ? thermal.color : .labelColor)
         powerSection.setAccessibilityValueIfChanged(
-            "Thermal pressure \(thermal.label), "
+            "Thermal state \(thermal.label), "
                 + (power.available
                     ? "\(power.label) \(wattsText(power.watts))"
                     : "Power unavailable"))

@@ -150,7 +150,7 @@ int main(void) {
     assert(!mm_monitor_sample_smart(m, &snap)); // throttled even after failure
     assert(snap.diskIOHistoryCount == io_count);
 
-    // Opt in to System detail; its first process scan only primes a baseline.
+    // Opt in to CPU detail; its first process scan only primes a baseline.
     mm_monitor_set_system_detail_visible(m, true);
     mm_monitor_sample_full(m, false, false, 0, &snap);
     assert_snapshot_invariants(&snap);
@@ -174,7 +174,7 @@ int main(void) {
     assert(snap.diskIOHistoryCount == io_count + 1);
     io_count = snap.diskIOHistoryCount;
 
-    // Exiting System detail clears cached data before even a non-CPU path
+    // Exiting CPU detail clears cached data before even a non-CPU path
     // can return the snapshot. Re-entering starts a fresh process baseline.
     mm_monitor_set_system_detail_visible(m, false);
     mm_monitor_sample_network_warmup(m, &snap);

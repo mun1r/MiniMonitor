@@ -606,8 +606,8 @@ static void test_extracted_formatters(void) {
 
     // ProcessInfo.ThermalState raw values; unknown reads as Unknown.
     assert(strcmp(mm_thermal_state_label(0), "Nominal") == 0);
-    assert(strcmp(mm_thermal_state_label(1), "Moderate") == 0);
-    assert(strcmp(mm_thermal_state_label(2), "Heavy") == 0);
+    assert(strcmp(mm_thermal_state_label(1), "Fair") == 0);
+    assert(strcmp(mm_thermal_state_label(2), "Serious") == 0);
     assert(strcmp(mm_thermal_state_label(3), "Critical") == 0);
     assert(strcmp(mm_thermal_state_label(99), "Unknown") == 0);
     assert(strcmp(mm_thermal_state_label(-1), "Unknown") == 0);
@@ -908,7 +908,7 @@ static uint32_t test_fourcc(const char s[4]) {
 }
 
 static void test_top_processes_cadence_and_identity(void) {
-    // Opt-in is strictly scoped to full + System detail. Attempts (even
+    // Opt-in is strictly scoped to full + CPU detail. Attempts (even
     // failures) throttle for five seconds; a reset is immediately due.
     assert(!mm_top_process_attempt_due(false, false, 5.0, -1.0));
     assert(!mm_top_process_attempt_due(false, true, 5.0, -1.0));
