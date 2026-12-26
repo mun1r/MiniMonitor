@@ -111,8 +111,7 @@ final class PowerDetailView: NSView {
             cachedPointColors = states.map { Theme.powerHistoryColor(thermalRawValue: $0) }
         }
         powerChart.lineColor = powerColor
-        powerChart.pointColors = cachedPointColors
-        powerChart.update(values: m.powerPoints)
+        powerChart.update(values: m.powerPoints, pointColors: cachedPointColors)
 
         adapterIcon.setTint(m.hasAdapterPower ? .labelColor : Theme.secondaryText)
         adapterSublabel.setText(m.adapterPowerLabel)
