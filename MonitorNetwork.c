@@ -163,10 +163,19 @@ static MMNetInterfaceType mm_classify_sc_interface(SCNetworkInterfaceRef iface,
     return MM_INTERFACE_TYPE_OTHER;
 }
 
+// One lazy SystemConfiguration enumeration per network sample, shared by
+// counter classification and IP selection. A failed enumeration is also
+// memoized for that sample; the negative-cache TTL still controls retries.
+typedef struct {
+    bool attempted;
+    CFArrayRef interfaces;
+} MMInterfaceLookup;
+
 static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
                                                     const char *bsd_name,
                                                     const char *wifi_name,
-                                                    double now_uptime) {
+                                                    double now_uptime,
+                                                    MMInterfaceLookup *lookup) {
     if (!bsd_name || bsd_name[0] == '\0' || strcmp(bsd_name, "-") == 0) {
         return MM_INTERFACE_TYPE_UNKNOWN;
     }
@@ -175,40 +184,40 @@ static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
                                        now_uptime, &cached)) {
         return cached;
     }
-    // Cache miss: one SCNetworkInterfaceCopyAll() classifies *every*
-    // interface into the cache, not just the requested one. The old
-    // per-interface enumeration, combined with an 8-slot cache that
-    // >8 up non-physical interfaces kept evicting, ran a full
-    // enumeration per interface per 2 s tick and dominated background
-    // CPU (554 of 649 sampler samples in a process sample). Now a
-    // miss costs one enumeration per TTL window at most.
+    // Populate the whole cache only on the first miss. A VPN or
+    // transient adapter absent from SystemConfiguration can cause other
+    // misses in this same tick; they reuse the array rather than calling
+    // configd again or repeatedly repopulating and evicting cache entries.
+    bool first_miss = !lookup->attempted;
+    if (first_miss) {
+        lookup->attempted = true;
+        lookup->interfaces = SCNetworkInterfaceCopyAll();
+    }
     MMNetInterfaceType result = MM_INTERFACE_TYPE_UNKNOWN;
     bool authoritative = false;
-    CFArrayRef interfaces = SCNetworkInterfaceCopyAll();
-    if (interfaces) {
-        CFIndex count = CFArrayGetCount(interfaces);
+    if (lookup->interfaces) {
+        CFIndex count = CFArrayGetCount(lookup->interfaces);
         for (CFIndex i = 0; i < count; i++) {
             SCNetworkInterfaceRef iface =
-                (SCNetworkInterfaceRef)CFArrayGetValueAtIndex(interfaces, i);
+                (SCNetworkInterfaceRef)CFArrayGetValueAtIndex(lookup->interfaces, i);
             CFStringRef bsd = SCNetworkInterfaceGetBSDName(iface);
             if (!bsd) continue;
             char name_buf[32];
             if (!CFStringGetCString(bsd, name_buf, sizeof(name_buf), kCFStringEncodingUTF8)) continue;
-            bool entry_authoritative = false;
-            MMNetInterfaceType entry_type =
-                mm_classify_sc_interface(iface, &entry_authoritative);
             if (strcmp(name_buf, bsd_name) == 0) {
-                // Stored after the loop so batch entries cannot evict
-                // the interface this call was asked about.
-                result = entry_type;
-                authoritative = entry_authoritative;
+                result = mm_classify_sc_interface(iface, &authoritative);
+                if (!first_miss) break;
                 continue;
             }
-            mm_interface_type_cache_store(&m->interface_type_cache, name_buf,
-                                          entry_type, entry_authoritative,
-                                          now_uptime);
+            if (first_miss) {
+                bool entry_authoritative = false;
+                MMNetInterfaceType entry_type =
+                    mm_classify_sc_interface(iface, &entry_authoritative);
+                mm_interface_type_cache_store(&m->interface_type_cache, name_buf,
+                                              entry_type, entry_authoritative,
+                                              now_uptime);
+            }
         }
-        CFRelease(interfaces);
     }
     if (result == MM_INTERFACE_TYPE_UNKNOWN) {
         // Fallback when SystemConfiguration has no entry yet (e.g. a
@@ -229,7 +238,8 @@ static MMNetInterfaceType mm_interface_type_for_bsd(MMSystemMonitor *m,
     return result;
 }
 
-static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double now_uptime) {
+static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical,
+                                  double now_uptime, MMInterfaceLookup *lookup) {
     m->last_ip_uptime = now_uptime;
     m->snap.networkIPLookupAvailable = false;
     m->snap.networkHasIPv4 = false;
@@ -299,7 +309,7 @@ static void mm_refresh_network_ip(MMSystemMonitor *m, bool use_physical, double 
         // (cached), not from the interface name.
         if (!is_ll && is_phys &&
             mm_interface_type_for_bsd(m, p->ifa_name, m->snap.wifiInterface,
-                                      now_uptime) == MM_INTERFACE_TYPE_ETHERNET &&
+                                      now_uptime, lookup) == MM_INTERFACE_TYPE_ETHERNET &&
             traffic >= best_eth_traffic) {
             best_eth_traffic = traffic;
             strncpy(best_eth_iface, p->ifa_name, sizeof(best_eth_iface) - 1);
@@ -362,6 +372,7 @@ void mm_update_network(MMSystemMonitor *m,
     size_t len = 0;
     bool parse_ok = true;
     bool ip_refreshed = false;
+    MMInterfaceLookup lookup = {false, NULL};
 
     if (!m->net_sysctl_buf) {
         if (sysctl(mib, 6, NULL, &len, NULL, 0) != 0 || len == 0) {
@@ -461,7 +472,7 @@ void mm_update_network(MMSystemMonitor *m,
                 // not-yet-registered adapters.
                 if (!e->is_physical) {
                     MMNetInterfaceType type = mm_interface_type_for_bsd(
-                        m, e->name, m->snap.wifiInterface, now_uptime);
+                        m, e->name, m->snap.wifiInterface, now_uptime, &lookup);
                     e->is_physical =
                         type == MM_INTERFACE_TYPE_ETHERNET ||
                         type == MM_INTERFACE_TYPE_WIFI ||
@@ -475,7 +486,7 @@ void mm_update_network(MMSystemMonitor *m,
     if (!parse_ok) goto finish_history;
 
     if (refresh_ip) {
-        mm_refresh_network_ip(m, has_physical, now_uptime);
+        mm_refresh_network_ip(m, has_physical, now_uptime, &lookup);
         ip_refreshed = true;
     }
 
@@ -526,8 +537,7 @@ void mm_update_network(MMSystemMonitor *m,
     m->snap.ethInBps = m->snap.ethOutBps = 0.0;
     m->snap.wifiInBps = m->snap.wifiOutBps = 0.0;
     if (result.rate_available) {
-        double elapsed = now_uptime -
-            (commit_baseline ? m->last_net_uptime : m->last_net_uptime);
+        double elapsed = now_uptime - m->last_net_uptime;
         // last_net_uptime still holds the baseline time here; the
         // state machine already validated the interval.
         if (elapsed >= 0.1 && elapsed <= 15.0) {
@@ -579,7 +589,7 @@ finish_history:
             for (int i = 0; i < m->net_iface_count; i++) {
                 m->net_ifaces[i].seen_this_tick = false;
             }
-            mm_refresh_network_ip(m, false, now_uptime);
+            mm_refresh_network_ip(m, false, now_uptime, &lookup);
         }
         m->snap.networkAvailable = false;
         m->snap.networkRateAvailable = false;
@@ -592,6 +602,7 @@ finish_history:
             mm_network_state_invalidate_rate(&m->network_state);
         }
     }
+    if (lookup.interfaces) CFRelease(lookup.interfaces);
     bool rate_ok = m->snap.networkAvailable && m->snap.networkRateAvailable;
     if (push_history) {
         int c_in = m->snap.netHistoryCount;

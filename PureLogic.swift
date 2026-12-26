@@ -736,14 +736,19 @@ struct AlertSample {
     /// Ethernet/Wi-Fi state, only on ticks that refreshed it and
     /// only when the address lookup succeeded.
     var network: AlertNetworkState?
+    /// True when an attempted lookup failed. Nil without an attempt is
+    /// simply a skipped status tick, not evidence of a network flap.
+    var networkLookupFailed = false
+    /// Analogous distinction for a failed volume-capacity read.
+    var diskLookupFailed = false
 }
 
 struct AlertEngine {
     // Consecutive-sample requirements. Sampler ticks are ~2 s, so
     // thermal is ~6 s sustained and memory pressure ~30 s; disk and
     // network fresh samples arrive every ~30 s in the background
-    // (every tick while the popover is open), so their counts are
-    // anti-glitch/debounce bounds, not precise durations.
+    // (IP ~15 s, capacity ~30 s while the popover is open), so
+    // their counts are anti-glitch/debounce bounds, not precise durations.
     static let thermalRequiredSamples = 3
     static let memoryRequiredSamples = 15
     static let diskRequiredSamples = 3
@@ -820,7 +825,11 @@ struct AlertEngine {
         if let event = evaluateSmart(sample.smart, now: now) {
             events.append(event)
         }
-        if let event = evaluateNetwork(sample.network, now: now) {
+        if sample.networkLookupFailed {
+            networkPending = nil
+            networkPendingCount = 0
+        } else if let network = sample.network,
+                  let event = evaluateNetwork(network, now: now) {
             events.append(event)
         }
         return events
@@ -913,6 +922,11 @@ struct AlertEngine {
 
     private mutating func evaluateDisk(_ sample: AlertSample,
                                        now: Double) -> AlertEvent? {
+        if sample.diskLookupFailed {
+            disk.runLevel = 0
+            disk.consecutive = 0
+            return nil
+        }
         guard let percent = sample.diskUsedPercent,
               percent.isFinite else { return nil }
         if percent < Self.diskRearmPercent {
@@ -945,8 +959,9 @@ struct AlertEngine {
                           message: message)
     }
 
-    private mutating func evaluateSmart(_ smart: AlertSmartState?,
-                                        now: Double) -> AlertEvent? {
+    // Also called by a fresh off-cadence SMART-only page refresh.
+    mutating func evaluateSmart(_ smart: AlertSmartState?,
+                                now: Double) -> AlertEvent? {
         guard let smart else { return nil }
         guard let baseline = smartBaseline else {
             smartBaseline = smart
@@ -972,15 +987,8 @@ struct AlertEngine {
                           message: message)
     }
 
-    private mutating func evaluateNetwork(_ network: AlertNetworkState?,
+    private mutating func evaluateNetwork(_ network: AlertNetworkState,
                                           now: Double) -> AlertEvent? {
-        guard let network else {
-            // No fresh reading this tick: a pending change cannot
-            // accumulate stability across the gap.
-            networkPending = nil
-            networkPendingCount = 0
-            return nil
-        }
         guard let baseline = networkBaseline else {
             networkBaseline = network
             return nil

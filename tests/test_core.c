@@ -1199,6 +1199,28 @@ static void test_network_state(void) {
                   "counter reset") == 0);
 }
 
+static void test_status_refresh_due(void) {
+    MMStatusRefresh refresh = mm_status_refresh_due(false, false, true, 100, 100);
+    assert(!refresh.networkAttempted && !refresh.diskAttempted);
+
+    refresh = mm_status_refresh_due(true, false, false, 14.999, 29.999);
+    assert(!refresh.networkAttempted && !refresh.diskAttempted);
+    refresh = mm_status_refresh_due(true, false, false, 15, 29.999);
+    assert(refresh.networkAttempted && !refresh.diskAttempted);
+    refresh = mm_status_refresh_due(true, false, false, 1, 30);
+    assert(!refresh.networkAttempted && refresh.diskAttempted);
+    refresh = mm_status_refresh_due(true, false, true, 3.999, 1);
+    assert(!refresh.networkAttempted && !refresh.diskAttempted);
+    refresh = mm_status_refresh_due(true, false, true, 4, 1);
+    assert(refresh.networkAttempted && !refresh.diskAttempted);
+
+    // A scheduled background status read is not blocked by timer leeway.
+    refresh = mm_status_refresh_due(false, true, false, 14, 29.9);
+    assert(refresh.networkAttempted && refresh.diskAttempted);
+    refresh = mm_status_refresh_due(true, true, false, 0, 0);
+    assert(refresh.networkAttempted && refresh.diskAttempted);
+}
+
 int main(void) {
     test_energy_unit_scale();
     test_ioreport_channel_kind();
@@ -1208,6 +1230,7 @@ int main(void) {
     test_power_history_state();
     test_setup_retry_state();
     test_interface_type_cache();
+    test_status_refresh_due();
     test_history_push();
     test_formatters_and_labels();
     test_speed_test_throughput();

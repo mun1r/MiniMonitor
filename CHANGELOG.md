@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Reduce redundant sampling without lowering the 2 s CPU/GPU/memory/network
+  history cadence or changing temperature/power calculations. Reuse at
+  most one SystemConfiguration interface enumeration per network sample
+  (including failed enumerations), and read discovered temperature keys
+  before retrying discovery at launch.
+- Correct alert freshness: count actual IP and capacity refresh attempts,
+  distinguish skipped samples from failed reads, and preserve network
+  debounce across light ticks. Background status polling stays on the
+  light sensor cadence, with explicit capacity refresh despite timer
+  leeway. SMART is checked every ~5 min with Alerts enabled regardless
+  of popover page (internal 60 s throttle unchanged), independently of
+  live disk I/O. Ignore results from replaced timers. Add regression
+  coverage for refresh boundaries, skipped/failed observations and the
+  SMART-only sampler path.
+
 - Target alignment to macOS 27: switched CI runner in
   `.github/workflows/ci.yml` from `macos-26` to `xcode-27` (macOS 27 +
   Xcode 27 SDK, arm64) and aligned deployment target across `build.sh`,

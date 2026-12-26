@@ -142,7 +142,8 @@ int main(void) {
     sleep_ms(500);
 
     // Sample 2: full sample including disk volume, IP lookup, and CPU delta.
-    mm_monitor_sample_full(m, true, true, 0, &snap);
+    MMStatusRefresh refresh = mm_monitor_sample_full(m, true, true, 0, &snap);
+    assert(refresh.networkAttempted && refresh.diskAttempted);
     assert_snapshot_invariants(&snap);
     assert(snap.cpuHistoryCount == 2);
     assert(isfinite(snap.cpuHistory[1]) == snap.cpuAvailable);
@@ -155,9 +156,21 @@ int main(void) {
     mm_monitor_sample_network_warmup(m, &snap);
     assert_snapshot_invariants(&snap);
 
-    mm_monitor_sample_disk_detail(m, &snap);
+    assert(mm_monitor_sample_disk_detail(m, &snap));
     assert_snapshot_invariants(&snap);
     assert(snap.hasSmart || snap.smartUnavailableReason != MM_SMART_REASON_NOT_CHECKED);
+    int io_count = snap.diskIOHistoryCount;
+    assert(!mm_monitor_sample_smart(m, &snap)); // throttled even after failure
+    assert(snap.diskIOHistoryCount == io_count);
+
+    // The explicit background status tick is independent of full-mode
+    // throttles and advances the ordinary history exactly once.
+    int cpu_count = snap.cpuHistoryCount;
+    refresh = mm_monitor_sample_alerts(m, 0, &snap);
+    assert(refresh.networkAttempted && refresh.diskAttempted);
+    assert(snap.cpuHistoryCount == cpu_count + 1);
+    assert(snap.diskIOHistoryCount == io_count);
+    assert_snapshot_invariants(&snap);
 
     // Wake resets histories and invalidates baselines cleanly.
     mm_monitor_handle_wake(m);

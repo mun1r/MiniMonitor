@@ -6,6 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+MMStatusRefresh mm_status_refresh_due(bool full_mode, bool force_status,
+                                     bool missing_ipv4, double ip_age,
+                                     double disk_age) {
+    MMStatusRefresh refresh = {
+        force_status || (full_mode && ip_age >= (missing_ipv4 ? 4.0 : 15.0)),
+        force_status || (full_mode && disk_age >= 30.0)
+    };
+    return refresh;
+}
+
 double mm_clamp(double v, double lo, double hi) {
     if (isnan(v)) return lo;
     if (v < lo) return lo;
