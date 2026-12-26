@@ -250,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             guard let monitor = self.monitor else {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.isSleeping,
-                      self.popoverSession == session else { return }
+                          self.popoverSession == session else { return }
                     self.startTimer(interval: 2, leeway: 0.5,
                                     fullMode: self.isPopoverOpen)
                 }
@@ -281,8 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                                     networkFresh: open,
                                     diskFresh: open,
                                     smartFresh: false)
-                if self.isPopoverOpen, let dashboard = self.dashboard,
-                   self.popoverSession == session {
+                if self.isPopoverOpen, let dashboard = self.dashboard {
                     dashboard.update(with: snapshot)
                     self.resizePopoverToFit(resetStableHeight: true)
                     self.startTimer(interval: 2, leeway: 0.25, fullMode: true)
@@ -724,6 +723,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private func setAlertsEnabled(_ enabled: Bool) {
         alertsEnabled = enabled
         alertsSamplingFlag.value = enabled
+        // Reset the queue-owned cadence even if off/on happens between
+        // timer ticks. The first enabled tick requests status/SMART
+        // baselines, subject to the existing SMART attempt throttle.
+        samplerQueue.async { [weak self] in
+            self?.alertTickCount = 0
+        }
         UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey)
         // Enabling starts from silent SMART/network baselines; a
         // sustained thermal/memory/disk condition may still alert.
@@ -959,7 +964,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             self.includeDiskDetail.value = (page == .disk)
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
-            self.sampleAndRefresh(session: self.popoverSession, sample: { monitor in
+            self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
                 guard flag.value else { return nil }
                 var snap = MMMonitorSnapshot()
                 let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
