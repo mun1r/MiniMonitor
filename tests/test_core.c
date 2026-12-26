@@ -1,4 +1,4 @@
-#include "../SystemMonitor.h"
+#include "SystemMonitor.h"
 
 #ifdef NDEBUG
 #error "test_core.c must be compiled without NDEBUG; assert() would be a no-op"

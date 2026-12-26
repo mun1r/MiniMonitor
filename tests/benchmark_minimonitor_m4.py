@@ -501,6 +501,19 @@ def ensure_quit():
             raise RuntimeError("pgrep gagal: " + running.stderr.strip())
 
 
+def c_source_dir(tree):
+    sub = tree / "Sources/CMonitor"
+    return sub if (sub / "SystemMonitor.h").exists() else tree
+
+
+def find_pure_logic(tree):
+    for rel in ("Sources/MiniMonitor/Core/PureLogic.swift", "PureLogic.swift"):
+        path = tree / rel
+        if path.exists():
+            return path
+    return tree / "PureLogic.swift"
+
+
 def compile_helpers(work, trees, out, include_sensors, include_gpu=False):
     resource = work / "process_usage.c"
     resource.write_text(RESOURCE_C)
@@ -520,10 +533,11 @@ def compile_helpers(work, trees, out, include_sensors, include_gpu=False):
         source = work / "sensor_probe.c"
         source.write_text(PROBE_C)
         for version, tree in trees.items():
-            legacy = (tree / "MonitorThermal.c").exists()
-            sources = [tree / s for s in SOURCES if (tree / s).exists()]
+            c_dir = c_source_dir(tree)
+            legacy = (c_dir / "MonitorThermal.c").exists()
+            sources = [c_dir / s for s in SOURCES if (c_dir / s).exists()]
             defines = ["-DMM_BENCH_LEGACY_SENSORS=1"] if legacy else []
-            call(cmd + defines + ["-I", tree, source] + sources +
+            call(cmd + defines + ["-I", c_dir, source] + sources +
                  ["-framework", "CoreFoundation", "-framework", "IOKit",
                   "-framework", "SystemConfiguration", "-lm",
                   "-o", work / ("probe_" + version)], stdout=log, stderr=subprocess.STDOUT)
@@ -619,7 +633,7 @@ def alert_environment(token=None, delivery=False):
 
 
 def app_launch_args(tree, mode):
-    legacy = (tree / "MonitorThermal.c").exists()
+    legacy = (c_source_dir(tree) / "MonitorThermal.c").exists()
     if mode == "detailed" and not legacy:
         raise RuntimeError("Detailed menu bar mode was removed; compare compact instead.")
     args = [str(tree / "MiniMonitor.app/Contents/MacOS/MiniMonitor")]
@@ -1490,16 +1504,25 @@ def check_native(repo_path):
         for version, ref in (("before", BEFORE), ("after", AFTER)):
             scratch = work / ("alert-" + version)
             scratch.mkdir()
-            filenames = capture(["git", "-C", repo, "ls-tree", "--name-only", ref]).splitlines()
-            swift_files = [name for name in filenames if name.endswith(".swift")]
-            for name in swift_files + ["SystemMonitor.h"]:
-                content = subprocess.check_output(["git", "-C", str(repo), "show", f"{ref}:{name}"])
-                (scratch / name).write_bytes(content)
+            filenames = capture(["git", "-C", repo, "ls-tree", "-r", "--name-only", ref]).splitlines()
+            swift_files = [
+                p for p in filenames
+                if p.endswith(".swift") and not p.startswith("tests/")
+            ]
+            header = next(
+                p for p in filenames
+                if p == "SystemMonitor.h" or p.endswith("/SystemMonitor.h")
+            )
+            for rel in swift_files + [header]:
+                content = subprocess.check_output(["git", "-C", str(repo), "show", f"{ref}:{rel}"])
+                dest = scratch / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(content)
             alerts.install_overlay(scratch)
             call(["xcrun", "swiftc", "-typecheck", "-warnings-as-errors",
-                  "-target", "arm64-apple-macosx27.0", "-import-objc-header", "SystemMonitor.h",
+                  "-target", "arm64-apple-macosx27.0", "-import-objc-header", header,
                   *swift_files], cwd=scratch)
-            results = alerts.run_scenarios(scratch / "PureLogic.swift", work / ("oracle-" + version), version)
+            results = alerts.run_scenarios(find_pure_logic(scratch), work / ("oracle-" + version), version)
             failed = [r["scenario"] for r in results if not r["pass"]]
             if failed:
                 raise RuntimeError(f"Unexpected synthetic oracle result for {version}: {failed}")
@@ -1526,9 +1549,16 @@ def main():
             for version, ref in (("before", args.before), ("after", args.after)):
                 sha = capture(["git", "-C", repo, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}"])
                 refs[version] = sha
-                pure = work / (version + "_PureLogic.swift")
-                pure.write_bytes(subprocess.check_output(["git", "-C", str(repo), "show", f"{sha}:PureLogic.swift"]))
-                results.extend(alerts.run_scenarios(pure, work / ("oracle-" + version), version))
+                tree_files = capture(["git", "-C", repo, "ls-tree", "-r", "--name-only", sha]).splitlines()
+                vdir = work / version
+                vdir.mkdir()
+                for target in ("PureLogic.swift", "AlertEngine.swift"):
+                    rel = next((p for p in tree_files if p == target or p.endswith("/" + target)), None)
+                    if rel is not None:
+                        (vdir / target).write_bytes(
+                            subprocess.check_output(["git", "-C", str(repo), "show", f"{sha}:{rel}"])
+                        )
+                results.extend(alerts.run_scenarios(vdir / "PureLogic.swift", work / ("oracle-" + version), version))
         if refs["before"] == refs["after"]:
             raise RuntimeError("Before and after resolve to the same commit.")
         summary = alerts.summarize_scenarios(results)
@@ -1603,7 +1633,7 @@ def main():
                 call(["git","-C",repo,"worktree","add","--detach",tree,sha])
                 trees[version] = tree
                 if instrument_alerts:
-                    alert_checks.extend(alerts.run_scenarios(tree / "PureLogic.swift",
+                    alert_checks.extend(alerts.run_scenarios(find_pure_logic(tree),
                                                             work / ("oracle-" + version), version))
                     csv_file(out / "alert_synthetic_steps.csv", alert_checks)
                     csv_file(out / "alert_synthetic_summary.csv", alerts.summarize_scenarios(alert_checks))

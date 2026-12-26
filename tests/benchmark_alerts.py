@@ -156,12 +156,34 @@ def instrument(sources):
     return sources
 
 
+def _find_in_tree(tree, *candidates):
+    for rel in candidates:
+        path = tree / rel
+        if path.exists():
+            return path
+    return None
+
+
 def install_overlay(tree):
-    names = ["AppDelegate.swift", "AppDelegate+Actions.swift"]
-    sources = {name: (tree / name).read_text()
-               for name in names if (tree / name).exists()}
+    candidates = {
+        "AppDelegate.swift": (
+            "Sources/MiniMonitor/App/AppDelegate.swift",
+            "AppDelegate.swift",
+        ),
+        "AppDelegate+Actions.swift": (
+            "Sources/MiniMonitor/App/AppDelegate+Actions.swift",
+            "AppDelegate+Actions.swift",
+        ),
+    }
+    paths = {}
+    sources = {}
+    for name, rels in candidates.items():
+        path = _find_in_tree(tree, *rels)
+        if path is not None:
+            paths[name] = path
+            sources[name] = path.read_text()
     for name, text in instrument(sources).items():
-        (tree / name).write_text(text)
+        paths[name].write_text(text)
 
 
 def read_records(log, token, pid):
@@ -322,9 +344,9 @@ def self_test():
     assert verify_window(rows + [rec("popover", 11, **{**state, "popover_open": True})], 1, 20)["ui_verified"] == "no"
     assert verify_window(rows + [rec("sleep", 11, **{**state, "sleeping": True})], 1, 20)["ui_verified"] == "no"
     root = pathlib.Path(__file__).resolve().parent.parent
-    app_path = root / "AppDelegate.swift"
-    actions_path = root / "AppDelegate+Actions.swift"
-    if app_path.exists() and actions_path.exists():
+    app_path = _find_in_tree(root, "Sources/MiniMonitor/App/AppDelegate.swift", "AppDelegate.swift")
+    actions_path = _find_in_tree(root, "Sources/MiniMonitor/App/AppDelegate+Actions.swift", "AppDelegate+Actions.swift")
+    if app_path is not None and actions_path is not None:
         app_src = app_path.read_text()
         actions_src = actions_path.read_text()
         split = instrument({"AppDelegate.swift": app_src,
@@ -340,8 +362,8 @@ def self_test():
         )
         single = instrument({"AppDelegate.swift": combined})
         assert "mmBenchToken" in single["AppDelegate.swift"]
-    alert_engine = root / "AlertEngine.swift"
-    if alert_engine.exists():
+    alert_engine = _find_in_tree(root, "Sources/MiniMonitor/Core/AlertEngine.swift", "AlertEngine.swift")
+    if alert_engine is not None:
         assert "Startup disk is " in alert_engine.read_text(), (
             "AlertEngine.swift should use 'Startup disk is ' wording"
         )
