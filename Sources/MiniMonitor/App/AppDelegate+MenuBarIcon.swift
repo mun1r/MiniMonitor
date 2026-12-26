@@ -52,6 +52,7 @@ extension AppDelegate {
         }
         guard source.size.width > 0, source.size.height > 0 else { return nil }
 
+        let isTemplate = menuBarThermalIconIsTemplate(rawValue: thermalRawValue)
         let image = NSImage(size: base.size, flipped: false) { rect in
             let scale = min(rect.width / source.size.width, rect.height / source.size.height)
             let size = NSSize(width: source.size.width * scale,
@@ -62,13 +63,17 @@ extension AppDelegate {
             // Use the status button's appearance (not the app/popover's).
             appearance.performAsCurrentDrawingAppearance {
                 source.draw(in: fitted, from: .zero, operation: .sourceOver, fraction: 1.0)
-                Theme.menuBarThermalIndicatorColor(rawValue: thermalRawValue,
-                                                    increasedContrast: increasedContrast).setFill()
+                if isTemplate {
+                    NSColor.black.setFill()
+                } else {
+                    Theme.menuBarThermalIndicatorColor(rawValue: thermalRawValue,
+                                                       increasedContrast: increasedContrast).setFill()
+                }
                 rect.fill(using: .sourceIn)
             }
             return true
         }
-        image.isTemplate = false
+        image.isTemplate = isTemplate
         return image
     }
 
@@ -96,10 +101,15 @@ extension AppDelegate {
         } else {
             // Last-resort vector drawing stays icon-only. If color alone
             // is insufficient, distinct closed outlines remain identifiable.
+            let isTemplate = menuBarThermalIconIsTemplate(rawValue: rawValue)
             let fallback = NSImage(size: NSSize(width: 18, height: 14), flipped: false) { rect in
                 appearance.performAsCurrentDrawingAppearance {
-                    Theme.menuBarThermalIndicatorColor(rawValue: rawValue,
-                                                        increasedContrast: contrast).setStroke()
+                    if isTemplate {
+                        NSColor.black.setStroke()
+                    } else {
+                        Theme.menuBarThermalIndicatorColor(rawValue: rawValue,
+                                                           increasedContrast: contrast).setStroke()
+                    }
                     let path = NSBezierPath()
                     path.lineWidth = 1.5
                     path.lineCapStyle = .round
@@ -133,6 +143,7 @@ extension AppDelegate {
                 }
                 return true
             }
+            fallback.isTemplate = isTemplate
             button.title = ""
             button.imagePosition = .imageOnly
             button.image = fallback

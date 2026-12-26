@@ -1066,8 +1066,11 @@ static void test_top_mem_processes_insert(void) {
     assert(count == 3);
     assert(list[0].pid == 400 && strcmp(list[0].name, "swiftc") == 0);
     assert(list[0].footprintBytes == 1500000000ULL);
+    assert(list[0].processCount == 1);
     assert(list[1].pid == 100 && strcmp(list[1].name, "WindowServer") == 0);
+    assert(list[1].processCount == 1);
     assert(list[2].pid == 150 && strcmp(list[2].name, "clang") == 0);
+    assert(list[2].processCount == 1);
 
     // Names longer than the kernel's 31-char pbi_name fit untruncated.
     mm_top_mem_processes_insert(list, &count, 3, 500,
@@ -1076,6 +1079,80 @@ static void test_top_mem_processes_insert(void) {
     assert(count == 3);
     assert(list[0].pid == 500 &&
            strcmp(list[0].name, "Microsoft Edge Helper (Renderer)") == 0);
+    assert(list[0].processCount == 1);
+
+    // Group insertion preserves processCount and clamps <1 to 1.
+    mm_top_mem_processes_insert_group(list, &count, 3, 600,
+                                      "Microsoft Edge", 3000000000ULL, 10);
+    assert(list[0].pid == 600 && list[0].processCount == 10);
+    mm_top_mem_processes_insert_group(list, &count, 3, 700,
+                                      "Xcode", 4000000000ULL, 0);
+    assert(list[0].pid == 700 && list[0].processCount == 1);
+}
+
+static void test_process_group_name(void) {
+    char out[64];
+
+    // Outermost .app bundle wins over nested helper .app bundles.
+    mm_process_group_name(
+        "/Applications/Microsoft Edge.app/Contents/Frameworks/Microsoft Edge Framework.framework/Versions/130/Helpers/Microsoft Edge Helper (Renderer).app/Contents/MacOS/Microsoft Edge Helper (Renderer)",
+        "fallback", out, sizeof(out));
+    assert(strcmp(out, "Microsoft Edge") == 0);
+
+    // Direct app binary.
+    mm_process_group_name("/System/Applications/Safari.app/Contents/MacOS/Safari",
+                          NULL, out, sizeof(out));
+    assert(strcmp(out, "Safari") == 0);
+
+    // Non-.app path prefers fallback_name, otherwise basename.
+    mm_process_group_name("/usr/libexec/logd", "logd-custom", out, sizeof(out));
+    assert(strcmp(out, "logd-custom") == 0);
+    mm_process_group_name("/usr/libexec/logd", NULL, out, sizeof(out));
+    assert(strcmp(out, "logd") == 0);
+    mm_process_group_name("/usr/local/bin/tool///", "", out, sizeof(out));
+    assert(strcmp(out, "tool") == 0);
+
+    // Leading ".app" with empty app name is skipped, falling back safely.
+    mm_process_group_name("/tmp/.app/bin/worker", NULL, out, sizeof(out));
+    assert(strcmp(out, "worker") == 0);
+
+    // NULL / empty paths handled safely.
+    mm_process_group_name(NULL, "WindowServer", out, sizeof(out));
+    assert(strcmp(out, "WindowServer") == 0);
+    mm_process_group_name(NULL, NULL, out, sizeof(out));
+    assert(out[0] == '\0');
+    mm_process_group_name("/Applications/Safari.app/Contents/MacOS/Safari",
+                          NULL, NULL, 0);
+}
+
+static void test_top_mem_groups_add(void) {
+    MMTopMemProcess groups[2];
+    int count = 0;
+
+    // Invalid/empty/zero-byte entries ignored.
+    mm_top_mem_groups_add(groups, &count, 2, 0, "Safari", 1024);
+    mm_top_mem_groups_add(groups, &count, 2, 1, "", 1024);
+    mm_top_mem_groups_add(groups, &count, 2, 1, "Safari", 0);
+    assert(count == 0);
+
+    // Aggregates footprint, increments processCount, keeps minimum PID.
+    mm_top_mem_groups_add(groups, &count, 2, 300, "Microsoft Edge", 500ULL);
+    mm_top_mem_groups_add(groups, &count, 2, 150, "Microsoft Edge", 700ULL);
+    mm_top_mem_groups_add(groups, &count, 2, 200, "Safari", UINT64_MAX - 10ULL);
+    mm_top_mem_groups_add(groups, &count, 2, 250, "Safari", 100ULL); // saturates
+    // Full group table ignores new distinct groups while still aggregating existing.
+    mm_top_mem_groups_add(groups, &count, 2, 400, "Terminal", 999ULL);
+    mm_top_mem_groups_add(groups, &count, 2, 180, "Microsoft Edge", 300ULL);
+
+    assert(count == 2);
+    assert(strcmp(groups[0].name, "Microsoft Edge") == 0);
+    assert(groups[0].pid == 150);
+    assert(groups[0].footprintBytes == 1500ULL);
+    assert(groups[0].processCount == 3);
+    assert(strcmp(groups[1].name, "Safari") == 0);
+    assert(groups[1].pid == 200);
+    assert(groups[1].footprintBytes == UINT64_MAX);
+    assert(groups[1].processCount == 2);
 }
 
 static void test_smc_decode_value(void) {
@@ -1315,6 +1392,8 @@ int main(void) {
     test_top_processes_cadence_and_identity();
     test_top_processes_insert();
     test_top_mem_processes_insert();
+    test_process_group_name();
+    test_top_mem_groups_add();
     test_smc_decode_value();
     test_ioreport_component_validation();
     test_network_state();

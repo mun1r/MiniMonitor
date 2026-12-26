@@ -35,7 +35,7 @@ final class MemoryProcessesDetailView: NSView {
         }
         rows = builtRows
 
-        let footnote = makeLabel("User processes \u{00B7} physical footprint",
+        let footnote = makeLabel("Grouped by app \u{00B7} physical footprint",
                                  font: .systemFont(ofSize: 10.5),
                                  color: Theme.tertiaryText)
 
@@ -74,7 +74,7 @@ final class MemoryProcessesDetailView: NSView {
             for (idx, entry) in rows.enumerated() {
                 if idx < procs.count {
                     let proc = procs[idx]
-                    entry.name.setText(proc.name)
+                    entry.name.setText(memoryProcessGroupTitle(name: proc.name, processCount: proc.processCount))
                     entry.value.setText(memoryAmountText(Double(proc.footprintBytes) / 1_073_741_824.0))
                     entry.row.isHidden = false
                 } else {

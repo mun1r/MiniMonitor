@@ -446,6 +446,47 @@ func thermalIconSymbolName(rawValue: Int, differentiateWithoutColor: Bool) -> St
     }
 }
 
+/// Keep the menu bar icon monochrome (template) when Nominal so it stays
+/// non-intrusive; tint only when thermal state rises above Nominal.
+func menuBarThermalIconIsTemplate(rawValue: Int) -> Bool {
+    thermalIconLevel(rawValue: rawValue) == .nominal
+}
+
+enum CPUCoreCluster: Equatable {
+    case efficiency
+    case performance
+}
+
+struct CPUCoreClusterLayout: Equatable {
+    let orderedIndices: [Int]
+    let efficiencyCount: Int
+    let performanceCount: Int
+}
+
+/// Group logical core indices with efficiency cores first (ascending),
+/// then performance cores (ascending). Returns nil unless hardware-reported
+/// cluster metadata matches totalCores and contains both E and P clusters.
+func cpuCoreClusterLayout(clusters: [CPUCoreCluster], totalCores: Int) -> CPUCoreClusterLayout? {
+    guard totalCores > 0, clusters.count == totalCores else { return nil }
+    var efficiency: [Int] = []
+    var performance: [Int] = []
+    for (index, cluster) in clusters.enumerated() {
+        switch cluster {
+        case .efficiency: efficiency.append(index)
+        case .performance: performance.append(index)
+        }
+    }
+    guard !efficiency.isEmpty, !performance.isEmpty else { return nil }
+    return CPUCoreClusterLayout(
+        orderedIndices: efficiency + performance,
+        efficiencyCount: efficiency.count,
+        performanceCount: performance.count)
+}
+
+func memoryProcessGroupTitle(name: String, processCount: Int32) -> String {
+    processCount > 1 ? "\(name) (\(processCount))" : name
+}
+
 
 // MARK: - One-line overview row text
 //

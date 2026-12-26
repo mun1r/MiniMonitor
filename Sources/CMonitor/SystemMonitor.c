@@ -817,9 +817,17 @@ void mm_monitor_sample_memory_processes(MMSystemMonitor *m, bool force,
             ? capacity * 2 : MM_PROC_PID_LIMIT;
     }
 
-    MMTopMemProcess top[MM_MAX_TOP_MEM_PROCESSES];
-    memset(top, 0, sizeof(top));
-    int top_count = 0;
+    MMTopMemProcess *groups = (MMTopMemProcess *)calloc((size_t)num_pids, sizeof(*groups));
+    if (!groups) {
+        free(pids);
+        m->snap.topMemProcessesAvailable = false;
+        m->snap.topMemProcessCount = 0;
+        if (out_snap) *out_snap = m->snap;
+        return;
+    }
+    int group_count = 0;
+    char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+    char group_name[sizeof(groups[0].name)];
 
     for (int i = 0; i < num_pids; i++) {
         pid_t pid = pids[i];
@@ -831,20 +839,30 @@ void mm_monitor_sample_memory_processes(MMSystemMonitor *m, bool force,
         }
         uint64_t fp = ri.ri_phys_footprint;
         if (fp == 0) continue;
-        if (top_count == MM_MAX_TOP_MEM_PROCESSES &&
-            (fp < top[top_count - 1].footprintBytes ||
-             (fp == top[top_count - 1].footprintBytes &&
-              (int32_t)pid > top[top_count - 1].pid))) {
-            continue;
+
+        pathbuf[0] = '\0';
+        int pathlen = proc_pidpath(pid, pathbuf, sizeof(pathbuf));
+        mm_process_group_name(pathlen > 0 ? pathbuf : NULL, NULL,
+                              group_name, sizeof(group_name));
+        if (group_name[0] == '\0') {
+            mm_resolve_process_name((int32_t)pid, group_name, sizeof(group_name));
         }
-        mm_top_mem_processes_insert(top, &top_count, MM_MAX_TOP_MEM_PROCESSES,
-                                    (int32_t)pid, "?", fp);
+        mm_top_mem_groups_add(groups, &group_count, num_pids,
+                              (int32_t)pid, group_name, fp);
     }
     free(pids);
 
-    for (int i = 0; i < top_count; i++) {
-        mm_resolve_process_name(top[i].pid, top[i].name, sizeof(top[i].name));
+    MMTopMemProcess top[MM_MAX_TOP_MEM_PROCESSES];
+    memset(top, 0, sizeof(top));
+    int top_count = 0;
+    for (int i = 0; i < group_count; i++) {
+        mm_top_mem_processes_insert_group(top, &top_count, MM_MAX_TOP_MEM_PROCESSES,
+                                          groups[i].pid, groups[i].name,
+                                          groups[i].footprintBytes,
+                                          groups[i].processCount);
     }
+    free(groups);
+
     m->snap.topMemProcessesAvailable = true;
     m->snap.topMemProcessCount = top_count;
     memset(m->snap.topMemProcesses, 0, sizeof(m->snap.topMemProcesses));

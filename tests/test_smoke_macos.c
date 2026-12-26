@@ -241,6 +241,7 @@ int main(void) {
             assert_nul_terminated(snap.topMemProcesses[i].name,
                                   sizeof(snap.topMemProcesses[i].name));
             assert(snap.topMemProcesses[i].footprintBytes > 0);
+            assert(snap.topMemProcesses[i].processCount >= 1);
         }
     }
 

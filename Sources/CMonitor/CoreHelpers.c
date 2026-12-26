@@ -277,9 +277,98 @@ void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
     *count = new_count;
 }
 
-void mm_top_mem_processes_insert(MMTopMemProcess *list, int *count,
-                                 int max_count, int32_t pid, const char *name,
-                                 uint64_t footprint_bytes) {
+static void mm_copy_bounded(char *out, size_t out_cap, const char *src, size_t src_len) {
+    if (!out || out_cap == 0) return;
+    size_t n = src_len < out_cap - 1 ? src_len : out_cap - 1;
+    if (n > 0) memcpy(out, src, n);
+    out[n] = '\0';
+}
+
+void mm_process_group_name(const char *exec_path, const char *fallback_name,
+                           char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return;
+    out[0] = '\0';
+
+    if (exec_path && exec_path[0] != '\0') {
+        const char *p = exec_path;
+        while (*p != '\0') {
+            while (*p == '/') p++;
+            if (*p == '\0') break;
+            const char *start = p;
+            while (*p != '\0' && *p != '/') p++;
+            size_t len = (size_t)(p - start);
+            if (len > 4 && memcmp(start + len - 4, ".app", 4) == 0) {
+                mm_copy_bounded(out, out_cap, start, len - 4);
+                return;
+            }
+        }
+    }
+
+    if (fallback_name && fallback_name[0] != '\0') {
+        mm_copy_bounded(out, out_cap, fallback_name, strlen(fallback_name));
+        return;
+    }
+
+    if (exec_path && exec_path[0] != '\0') {
+        const char *end = exec_path + strlen(exec_path);
+        while (end > exec_path && *(end - 1) == '/') end--;
+        const char *start = end;
+        while (start > exec_path && *(start - 1) != '/') start--;
+        if (end > start) {
+            mm_copy_bounded(out, out_cap, start, (size_t)(end - start));
+        }
+    }
+}
+
+void mm_top_mem_groups_add(MMTopMemProcess *groups, int *count, int max_groups,
+                           int32_t pid, const char *group_name,
+                           uint64_t footprint_bytes) {
+    if (!groups || !count || max_groups <= 0 || pid <= 0 || !group_name ||
+        group_name[0] == '\0' || footprint_bytes == 0) {
+        return;
+    }
+
+    char bounded[sizeof(groups[0].name)];
+    mm_copy_bounded(bounded, sizeof(bounded), group_name, strlen(group_name));
+
+    int n = *count;
+    if (n < 0) n = 0;
+    if (n > max_groups) n = max_groups;
+
+    for (int i = 0; i < n; i++) {
+        if (strcmp(groups[i].name, bounded) == 0) {
+            if (groups[i].footprintBytes > UINT64_MAX - footprint_bytes) {
+                groups[i].footprintBytes = UINT64_MAX;
+            } else {
+                groups[i].footprintBytes += footprint_bytes;
+            }
+            if (groups[i].processCount < INT32_MAX) {
+                groups[i].processCount += 1;
+            }
+            if (pid < groups[i].pid) {
+                groups[i].pid = pid;
+            }
+            *count = n;
+            return;
+        }
+    }
+
+    if (n >= max_groups) {
+        *count = n;
+        return;
+    }
+    groups[n].pid = pid;
+    memcpy(groups[n].name, bounded, sizeof(groups[n].name));
+    groups[n].footprintBytes = footprint_bytes;
+    groups[n].processCount = 1;
+    *count = n + 1;
+}
+
+void mm_top_mem_processes_insert_group(MMTopMemProcess *list, int *count,
+                                       int max_count, int32_t pid,
+                                       const char *name,
+                                       uint64_t footprint_bytes,
+                                       int32_t process_count) {
     if (!list || !count || max_count <= 0 || pid <= 0 || !name ||
         name[0] == '\0' || footprint_bytes == 0) {
         return;
@@ -307,7 +396,15 @@ void mm_top_mem_processes_insert(MMTopMemProcess *list, int *count,
     strncpy(list[pos].name, name, sizeof(list[pos].name) - 1);
     list[pos].name[sizeof(list[pos].name) - 1] = '\0';
     list[pos].footprintBytes = footprint_bytes;
+    list[pos].processCount = process_count < 1 ? 1 : process_count;
     *count = new_count;
+}
+
+void mm_top_mem_processes_insert(MMTopMemProcess *list, int *count,
+                                 int max_count, int32_t pid, const char *name,
+                                 uint64_t footprint_bytes) {
+    mm_top_mem_processes_insert_group(list, count, max_count, pid, name,
+                                      footprint_bytes, 1);
 }
 
 static int mm_hex_digit(char c) {

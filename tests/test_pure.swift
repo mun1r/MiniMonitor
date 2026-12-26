@@ -391,6 +391,40 @@ enum PureTests {
             thermalIconSymbolName(rawValue: $0, differentiateWithoutColor: true)
         }).count == thermalStates.count, "color-independent thermal silhouettes are distinct")
 
+        // Conditional thermal indicator: monochrome template only when Nominal.
+        check(menuBarThermalIconIsTemplate(rawValue: 0),
+              "nominal thermal icon uses monochrome template")
+        for nonNominal in [1, 2, 3, -1, 99] {
+            check(!menuBarThermalIconIsTemplate(rawValue: nonNominal),
+                  "non-nominal thermal icon (\(nonNominal)) is not template")
+        }
+
+        // E/P core cluster layout: E-cores first, P-cores second, nil on mismatch/single cluster.
+        let m4Layout = cpuCoreClusterLayout(
+            clusters: [.performance, .efficiency, .performance, .efficiency,
+                       .efficiency, .efficiency, .efficiency, .efficiency,
+                       .performance, .performance],
+            totalCores: 10)
+        check(m4Layout == CPUCoreClusterLayout(
+                orderedIndices: [1, 3, 4, 5, 6, 7, 0, 2, 8, 9],
+                efficiencyCount: 6,
+                performanceCount: 4),
+              "M4 cluster layout groups E then P ascending")
+        check(cpuCoreClusterLayout(clusters: [.efficiency, .efficiency], totalCores: 2) == nil,
+              "single cluster returns nil")
+        check(cpuCoreClusterLayout(clusters: [.efficiency, .performance], totalCores: 4) == nil,
+              "cluster count mismatch returns nil")
+        check(cpuCoreClusterLayout(clusters: [], totalCores: 0) == nil,
+              "empty cluster layout returns nil")
+
+        // Memory process group title formatting.
+        check(memoryProcessGroupTitle(name: "Microsoft Edge", processCount: 10)
+              == "Microsoft Edge (10)", "multi-process memory group title")
+        check(memoryProcessGroupTitle(name: "WindowServer", processCount: 1)
+              == "WindowServer", "single-process memory group title")
+        check(memoryProcessGroupTitle(name: "Finder", processCount: 0)
+              == "Finder", "zero-count memory group title omits suffix")
+
         let pageSelection = AtomicFlag()
         let initialFlag = pageSelection.state
         pageSelection.value = true
