@@ -27,7 +27,7 @@ final class SparklineView: NSView {
     var autoScale = false {
         didSet { if autoScale != oldValue { needsDisplay = true } }
     }
-    var autoScaleFloor = 10_240.0 {
+    var autoScaleFloor = 10_000.0 {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
     var spanLabel: String? = "2m" {
@@ -413,7 +413,7 @@ final class DualSparklineView: NSView {
     var secondaryColor: NSColor = Theme.good {
         didSet { if secondaryColor !== oldValue { needsDisplay = true } }
     }
-    var autoScaleFloor: Double = 20_480.0 {
+    var autoScaleFloor: Double = 20_000.0 {
         didSet { if autoScaleFloor != oldValue { needsDisplay = true } }
     }
     var primaryLabel = "Down" {

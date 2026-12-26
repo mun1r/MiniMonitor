@@ -495,7 +495,7 @@ enum PureTests {
             alertSample(diskPercent: 91, diskFreeGB: 22.5), now: 60)
         check(diskEvents.count == 1
               && diskEvents.first?.category == .diskFull
-              && diskEvents.first?.message.contains("91%") == true,
+              && diskEvents.first?.message == "Startup disk is 91% full. 22.5 GB available.",
               "disk fires at 91 percent after 3 fresh samples")
         // Hysteresis: 87% is inside the band, so returning to 91%
         // after the cooldown still does not refire...

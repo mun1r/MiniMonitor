@@ -39,7 +39,8 @@ from datetime import datetime, timezone
 BEFORE = "48760709b636e5df69c4519970054f7b0a0e94f5"
 AFTER = "HEAD"
 SOURCES = ("SystemMonitor.c", "MonitorThermal.c", "MonitorPower.c",
-           "MonitorDisk.c", "MonitorNetwork.c", "CoreHelpers.c")
+           "MonitorDisk.c", "MonitorNetwork.c", "CoreHelpers.c",
+           "CounterState.c", "FormatHelpers.c", "PowerHelpers.c")
 MIB = 1024 * 1024
 RESOURCE_C = r"""
 #include <libproc.h>
@@ -1546,7 +1547,7 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupted)
     if platform.system() != "Darwin" or platform.machine() != "arm64":
-        raise RuntimeError("Run natively on Apple Silicon macOS, not Linux or Rosetta.")
+        raise RuntimeError("Run natively on Apple silicon macOS, not Linux or Rosetta.")
     if os.geteuid() == 0:
         raise RuntimeError("Run as normal GUI user, not root/sudo.")
     macos = capture(["sw_vers", "-productVersion"])

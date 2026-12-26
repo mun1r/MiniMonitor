@@ -2,177 +2,6 @@ import AppKit
 
 // MARK: - 2. Network detail view (Dual ↓/↑ chart, session totals, IPs, Speed test)
 
-/// IPv4 address with a static copy affordance: a small
-/// `doc.on.doc` glyph and a faint resting background, drawn once
-/// and never changed by hover. Khan reported that hovering the
-/// address switched window focus even after hover tracking was
-/// removed from the previous focusable control, so this view is
-/// deliberately NOT a `PressableView` and NOT focusable: it
-/// refuses first responder, installs no tracking area or cursor
-/// rect, handles no keys, and carries no tooltip. Interaction is
-/// the original main-line basis — a click gesture on a
-/// non-focusable view — plus one accessibility button with
-/// VoiceOver press. The trade-off is Tab + Space/Return: a
-/// keyboard-focusable address is exactly what had to go, so
-/// keyboard-only copy is no longer offered; VoiceOver press
-/// remains. With no address the glyph/background disappear and
-/// the text is static, so a placeholder can never be copied.
-final class CopyIPControl: NSView {
-    let label: NSTextField
-    var onPress: (() -> Void)?
-    private(set) var isCopyEnabled = false
-
-    private let iconView: NSImageView
-    private var feedbackMinLabelWidth: NSLayoutConstraint?
-
-    override init(frame frameRect: NSRect) {
-        label = makeLabel(
-            "-",
-            font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
-        label.alignment = .left
-        iconView = NSImageView()
-        iconView.contentTintColor = Theme.secondaryText
-        super.init(frame: frameRect)
-        translatesAutoresizingMaskIntoConstraints = false
-        wantsLayer = true
-        layer?.cornerRadius = Theme.pillCornerRadius
-        focusRingType = .none
-        label.translatesAutoresizingMaskIntoConstraints = false
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let stack = makeStack([label, spacer, iconView], orientation: .horizontal,
-                              alignment: .centerY, spacing: 6)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        // Padding and the glyph's 12pt slot are constant whether
-        // or not an address is available, so the row never shifts
-        // or shrinks when an address appears or disappears; only
-        // the glyph image and background come and go.
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor,
-                                           constant: 8),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor,
-                                            constant: -8),
-            stack.topAnchor.constraint(equalTo: topAnchor,
-                                       constant: 4.5),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor,
-                                          constant: -4.5),
-            iconView.widthAnchor.constraint(equalToConstant: 12),
-            iconView.heightAnchor.constraint(equalToConstant: 12),
-        ])
-        addGestureRecognizer(
-            NSClickGestureRecognizer(target: self, action: #selector(handleClick)))
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        label.setAccessibilityElement(false)
-        iconView.setAccessibilityElement(false)
-        setAccessibilityChildren([])
-        updateBackground()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    /// Never in the key-view loop: hover or click must not move
-    /// first responder, and Tab skips the address entirely.
-    override var acceptsFirstResponder: Bool { false }
-
-    /// The whole row is the click target; the label and glyph
-    /// never take the hit themselves.
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        bounds.contains(convert(point, from: superview)) ? self : nil
-    }
-
-    func setCopyEnabled(_ enabled: Bool) {
-        guard enabled != isCopyEnabled else { return }
-        isCopyEnabled = enabled
-        iconView.image = enabled
-            ? Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
-            : nil
-        iconView.contentTintColor = Theme.secondaryText
-        setAccessibilityRole(enabled ? .button : .staticText)
-        updateBackground()
-    }
-
-    @objc private func handleClick() {
-        guard isCopyEnabled, !isHiddenOrHasHiddenAncestor else { return }
-        onPress?()
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard isCopyEnabled, !isHiddenOrHasHiddenAncestor, let onPress else {
-            return false
-        }
-        onPress()
-        return true
-    }
-
-    /// Feedback swaps the glyph (checkmark / warning triangle,
-    /// tinted to match) and holds the label at least as wide as
-    /// the address text it replaced, so the pill does not jump
-    /// narrower for the feedback second. Still fully static:
-    /// nothing here responds to mouse movement.
-    func showFeedback(text: String, color: NSColor, iconName: String) {
-        let heldWidth = max(label.bounds.width,
-                            feedbackMinLabelWidth?.constant ?? 0)
-        if heldWidth > 0 {
-            if let feedbackMinLabelWidth {
-                feedbackMinLabelWidth.constant = heldWidth
-            } else {
-                let constraint = label.widthAnchor.constraint(
-                    greaterThanOrEqualToConstant: heldWidth)
-                constraint.isActive = true
-                feedbackMinLabelWidth = constraint
-            }
-        }
-        iconView.image = Symbol.image(name: iconName, size: 10,
-                                      weight: .medium)
-        iconView.contentTintColor = color
-        label.setText(text)
-        label.setColor(color)
-    }
-
-    func clearFeedback(displayText: String) {
-        feedbackMinLabelWidth?.isActive = false
-        feedbackMinLabelWidth = nil
-        iconView.image = isCopyEnabled
-            ? Symbol.image(name: "doc.on.doc", size: 10, weight: .medium)
-            : nil
-        iconView.contentTintColor = Theme.secondaryText
-        label.setText(displayText)
-        label.setColor(isCopyEnabled ? .labelColor : Theme.secondaryText)
-    }
-
-    /// Increase Contrast toggled while Network is open: the
-    /// background is a cgColor snapshot, so re-resolve it (and
-    /// the glyph tint) like the other controls' refresh path.
-    func refreshAccessibilityDisplay() {
-        updateBackground()
-        iconView.needsDisplay = true
-        needsDisplay = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateBackground()
-    }
-
-    /// Static resting background only — no hover or pressed
-    /// state exists, so nothing here runs on mouse movement.
-    private func updateBackground() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let alpha = Theme.contrastAlpha(normal: Theme.pillRestingAlpha,
-                                            increased: 0.13)
-            layer?.backgroundColor = isCopyEnabled
-                ? NSColor.labelColor.withAlphaComponent(alpha).cgColor
-                : NSColor.clear.cgColor
-        }
-    }
-}
-
 final class NetworkDetailView: NSView {
     /// Fired when the speed-test row's height may have changed (the
     /// result label grows to two lines) so the popover can refit.
@@ -190,7 +19,7 @@ final class NetworkDetailView: NSView {
     private enum SpeedPhase {
         case idle
         case running
-        case cancelling
+        case canceling
     }
 
     // External timeout for the whole child (config fetch included). A
@@ -203,7 +32,7 @@ final class NetworkDetailView: NSView {
 
     // The single in-flight run, shared across popover sessions: closing
     // the popover cancels the test, and reopening before the child has
-    // exited adopts the cancelling run instead of starting a second
+    // exited adopts the canceling run instead of starting a second
     // concurrent test.
     private static let activeRunLock = NSLock()
     private static var storedActiveRun: NetworkQualityRun?
@@ -222,7 +51,7 @@ final class NetworkDetailView: NSView {
 
     /// Cancel any in-flight test (popover close, sleep). The child is
     /// terminated and reaped by the run's own lifecycle; a reopened
-    /// popover adopts it in the cancelling state until it exits.
+    /// popover adopts it in the canceling state until it exits.
     static func cancelActiveSpeedTest() {
         activeRun?.requestStop(.closed)
     }
@@ -239,7 +68,7 @@ final class NetworkDetailView: NSView {
     /// Last successful result, retained in memory across popover
     /// sessions (never UserDefaults) so reopening Network still shows
     /// it, labeled with its age. Expires after one hour; a later
-    /// cancelled/failed run never replaces it.
+    /// canceled/failed run never replaces it.
     private struct RetainedSpeedResult {
         let summary: String
         let interfaceLabel: String
@@ -277,7 +106,7 @@ final class NetworkDetailView: NSView {
     private var speedTimeoutWorkItem: DispatchWorkItem?
     /// True while the idle label is showing the retained result (with
     /// age), as opposed to a just-finished result in this session.
-    /// `speedIdlePrefix` preserves a cancelled/failed state line above
+    /// `speedIdlePrefix` preserves a canceled/failed state line above
     /// the retained result while its age label refreshes.
     private var showingRetainedSpeedResult = false
     private var speedIdlePrefix: String?
@@ -302,17 +131,17 @@ final class NetworkDetailView: NSView {
         dualChart = DualSparklineView()
         dualChart.primaryColor = Theme.cpu
         dualChart.secondaryColor = Theme.good
-        dualChart.autoScaleFloor = 20_480.0
+        dualChart.autoScaleFloor = 20_000.0
         dualChart.accessibilityBaseLabel = "Network throughput history"
 
-        let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "N/A", width: width)
+        let (sessionRow, sessLbl) = makeKeyValueRow(key: "This Session", value: "N/A", width: width)
         sessionLabel = sessLbl
 
         ipEthControl = CopyIPControl()
         ipWifiControl = CopyIPControl()
 
         speedButton = HoverButton(
-            title: "Speed test",
+            title: "Speed Test",
             image: Symbol.image(name: "gauge.with.dots.needle.67percent", size: 12, weight: .medium) ?? NSImage(),
             target: nil,
             action: nil)
@@ -331,7 +160,7 @@ final class NetworkDetailView: NSView {
                                      color: Theme.secondaryText)
         speedResultLabel.alignment = .right
         // Two lines: throughput, then the tested interface (or the
-        // previous result after a cancelled/failed run).
+        // previous result after a canceled/failed run).
         speedResultLabel.maximumNumberOfLines = 2
         speedResultLabel.lineBreakMode = .byTruncatingTail
         speedResultLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -382,7 +211,7 @@ final class NetworkDetailView: NSView {
         stack.pinToEdges(of: self)
 
         // Reopening Network adopts a still-exiting run immediately
-        // (closing the popover cancelled it) instead of showing an
+        // (closing the popover canceled it) instead of showing an
         // idle Speed test button that would only adopt on click.
         // Otherwise a retained result is shown with its age.
         if let active = Self.activeRun {
@@ -525,7 +354,7 @@ final class NetworkDetailView: NSView {
             control.setAccessibilityLabelIfChanged(
                 "Copy \(interfaceName) IPv4 address")
             control.setAccessibilityHelpIfChanged(
-                "Copies \(ip) to the clipboard")
+                "Copies \(ip) to the Clipboard")
             if !showingFeedback {
                 control.setAccessibilityValueIfChanged(ip)
             }
@@ -608,7 +437,7 @@ final class NetworkDetailView: NSView {
         switch speedPhase {
         case .running:
             cancelSpeedTest(reason: .user)
-        case .cancelling:
+        case .canceling:
             // The child has not exited yet; starting another test now
             // would run two tests concurrently.
             return
@@ -665,14 +494,14 @@ final class NetworkDetailView: NSView {
         speedGeneration += 1
         let generation = speedGeneration
         speedRun = run
-        speedPhase = run.currentStopReason == nil ? .running : .cancelling
+        speedPhase = run.currentStopReason == nil ? .running : .canceling
         showingRetainedSpeedResult = false
         speedIdlePrefix = nil
         speedIdleDetail = nil
         registerSpeedHandlers(run: run, generation: generation)
         renderSpeedButton()
         setSpeedMessage(messageWithLast(speedPhase == .running
-                                        ? "Testing…" : "Cancelling…"))
+                                        ? "Testing…" : "Canceling…"))
         if speedPhase == .running {
             scheduleSpeedTimeout(run: run, generation: generation)
         }
@@ -717,12 +546,12 @@ final class NetworkDetailView: NSView {
 
     private func cancelSpeedTest(reason: NetworkQualityRun.StopReason) {
         guard speedPhase == .running, let run = speedRun else { return }
-        speedPhase = .cancelling
+        speedPhase = .canceling
         speedTimeoutWorkItem?.cancel()
         speedTimeoutWorkItem = nil
         renderSpeedButton()
         setSpeedMessage(messageWithLast(reason == .timeout
-                                        ? "Timed out · stopping…" : "Cancelling…"))
+                                        ? "Timed out · stopping…" : "Canceling…"))
         run.requestStop(reason)
     }
 
@@ -730,12 +559,12 @@ final class NetworkDetailView: NSView {
                                         reason: NetworkQualityRun.StopReason) {
         guard speedRun === run, speedGeneration == generation,
               speedPhase != .idle else { return }
-        speedPhase = .cancelling
+        speedPhase = .canceling
         speedTimeoutWorkItem?.cancel()
         speedTimeoutWorkItem = nil
         renderSpeedButton()
         setSpeedMessage(messageWithLast(reason == .timeout
-                                        ? "Timed out · stopping…" : "Cancelling…"))
+                                        ? "Timed out · stopping…" : "Canceling…"))
     }
 
     private func speedTestDidFinish(run: NetworkQualityRun, generation: Int,
@@ -760,7 +589,7 @@ final class NetworkDetailView: NSView {
             speedIdleDetail = nil
             setSpeedMessage(result.text, detail: result.detail)
         } else {
-            // Cancelled/failed/timed-out runs never replace the last
+            // Canceled/failed/timed-out runs never replace the last
             // result silently: it stays visible, labeled as previous
             // with its age.
             showIdleSpeedState(result.text, detail: result.detail)
@@ -770,7 +599,7 @@ final class NetworkDetailView: NSView {
     private func renderSpeedButton() {
         switch speedPhase {
         case .idle:
-            speedButton.title = "Speed test"
+            speedButton.title = "Speed Test"
             speedButton.isEnabled = true
             speedButton.isActive = false
             speedButton.setAccessibilityHelp("Run macOS built-in networkQuality speed test")
@@ -781,12 +610,12 @@ final class NetworkDetailView: NSView {
             speedButton.isActive = true
             speedButton.setAccessibilityHelp("Cancel the running speed test")
             speedButton.setAccessibilityLabel("Cancel speed test")
-        case .cancelling:
-            speedButton.title = "Cancelling…"
+        case .canceling:
+            speedButton.title = "Canceling…"
             speedButton.isEnabled = false
             speedButton.isActive = true
             speedButton.setAccessibilityHelp("Waiting for networkQuality to exit")
-            speedButton.setAccessibilityLabel("Cancelling speed test")
+            speedButton.setAccessibilityLabel("Canceling speed test")
         }
     }
 
@@ -814,7 +643,7 @@ final class NetworkDetailView: NSView {
         return "\(state)\nlast \(retained.summary)\(latencySuffix) · \(retainedAgeText(retained)) · \(retained.interfaceLabel)"
     }
 
-    /// Idle label after a cancelled/failed run, or on reopen: the
+    /// Idle label after a canceled/failed run, or on reopen: the
     /// retained result with age, under any state prefix.
     private func showIdleSpeedState(_ state: String, detail: String?) {
         speedIdlePrefix = state
@@ -867,7 +696,7 @@ final class NetworkDetailView: NSView {
         let stderrDetail = Self.stderrSnippet(outcome)
         switch outcome.stopReason {
         case .user, .closed:
-            return SpeedClassification(text: "Cancelled",
+            return SpeedClassification(text: "Canceled",
                                        detail: stderrDetail, summary: nil)
         case .timeout:
             return SpeedClassification(

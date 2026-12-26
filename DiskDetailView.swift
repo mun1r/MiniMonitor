@@ -50,27 +50,27 @@ final class DiskDetailView: NSView {
         ioChart = DualSparklineView()
         ioChart.primaryColor = Theme.cpu
         ioChart.secondaryColor = Theme.good
-        ioChart.autoScaleFloor = 1_048_576.0 // 1 MB/s floor
+        ioChart.autoScaleFloor = 1_000_000.0 // 1 MB/s floor
         ioChart.primaryLabel = "Read"
         ioChart.secondaryLabel = "Write"
         ioChart.spanLabel = "2m"
         ioChart.accessibilityBaseLabel = "Disk I/O history, all physical drives"
-        ioTitleLabel = makeSectionTitle("Live activity")
-        ioTitleLabel.setAccessibilityLabel("Live activity, all physical drives")
+        ioTitleLabel = makeSectionTitle("Live Activity")
+        ioTitleLabel.setAccessibilityLabel("Live Activity, all physical drives")
 
-        let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (all drives)", value: "N/A", width: width)
+        let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (All Drives)", value: "N/A", width: width)
         sessionIOLabel = sessLbl
 
         smartTitleLabel = makeSectionTitle("SMART · Internal SSD")
         let (statusRow, statusLbl) = makeKeyValueRow(key: "Status", value: "--", width: width)
-        let (writtenRow, writtenLbl) = makeKeyValueRow(key: "Total written", value: "--", width: width)
-        let (readRow, readLbl) = makeKeyValueRow(key: "Total read", value: "--", width: width)
+        let (writtenRow, writtenLbl) = makeKeyValueRow(key: "Total Written", value: "--", width: width)
+        let (readRow, readLbl) = makeKeyValueRow(key: "Total Read", value: "--", width: width)
         let (tempRow, tempLbl) = makeKeyValueRow(key: "Temperature", value: "--", width: width)
-        let (wearRow, wearLbl) = makeKeyValueRow(key: "Wear remaining", value: "--", width: width)
-        let (spareRow, spareLbl) = makeKeyValueRow(key: "Available spare", value: "--", width: width)
-        let (mediaRow, mediaLbl) = makeKeyValueRow(key: "Media errors", value: "--", width: width)
-        let (cyclesRow, cyclesLbl) = makeKeyValueRow(key: "Power cycles", value: "--", width: width)
-        let (hoursRow, hoursLbl) = makeKeyValueRow(key: "Power on hours", value: "--", width: width)
+        let (wearRow, wearLbl) = makeKeyValueRow(key: "Wear Remaining", value: "--", width: width)
+        let (spareRow, spareLbl) = makeKeyValueRow(key: "Available Spare", value: "--", width: width)
+        let (mediaRow, mediaLbl) = makeKeyValueRow(key: "Media Errors", value: "--", width: width)
+        let (cyclesRow, cyclesLbl) = makeKeyValueRow(key: "Power Cycles", value: "--", width: width)
+        let (hoursRow, hoursLbl) = makeKeyValueRow(key: "Power-On Hours", value: "--", width: width)
         smartStatusLabel = statusLbl
         smartWrittenLabel = writtenLbl
         smartReadLabel = readLbl
@@ -139,7 +139,7 @@ final class DiskDetailView: NSView {
         locationBadge.label.setText(m.diskVolumeIsInternal ? "Internal" : "External")
         locationBadge.isHidden = !m.diskVolumeInternalKnown
         usageBar.update(progress: m.diskPercent / 100.0, available: m.diskAvailable)
-        usageBar.setAccessibilityHelpIfChanged(m.diskAvailable ? nil : "Root volume statistics unavailable")
+        usageBar.setAccessibilityHelpIfChanged(m.diskAvailable ? nil : "Startup disk statistics unavailable")
         usageBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
         usedPctLabel.setText(m.diskAvailable ? format("%.0f%% used", m.diskPercent) : "N/A")
         availLabel.setText(m.diskAvailable ? format("%.0f GB available", m.diskFreeGB) : "N/A")
@@ -159,22 +159,22 @@ final class DiskDetailView: NSView {
         if m.diskIORateAvailable {
             // Visible title stays short; the all-drives scope lives
             // in the accessibility label, the chart's base label,
-            // and the Session (all drives) row below.
-            ioTitleLabel.setText("Live activity")
+            // and the Session (All Drives) row below.
+            ioTitleLabel.setText("Live Activity")
             ioTitleLabel.setAccessibilityLabelIfChanged(
-                "Live activity, all physical drives")
+                "Live Activity, all physical drives")
             readRateLabel.setAccessibilityHelpIfChanged(nil)
             writeRateLabel.setAccessibilityHelpIfChanged(nil)
         } else if m.diskIOAvailable {
-            ioTitleLabel.setText("Live activity · rate N/A")
+            ioTitleLabel.setText("Live Activity · rate N/A")
             ioTitleLabel.setAccessibilityLabelIfChanged(
-                "Live activity, all physical drives, rate unavailable: \(ioReason)")
+                "Live Activity, all physical drives, rate unavailable: \(ioReason)")
             readRateLabel.setAccessibilityHelpIfChanged("Rate unavailable: \(ioReason)")
             writeRateLabel.setAccessibilityHelpIfChanged("Rate unavailable: \(ioReason)")
         } else {
-            ioTitleLabel.setText("Live activity unavailable")
+            ioTitleLabel.setText("Live Activity unavailable")
             ioTitleLabel.setAccessibilityLabelIfChanged(
-                "Live activity unavailable: \(ioReason)")
+                "Live Activity unavailable: \(ioReason)")
             readRateLabel.setAccessibilityHelpIfChanged("Disk I/O unavailable: \(ioReason)")
             writeRateLabel.setAccessibilityHelpIfChanged("Disk I/O unavailable: \(ioReason)")
         }
