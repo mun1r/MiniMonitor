@@ -16,7 +16,7 @@ import UserNotifications
 //   are the flags crossed between the two threads (AtomicFlag).
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
-    NSMenuDelegate, UNUserNotificationCenterDelegate {
+    UNUserNotificationCenterDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var monitor: OpaquePointer?
@@ -29,26 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var localEventMonitor: Any?
 
     private var isPopoverOpen = false
-    // Desired visibility and transition phase; see PopoverToggleState.
-    // Toggling from `popover.isShown` eats the reopen click while the
-    // close animation is still running.
-    private var popoverState = PopoverToggleState()
-    // Set in `menuDidClose` when a plain left click on the status
-    // button dismisses the options menu, so the popover can open as
-    // soon as menu tracking ends instead of needing a second click.
-    private var openPopoverAfterMenuClose = false
-    // On macOS 27 the menu bar is drawn by a system process
-    // (MenuBarAgent): a click on the status item is performed by
-    // AppKit as a synthetic press, and the real mouse-down also
-    // reaches the global event monitor. When a click on the icon
-    // dismisses the options menu, menuDidClose already handles it
-    // (open the popover, or just close the menu); the synthetic
-    // status-button action for that same physical click must not
-    // toggle a second time. Suppress it briefly, by click kind.
-    private var suppressStatusActionIsRight: Bool?
-    private var suppressStatusActionUntil: TimeInterval = 0
-    private var lastStatusToggleUptime: TimeInterval = -1
-    private var lastOutsideCloseUptime: TimeInterval = -1
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private let includeCPUDetail = AtomicFlag()
@@ -131,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
 
         // MiniMonitor owns dismissal (outside-click monitors + Esc in
-        // startEventMonitors, toggle state in popoverState). With
+        // startEventMonitors, toggle from popover.isShown). With
         // .transient, AppKit also closed the popover on the mouse-down
         // of the status-button click meant to toggle it, racing the
         // mouse-up action and eating the next open click.
@@ -566,8 +546,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             // outside click: the status-button action owns toggling.
             // Closing here as well made one click toggle twice.
             guard let self, !self.pointerInStatusButton() else { return }
-            self.lastOutsideCloseUptime =
-                ProcessInfo.processInfo.systemUptime
             self.closePopover()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
@@ -586,8 +564,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 || self.isEventOnStatusButton(event) {
                 return event
             }
-            self.lastOutsideCloseUptime =
-                ProcessInfo.processInfo.systemUptime
             self.closePopover()
             return event
         }
@@ -811,59 +787,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     // MARK: Actions
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
-        let event = NSApp.currentEvent
-        // macOS 27 performs right clicks as ordinary clicks and the
-        // synthetic event may look like a left click with empty
-        // modifiers, so also ask the real mouse/modifier state: the
-        // action runs on press, while the button is still held.
-        let isRightClick = event?.type == .rightMouseUp
-            || event?.type == .rightMouseDown
-            || NSEvent.pressedMouseButtons & (1 << 1) != 0
-            || NSEvent.modifierFlags.contains(.control)
-            || event?.modifierFlags.contains(.control) == true
-        if suppressStatusActionIsRight == isRightClick,
-           ProcessInfo.processInfo.systemUptime
-               < suppressStatusActionUntil {
-            suppressStatusActionIsRight = nil
-            return
-        }
-        suppressStatusActionIsRight = nil
-        if isRightClick {
+        // Same routing as Vorssaint: a right-mouse-up opens the
+        // options menu, anything else toggles the popover. No
+        // suppression layers; they swallowed deliberate clicks.
+        if NSApp.currentEvent?.type == .rightMouseUp {
             closePopover()
             showOptionsMenu(from: sender)
         } else {
-            let now = ProcessInfo.processInfo.systemUptime
-            // One physical click can deliver this action twice:
-            // MenuBarAgent's synthetic press, then the real release.
-            // Keep the window short: with the popover no longer
-            // animating, a longer window mostly swallows deliberate
-            // clicks and the popover sometimes does not open.
-            if isDuplicateStatusClick(
-                lastToggleUptime: lastStatusToggleUptime,
-                nowUptime: now, window: 0.15) {
-                return
-            }
-            // A click on the icon's edge can miss every geometry
-            // test, so the outside-click monitor closes the popover
-            // and this action would reopen it. The action only fires
-            // for clicks on the icon, so an action landing right
-            // after an outside close is that same click: the close
-            // already did the toggling.
-            if isDuplicateStatusClick(
-                lastToggleUptime: lastOutsideCloseUptime,
-                nowUptime: now, window: 0.25) {
-                lastOutsideCloseUptime = -1
-                return
-            }
-            lastStatusToggleUptime = now
             togglePopover(sender)
         }
     }
 
     private func showOptionsMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
-        menu.delegate = self
-        openPopoverAfterMenuClose = false
         // Explicitly use the app/system appearance instead of inheriting
         // the status button's menu-bar appearance, which can differ from
         // the system light/dark setting.
@@ -898,63 +834,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         _ = menu.popUp(positioning: nil,
                        at: NSPoint(x: 0, y: button.bounds.height + 4),
                        in: button)
-        // Menu tracking consumed the click that dismissed the menu.
-        // If that click was a plain left click on the status button,
-        // it meant "show the popover", so open it now that tracking
-        // has ended instead of making the user click again.
-        if openPopoverAfterMenuClose {
-            openPopoverAfterMenuClose = false
-            openPopover()
-        }
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        // NSMenuDelegate has menuWillOpen/menuDidClose, no
-        // menuWillClose. Local event monitors are not called during
-        // menu tracking, so infer the dismissing click from the
-        // buttons still held, the current event, and the pointer
-        // position. By didClose the click may already be released,
-        // so mouse-up counts as evidence too; the pointer position
-        // separates a click on the status button from selecting a
-        // menu item, and Esc has no mouse event at all. Right-click
-        // and Control-click are excluded by the pure decision in
-        // shouldOpenPopoverAfterMenuClose.
-        let pressed = NSEvent.pressedMouseButtons
-        let currentType = NSApp.currentEvent?.type
-        let leftMouseDown = pressed & 1 != 0
-            || currentType == .leftMouseDown
-            || currentType == .leftMouseUp
-        let rightMouseDown = pressed & 2 != 0
-            || currentType == .rightMouseDown
-            || currentType == .rightMouseUp
-        let controlDown = NSEvent.modifierFlags.contains(.control)
-        let pointerInStatusButton = pointerInStatusButton()
-        if pointerInStatusButton, leftMouseDown || rightMouseDown {
-            // This physical click dismissed the menu and is handled
-            // here; swallow the synthetic status-button action for
-            // the same click so it does not toggle a second time.
-            suppressStatusActionIsRight = rightMouseDown || controlDown
-            suppressStatusActionUntil =
-                ProcessInfo.processInfo.systemUptime + 0.4
-        }
-        openPopoverAfterMenuClose = shouldOpenPopoverAfterMenuClose(
-            leftMouseDown: leftMouseDown,
-            rightMouseDown: rightMouseDown,
-            controlDown: controlDown,
-            pointerInStatusButton: pointerInStatusButton)
-        if openPopoverAfterMenuClose {
-            // showOptionsMenu also checks this flag right after
-            // popUp returns. Whichever runs first opens the popover
-            // and clears the flag; this async fallback covers
-            // menuDidClose arriving after popUp has already returned.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.openPopoverAfterMenuClose else {
-                    return
-                }
-                self.openPopoverAfterMenuClose = false
-                self.openPopover()
-            }
-        }
     }
 
     // MARK: Opt-in alerts
@@ -1217,24 +1096,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     @objc private func togglePopover(_ sender: Any?) {
-        performPopoverAction(popoverState.requestToggle())
+        if popover.isShown {
+            closePopover()
+        } else {
+            openPopover()
+        }
     }
 
     private func openPopover() {
-        performPopoverAction(popoverState.requestOpen())
+        if !popover.isShown {
+            showPopover()
+        }
     }
 
     private func closePopover() {
-        performPopoverAction(popoverState.requestClose())
-    }
-
-    private func performPopoverAction(_ action: PopoverToggleState.Action) {
-        switch action {
-        case .none:
-            break
-        case .show:
-            showPopover()
-        case .close:
+        if popover.isShown {
             popover.performClose(nil)
         }
     }
@@ -1338,20 +1214,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     func popoverWillShow(_ notification: Notification) {
-        popoverState.willShow()
         applySystemAppearanceToPopover()
         isPopoverOpen = true
         startTimer(interval: 2, leeway: 0.25, fullMode: true)
         startEventMonitors()
     }
 
-    func popoverDidShow(_ notification: Notification) {
-        performPopoverAction(popoverState.didShow())
-    }
-
-    func popoverWillClose(_ notification: Notification) {
-        popoverState.willClose()
-    }
 
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
@@ -1378,9 +1246,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         dashboard = nil
         _ = malloc_zone_pressure_relief(nil, 0)
         startTimer(interval: 2, leeway: 0.5, fullMode: false)
-        // A reopen requested while the close animation was running
-        // is queued in popoverState and shows now, so that click
-        // still counts as the one click that opens the popover.
-        performPopoverAction(popoverState.didClose())
     }
 }

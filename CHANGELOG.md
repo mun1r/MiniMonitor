@@ -7,21 +7,14 @@
   instead of resetting to its vibrant-light default, the options menu uses
   the same effective appearance explicitly, and Auto light/dark transitions
   update an open popover.
-- Fix the popover needing two left clicks to open after the right-click
-  menu or after closing it with the status icon. Dismissal is now owned by
-  MiniMonitor (`.applicationDefined` popover, outside-click monitors, Esc)
-  instead of racing `.transient` against the status-button action, toggle
-  intent is tracked separately from `isShown` so a reopen clicked during
-  the close animation is queued rather than eaten, and a plain left click
-  on the icon that dismisses the options menu switches straight to the
-  popover. Right-clicking the icon again, Control-click, Esc, outside
-  clicks, and menu item selection still only close the menu. The icon
-  click itself now behaves like a system menu bar item on macOS 27:
-  one press toggles once, the global outside-click monitor ignores the
-  icon (its real mouse-down arrives there because the menu bar is a
-  system process), right clicks are detected from the real pressed-
-  button state, and the synthetic action for a click that dismissed
-  the menu is swallowed so it cannot toggle a second time.
+- Make status-item clicking behave like Vorssaint/system menu bar items:
+  the popover is `.applicationDefined` with instant show/hide
+  (`animates = false`, so no double-flicker), dismissal is owned by
+  MiniMonitor (outside-click monitors that ignore the icon itself, Esc),
+  a right-mouse-up opens the options menu and any other click toggles
+  the popover from `isShown`, with no suppression layers swallowing
+  deliberate clicks. A click that dismisses the options menu only
+  closes the menu, as in Vorssaint.
 
 - Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
   - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted
