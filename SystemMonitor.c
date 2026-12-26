@@ -396,8 +396,8 @@ static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
         return;
     }
 
-    int bytes = proc_listallpids(pids, alloc_pids * (int)sizeof(pid_t));
-    int num_pids = bytes > 0 ? bytes / (int)sizeof(pid_t) : 0;
+    int num_pids = proc_listallpids(pids, alloc_pids * (int)sizeof(pid_t));
+    if (num_pids < 0) num_pids = 0;
     if (num_pids > alloc_pids) num_pids = alloc_pids;
 
     double ticks_to_ns = (double)m->timebase.numer / (double)m->timebase.denom;
@@ -442,18 +442,23 @@ static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
     }
 
     qsort(curr, (size_t)curr_count, sizeof(MMProcCPUSample), mm_proc_sample_cmp);
-    if (curr_count > m->prev_proc_cap) {
-        MMProcCPUSample *resized = (MMProcCPUSample *)realloc(
-            m->prev_procs, (size_t)curr_count * sizeof(MMProcCPUSample));
-        if (resized) {
-            m->prev_procs = resized;
-            m->prev_proc_cap = curr_count;
-        }
-    }
-    if (m->prev_procs && curr_count <= m->prev_proc_cap) {
-        memcpy(m->prev_procs, curr, (size_t)curr_count * sizeof(MMProcCPUSample));
-        m->prev_proc_count = curr_count;
+    if (curr_count == 0) {
+        m->prev_proc_count = 0;
         m->last_proc_uptime = now_uptime;
+    } else {
+        if (curr_count > m->prev_proc_cap) {
+            MMProcCPUSample *resized = (MMProcCPUSample *)realloc(
+                m->prev_procs, (size_t)curr_count * sizeof(MMProcCPUSample));
+            if (resized) {
+                m->prev_procs = resized;
+                m->prev_proc_cap = curr_count;
+            }
+        }
+        if (m->prev_procs && curr_count <= m->prev_proc_cap) {
+            memcpy(m->prev_procs, curr, (size_t)curr_count * sizeof(MMProcCPUSample));
+            m->prev_proc_count = curr_count;
+            m->last_proc_uptime = now_uptime;
+        }
     }
 
     free(pids);

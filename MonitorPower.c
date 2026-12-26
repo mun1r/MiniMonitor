@@ -571,10 +571,8 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
     typedef struct {
         const double *joules;
         const bool *saw;
-        bool breakdown;
-        bool package_only;
     } MMSourceChoice;
-    MMSourceChoice choice = {NULL, NULL, false, false};
+    MMSourceChoice choice = {NULL, NULL};
     const double *candidate_j[2] = {clpc_j, energy_j};
     const bool *candidate_saw[2] = {clpc_saw, energy_saw};
     for (int c = 0; c < 2 && !choice.joules; c++) {
@@ -593,7 +591,6 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
                                              elapsed)) {
             choice.joules = j;
             choice.saw = saw;
-            choice.breakdown = true;
         }
     }
     if (!choice.joules && mm_ioreport_package_available(clpc_saw)) {
@@ -601,7 +598,6 @@ static void mm_update_ioreport_power(MMSystemMonitor *m) {
         if (isfinite(package_w) && package_w > 0.01 && package_w <= 80.0) {
             choice.joules = clpc_j;
             choice.saw = clpc_saw;
-            choice.package_only = true;
         }
     }
     if (invalid || !choice.joules) {
