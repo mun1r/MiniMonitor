@@ -94,8 +94,10 @@ extension AppDelegate {
     }
 
     private func setAlertsEnabled(_ enabled: Bool) {
+        guard alertsEnabled != enabled else { return }
         alertsEnabled = enabled
-        alertsSamplingFlag.value = enabled
+        alertsSamplingFlag.value = enabled && !isSleeping
+        alertFreshness.reset()
         // Reset the queue-owned cadence even if off/on happens between
         // timer ticks. The first enabled tick requests status/SMART
         // baselines, subject to the existing SMART attempt throttle.
@@ -139,12 +141,13 @@ extension AppDelegate {
     /// a local notification per event. Main thread only. Inputs the
     /// tick did not refresh are passed as absent, never stale.
     func evaluateAlerts(with snapshot: MMMonitorSnapshot,
+                                capture: AlertCapture?,
                                 networkFresh: Bool,
                                 diskFresh: Bool,
                                 smartFresh: Bool) {
-        guard alertsEnabled, !isSleeping else { return }
+        guard let capture, acceptAlertCapture(capture, regular: true) else { return }
         var sample = AlertSample(
-            thermalRawValue: ProcessInfo.processInfo.thermalState.rawValue,
+            thermalRawValue: capture.thermalRawValue,
             memoryPressureRawValue: Int(snapshot.memoryPressure.rawValue),
             memoryPercent: snapshot.memoryAvailable
                 ? snapshot.memoryPercent : nil,
@@ -171,8 +174,32 @@ extension AppDelegate {
                 wifiIPv4: Self.normalizedIPv4(snapshot.wifiIPAddressText))
         }
         let events = alertEngine.evaluate(
-            sample, now: ProcessInfo.processInfo.systemUptime)
+            sample, now: capture.sampledAt)
         for event in events {
+            postAlertNotification(event)
+        }
+    }
+
+    private func acceptAlertCapture(_ capture: AlertCapture, regular: Bool) -> Bool {
+        guard alertsEnabled, !isSleeping else { return false }
+        let selection = alertsSamplingFlag.state
+        guard selection.visible else { return false }
+        switch alertFreshness.accept(capture, revision: selection.revision,
+                                    now: ProcessInfo.processInfo.systemUptime,
+                                    regular: regular) {
+        case .reject: return false
+        case .acceptAfterGap: alertEngine.noteSleepWakeBoundary()
+        case .accept: break
+        }
+        return true
+    }
+
+    func evaluateFreshSmart(with snapshot: MMMonitorSnapshot, capture: AlertCapture?) {
+        guard let capture, snapshot.hasSmart,
+              acceptAlertCapture(capture, regular: false) else { return }
+        let smart = AlertSmartState(statusOK: snapshot.smartStatusOK,
+                                    mediaErrors: snapshot.smartMediaErrors)
+        if let event = alertEngine.evaluateSmart(smart, now: capture.sampledAt) {
             postAlertNotification(event)
         }
     }
