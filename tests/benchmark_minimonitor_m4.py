@@ -7,7 +7,7 @@ Run from a GUI Terminal, with MiniMonitor quit:
 Uses temporary detached git worktrees. No sudo, installs, script-written
 preferences, checkout of your current branch, or killing other applications.
 Optional alerts mode requires pre-authorized notifications and manual verification.
-Resource and paired sensor phases are separate. Optional CPU and Metal GPU
+Resource and isolated sensor phases are separate. Optional CPU and Metal GPU
 workloads run only during bounded warm-up/measurement windows. Stop with
 Ctrl-C if needed; no sudo, memory pressure, disk fill, or thermal targets.
 CPU counters are converted from Mach ticks to nanoseconds; metadata records
@@ -290,34 +290,6 @@ static void reference(Ref *ref, double *cpu_pct, double *mem_gib, double *mem_pc
         }
     }
 }
-static double reference_gpu(void) {
-    io_iterator_t iter = 0;
-    if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOAccelerator"),
-                                     &iter) != KERN_SUCCESS) return NAN;
-    double gpu = NAN;
-    unsigned available = 0;
-    io_service_t service;
-    while ((service = IOIteratorNext(iter)) != 0) {
-        CFTypeRef prop = IORegistryEntryCreateCFProperty(
-            service, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
-        if (prop && CFGetTypeID(prop) == CFDictionaryGetTypeID()) {
-            CFTypeRef value = CFDictionaryGetValue((CFDictionaryRef)prop,
-                                                   CFSTR("Device Utilization %"));
-            double reading = NAN;
-            if (value && CFGetTypeID(value) == CFNumberGetTypeID() &&
-                CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &reading) &&
-                isfinite(reading) && reading >= 0 && reading <= 100) {
-                gpu = reading;
-                available++;
-            }
-        }
-        if (prop) CFRelease(prop);
-        IOObjectRelease(service);
-    }
-    IOObjectRelease(iter);
-    // Do not compare an arbitrary GPU if more than one publishes the key.
-    return available == 1 ? gpu : NAN;
-}
 int main(void) {
     MMSystemMonitor *m = mm_monitor_create();
     if (!m) return 1;
@@ -343,7 +315,6 @@ int main(void) {
         MMMonitorSnapshot s = {0};
         // The old API returned void, the new API returns flags. Ignore both.
         (void)mm_monitor_sample_full(m, tick == 0, true, -1, &s);
-        double ref_gpu = reference_gpu();
         (void)mm_monitor_sample_disk_detail(m, &s);
         double end = stamp();
         printf("{\"start_s\":%.9f", start);
@@ -353,7 +324,6 @@ int main(void) {
         num("fresh_capacity", m->last_disk_uptime != disk_before);
         num("fresh_smart", m->last_smart_uptime != smart_before);
         num("ref_cpu_pct", ref_cpu);
-        num("ref_gpu_pct", ref_gpu);
         num("ref_ram_gib", ref_mem);
         num("ref_ram_pct", ref_mem_pct);
         METRIC("cpu_pct", s.cpuAvailable, s.cpuUsage);
@@ -415,7 +385,7 @@ for key in ("p_hotspot", "e_hotspot", "gpu_hotspot", "soc_die", "ssd"):
         METRICS[key + "_" + variant] = ("fresh_temp", key + "_source", "°C")
 for key in ("soc_W", "cpu_W", "gpu_W", "ane_W", "dram_W", "system_W", "adapter_W"):
     METRICS[key] = ("fresh_power", None, "W")
-REFERENCE = {"cpu_pct": "ref_cpu_pct", "gpu_pct": "ref_gpu_pct", "ram_gib": "ref_ram_gib", "ram_pct": "ref_ram_pct"}
+REFERENCE = {"cpu_pct": "ref_cpu_pct", "ram_gib": "ref_ram_gib", "ram_pct": "ref_ram_pct"}
 
 
 def call(args, cwd=None, **kwargs):
@@ -477,12 +447,15 @@ def errors(values):
 
 
 def ensure_quit():
-    running = subprocess.run(["pgrep", "-x", "MiniMonitor"], capture_output=True, text=True)
-    if running.returncode == 0:
-        raise RuntimeError("MiniMonitor masih berjalan (PID " + running.stdout.strip().replace("\n", ", ")
-                           + "). Quit dari menu bar dahulu; script tidak akan mematikannya.")
-    if running.returncode != 1:
-        raise RuntimeError("pgrep gagal: " + running.stderr.strip())
+    # Also detect an orphan from an interrupted/other benchmark invocation.
+    # Do not terminate a process we don't own.
+    for name in ("MiniMonitor", "probe_before", "probe_after"):
+        running = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True)
+        if running.returncode == 0:
+            raise RuntimeError(name + " masih berjalan (PID " + running.stdout.strip().replace("\n", ", ")
+                               + "). Quit/stop sebelum benchmark; script tidak akan mematikannya.")
+        if running.returncode != 1:
+            raise RuntimeError("pgrep gagal: " + running.stderr.strip())
 
 
 def compile_helpers(work, trees, out, include_sensors, include_gpu=False):
@@ -748,21 +721,19 @@ class Probe:
             self.log.close()
 
 
-def sensor_phase(phase, work, out, args):
-    print(f"\n[SENSOR] {phase}: paired probes, not measuring app CPU/RAM here", flush=True)
+def sensor_session(phase, version, round_no, position, work, out, args):
+    """One sampler process and one workload window; never share GPU/SMART readers."""
+    tag = f"sensor-{phase}-r{round_no}-{version}"
+    print(f"\n[SENSOR] {tag}: isolated sampler ({position}/2)", flush=True)
     ensure_quit()
-    workload = Workload(phase, work, out, "sensor-" + phase, args)
-    probes = {}
+    workload = Workload(phase, work, out, tag, args)
+    probe = None
     rows = []
     try:
         workload.start()
-        # Start both concurrently so setup/first baselines are comparable.
-        for version in ("before", "after"):
-            probes[version] = Probe(work / ("probe_" + version),
-                                    out / (f"sensor-{phase}-{version}.log"))
-        for p in probes.values():
-            if p.receive(timeout=120) != "READY":
-                raise RuntimeError("Unexpected probe setup output")
+        probe = Probe(work / ("probe_" + version), out / (tag + ".log"))
+        if probe.receive(timeout=120) != "READY":
+            raise RuntimeError("Unexpected probe setup output")
         start = time.monotonic()
         end = start + args.warmup + args.sensor_seconds
         index = 0
@@ -772,35 +743,50 @@ def sensor_phase(phase, work, out, args):
                 break
             time.sleep(max(0, scheduled - time.monotonic()))
             workload.check()
-            app_delay = time.monotonic() - start
-            # Alternate dispatch order, mitigating tiny systematic start skew.
-            order = ("before", "after") if index % 2 == 0 else ("after", "before")
-            for v in order:
-                probes[v].send("S")
-            samples = {v: json.loads(probes[v].receive()) for v in order}
-            a, b = samples["before"], samples["after"]
-            skew = abs(a["start_s"] - b["start_s"])
-            midpoint_skew = abs((a["start_s"] + a["end_s"] -
-                                 b["start_s"] - b["end_s"]) / 2)
-            durations = [x["end_s"] - x["start_s"] for x in (a, b)]
-            pair_ok = (max(skew, midpoint_skew) <= args.max_skew and
-                       max(durations) <= args.sensor_interval and min(durations) >= 0)
-            for v, sample in samples.items():
-                rows.append({"phase": phase, "pair": index, "version": v,
-                             "utc": iso_now(), "warmup": int(app_delay < args.warmup),
-                             "pair_skew_s": skew, "pair_midpoint_skew_s": midpoint_skew,
-                             "pair_timing_ok": int(pair_ok),
-                             "duration_s": sample["end_s"]-sample["start_s"], **sample})
+            dispatched = time.monotonic()
+            if dispatched >= end:
+                break
+            elapsed = dispatched - start
+            lag = max(0.0, dispatched - scheduled)
+            probe.send("S")
+            sample = json.loads(probe.receive())
+            duration = sample["end_s"] - sample["start_s"]
+            valid = (0 <= duration <= args.sensor_interval and lag <= args.max_lag)
+            rows.append({"phase": phase, "round": round_no, "position": position,
+                         "version": version, "session": tag, "sample": index,
+                         "utc": iso_now(), "elapsed_s": elapsed,
+                         "warmup": int(elapsed < args.warmup), "schedule_lag_s": lag,
+                         "sample_timing_ok": int(valid), "duration_s": duration, **sample})
             index += 1
+            # Skip missed slots instead of issuing catch-up bursts to the GPU counter.
+            index = max(index, math.ceil((time.monotonic() - start) / args.sensor_interval))
+        workload.check()
+        if not any(not row["warmup"] for row in rows):
+            raise RuntimeError(f"No measurement samples in {tag}; see its log.")
         return rows
     finally:
-        if rows:
-            csv_file(out / (f"sensors-{phase}.csv"), rows)
+        # Next version cannot start until the old probe has actually exited.
         try:
-            for p in probes.values():
-                p.close()
+            if probe is not None:
+                probe.close()
         finally:
-            workload.close()
+            try:
+                workload.close()
+            finally:
+                if rows:
+                    csv_file(out / (tag + ".csv"), rows)
+
+
+def sensor_phase(phase, work, out, args):
+    """Separate full windows in AB/BA order, each with its own warm-up and cooldown."""
+    rows = []
+    for round_no in range(1, args.sensor_rounds + 1):
+        order = ("before", "after") if round_no % 2 else ("after", "before")
+        for position, version in enumerate(order, 1):
+            time.sleep(args.cooldown)
+            rows.extend(sensor_session(phase, version, round_no, position, work, out, args))
+            csv_file(out / (f"sensors-{phase}.csv"), rows)
+    return rows
 
 
 def summarize_resources(runs):
@@ -832,55 +818,77 @@ def summarize_resources(runs):
     return rows
 
 
+def sensor_metric_stats(rows, metric, fresh, source):
+    attempts = [r for r in rows if not fresh or r.get(fresh)]
+    valid = [r for r in attempts if r.get(metric) is not None and math.isfinite(r[metric])]
+    values = [r[metric] for r in valid]
+    sources = sorted({r[source] for r in valid if source and r.get(source) is not None})
+    zero = sum(v == 0 for v in values)
+    return {"attempts": len(attempts), "available": len(values),
+            "availability_pct": 100 * len(values) / len(attempts) if attempts else None,
+            "zero": zero, "zero_pct": 100 * zero / len(values) if values else None,
+            "median": median(values), "p05": percentile(values, .05),
+            "p95": percentile(values, .95), "min": min(values) if values else None,
+            "max": max(values) if values else None,
+            "sources": ",".join(str(v) for v in sources)}
+
+
 def summarize_sensors(rows):
-    phases = dict.fromkeys(r["phase"] for r in rows)
-    results, refs, diagnostics = [], [], []
-    for phase in phases:
-        pairs = {}
-        for r in rows:
-            if r["phase"] == phase and not r["warmup"]:
-                pairs.setdefault(r["pair"], {})[r["version"]] = r
-        pairs = [v for v in pairs.values() if "before" in v and "after" in v]
-        qualified = [v for v in pairs if v["before"]["pair_timing_ok"] and v["after"]["pair_timing_ok"]]
-        diagnostics.append({"phase": phase, "pairs_total": len(pairs), "pairs_timing_ok": len(qualified),
-                            "pairs_timing_rejected": len(pairs)-len(qualified),
-                            "max_skew_s": max([p["before"]["pair_skew_s"] for p in pairs], default=None)})
+    # No point-by-point MAE between versions: these windows are deliberately
+    # non-simultaneous. Keep individual attempts, availability, and distributions.
+    sessions = {}
+    for row in rows:
+        key = (row["phase"], row["round"], row["version"])
+        sessions.setdefault(key, []).append(row)
+    qualified = {}
+    diagnostics = []
+    session_stats = []
+    for (phase, round_no, version), samples in sessions.items():
+        measured = [r for r in samples if not r["warmup"]]
+        good = [r for r in measured if r["sample_timing_ok"]]
+        qualified[(phase, round_no, version)] = good
+        diagnostics.append({"phase": phase, "round": round_no, "version": version,
+                            "position": samples[0]["position"],
+                            "samples_total": len(measured), "samples_timing_ok": len(good),
+                            "samples_timing_rejected": len(measured) - len(good),
+                            "max_lag_s": max((r["schedule_lag_s"] for r in measured), default=None),
+                            "smart_fresh_attempts_all": sum(bool(r.get("fresh_smart")) for r in measured),
+                            "smart_health_available_all": sum(bool(r.get("fresh_smart")) and
+                                     r.get("smart_health_ok") is not None for r in measured)})
         for metric, (fresh, source, unit) in METRICS.items():
-            diffs = []
-            stats = dict(before_attempts=0, after_attempts=0, before_available=0, after_available=0,
-                         both_fresh=0, freshness_mismatch=0, availability_mismatch=0, source_mismatch=0)
-            for p in qualified:
-                a, b = p["before"], p["after"]
-                fa, fb = (bool(a.get(fresh)), bool(b.get(fresh))) if fresh else (True, True)
-                va, vb = a.get(metric), b.get(metric)
-                stats["before_attempts"] += int(fa)
-                stats["after_attempts"] += int(fb)
-                stats["before_available"] += int(fa and va is not None)
-                stats["after_available"] += int(fb and vb is not None)
-                if fa != fb:
-                    stats["freshness_mismatch"] += 1
-                if not (fa and fb):
-                    continue  # never compare cached values as fresh
-                stats["both_fresh"] += 1
-                if (va is None) != (vb is None):
-                    stats["availability_mismatch"] += 1
-                if va is None or vb is None:
-                    continue
-                if source and a.get(source) != b.get(source):
-                    stats["source_mismatch"] += 1
-                    continue  # do not mix sensor tiers
-                diffs.append(vb-va)
-            results.append({"phase": phase, "metric": metric, "unit": unit, **stats, **errors(diffs)})
+            session_stats.append({"phase": phase, "round": round_no, "version": version,
+                                  "metric": metric, "unit": unit,
+                                  **sensor_metric_stats(good, metric, fresh, source)})
+    results, refs = [], []
+    for phase in dict.fromkeys(r["phase"] for r in rows):
+        # Do not compare an unpaired/incomplete round or a round with no valid
+        # samples on one side. Its raw data and per-session diagnostics remain.
+        rounds = sorted({n for p, n, _ in qualified if p == phase
+                         and qualified.get((p, n, "before")) and qualified.get((p, n, "after"))})
+        by_version = {v: [r for n in rounds for r in qualified[(phase, n, v)]]
+                      for v in ("before", "after")}
+        for metric, (fresh, source, unit) in METRICS.items():
+            a, b = (sensor_metric_stats(by_version[v], metric, fresh, source)
+                    for v in ("before", "after"))
+            # A difference between different temperature tiers is not interpretable.
+            same_source = (not source or (a["sources"] == b["sources"] and
+                           bool(a["sources"]) and "," not in a["sources"]))
+            delta = (b["median"] - a["median"]
+                     if same_source and a["median"] is not None and b["median"] is not None else None)
+            results.append({"phase": phase, "metric": metric, "unit": unit,
+                            "method": "isolated-distributions", "comparable_rounds": len(rounds),
+                            **{"before_" + k: v for k, v in a.items()},
+                            **{"after_" + k: v for k, v in b.items()},
+                            "median_delta": delta, "same_source": int(same_source)})
+        # CPU and RAM references are still independently read within each sample.
+        # Never issue an additional IORegistry read of the contested GPU counter.
         for metric, ref in REFERENCE.items():
             for version in ("before", "after"):
-                diffs = []
-                for pair in qualified:
-                    r = pair[version]
-                    if r.get(metric) is not None and r.get(ref) is not None:
-                        diffs.append(r[metric]-r[ref])
+                diffs = [r[metric] - r[ref] for r in by_version[version]
+                         if r.get(metric) is not None and r.get(ref) is not None]
                 refs.append({"phase": phase, "version": version, "metric": metric,
                              "reference": ref, **errors(diffs)})
-    return results, refs, diagnostics
+    return results, refs, diagnostics, session_stats
 
 
 def fmt(value, digits=3):
@@ -889,19 +897,20 @@ def fmt(value, digits=3):
 
 def report(out, meta, runs, rows):
     resource = summarize_resources(runs)
-    sensor, ref, diag = summarize_sensors(rows)
+    sensor, ref, diag, session_stats = summarize_sensors(rows)
     csv_file(out / "resource_runs.csv", runs)
     csv_file(out / "resource_comparison.csv", resource)
     csv_file(out / "sensor_raw.csv", rows)
     csv_file(out / "sensor_comparison.csv", sensor)
     csv_file(out / "os_reference_errors.csv", ref)
     csv_file(out / "sensor_diagnostics.csv", diag)
+    csv_file(out / "sensor_session_summary.csv", session_stats)
     load_rows = []
     for phase in dict.fromkeys(r["phase"] for r in rows):
         for version in ("before", "after"):
-            for key in ("ref_cpu_pct", "ref_gpu_pct", "cpu_pct", "gpu_pct"):
+            for key in ("ref_cpu_pct", "cpu_pct", "gpu_pct"):
                 values = [r[key] for r in rows if r["phase"] == phase and r["version"] == version
-                          and not r["warmup"] and r["pair_timing_ok"] and r.get(key) is not None]
+                          and not r["warmup"] and r["sample_timing_ok"] and r.get(key) is not None]
                 load_rows.append({"phase": phase, "version": version, "metric": key,
                                   "n": len(values), "median_pct": median(values),
                                   "p95_pct": percentile(values, .95)})
@@ -928,6 +937,8 @@ def report(out, meta, runs, rows):
              f"- Before: `{meta['before']}`", f"- After: `{meta['after']}`",
              f"- Hardware: {meta['chip']} | {meta['macos']}",
              f"- Resource: {meta['options']['seconds']}s / run, {meta['options']['rounds']} rounds per mode.",
+             f"- Sensors: {meta['options'].get('sensor_seconds', 'N/A')}s per version per phase; "
+             f"{meta['options'].get('sensor_rounds', 1)} round(s), isolated AB/BA.",
              "- Popover closed and Alerts disabled for compact/detailed. Open/Alerts mode is user-confirmed, not automatically verified; unconfirmed runs are excluded from summaries but retained in raw CSV.",
              "- CPU/GPU load profiles are separated. resource_runs.csv records host CPU median/P95 during app runs. Metal command-buffer timing is workload duty cycle, not the GPU device-utilization percentage.",
              "- CPU % uses cumulative process CPU time converted from Mach ticks to nanoseconds: 100% = one logical core. Positive reduction is improvement.",
@@ -938,28 +949,46 @@ def report(out, meta, runs, rows):
     for r in resource:
         lines.append(f"| {r['profile']} | {r['mode']} | {r['metric']} | {fmt(r['before_median'])} | "
                      f"{fmt(r['after_median'])} | {fmt(r['reduction_pct'],2)} | {r['excluded_unverified']} |")
-    lines += ["", "## Sensor comparison (after − before)", "",
-              "Paired full + disk-detail C probes. Warm-up and pairs with start/midpoint timing skew beyond the configured limit are excluded. "
-              "Only simultaneous fresh attempts and same temperature source are compared; unavailable values are omitted, not treated as zero. "
-              "Two concurrent samplers add overhead, so these data are not used to measure process resource usage.",
-              "", "| Phase | Metric | Unit | Comparable n | Before available/attempts | After available/attempts | MAE | P95 abs | Source mismatches |",
-              "|---|---|---|---:|---:|---:|---:|---:|---:|"]
+    lines += ["", "## Isolated sensor distributions (after − before)", "",
+              "One full + disk-detail C sampler at a time; separate warm-up, measurement, and cooldown windows "
+              "in alternating AB/BA round order. Only rounds with timing-qualified samples on both versions "
+              "are included. Unavailable readings are excluded from value summaries, not treated as zero; "
+              "availability and explicit zeros are recorded separately. SMART and other throttled sensors use "
+              "fresh attempts only. Medians are pooled within each version across complete rounds, with "
+              "per-session distributions in sensor_session_summary.csv. "
+              "Median differences are descriptive across different time windows, NOT point-by-point error/MAE.",
+              "", "| Phase | Metric | Unit | Before available/attempts | After available/attempts | Before median | After median | Median delta |",
+              "|---|---|---|---:|---:|---:|---:|---:|"]
     for r in sensor:
-        lines.append(f"| {r['phase']} | {r['metric']} | {r['unit']} | {r['n']} | "
+        lines.append(f"| {r['phase']} | {r['metric']} | {r['unit']} | "
                      f"{r['before_available']}/{r['before_attempts']} | {r['after_available']}/{r['after_attempts']} | "
-                     f"{fmt(r['mae'])} | {fmt(r['p95_abs'])} | {r['source_mismatch']} |")
+                     f"{fmt(r['before_median'])} | {fmt(r['after_median'])} | {fmt(r['median_delta'])} |")
+    if sensor:
+        lines += ["", "## GPU and SMART isolation checks",
+                  "GPU zero samples are real reported zeros (not missing data). SMART availability is "
+                  "calculated only from fresh, non-warm-up attempts.",
+                  "", "| Phase | GPU before zero/available | GPU after zero/available | SMART health before available/attempts | SMART health after available/attempts |",
+                  "|---|---:|---:|---:|---:|"]
+        for phase in dict.fromkeys(r["phase"] for r in sensor):
+            gpu = next(r for r in sensor if r["phase"] == phase and r["metric"] == "gpu_pct")
+            smart = next(r for r in sensor if r["phase"] == phase and r["metric"] == "smart_health_ok")
+            lines.append(f"| {phase} | {gpu['before_zero']}/{gpu['before_available']} | "
+                         f"{gpu['after_zero']}/{gpu['after_available']} | "
+                         f"{smart['before_available']}/{smart['before_attempts']} | "
+                         f"{smart['after_available']}/{smart['after_attempts']} |")
     lines += ["", "## Independent OS read checks (sampler − OS reference)", "",
               "CPU uses HOST_CPU_LOAD_INFO, memory uses an independent HOST_VM_INFO64 read of the same definition, "
-              "GPU uses a separate IORegistry read of the same driver counter (not a physical reference); "
+              "GPU has no second IORegistry reader, since reads may interfere. "
               "differences can include timing and counter granularity. This is an OS-level cross-check, not physical calibration.",
               "", "| Phase | Version | Metric | n | Bias | MAE | P95 abs |", "|---|---|---|---:|---:|---:|---:|"]
     for r in ref:
         lines.append(f"| {r['phase']} | {r['version']} | {r['metric']} | {r['n']} | "
                      f"{fmt(r['bias'])} | {fmt(r['mae'])} | {fmt(r['p95_abs'])} |")
-    lines += ["", "## Pairing quality"]
+    lines += ["", "## Timing quality by isolated session"]
     for d in diag:
-        lines.append(f"- {d['phase']}: {d['pairs_timing_ok']}/{d['pairs_total']} timing-qualified pairs. "
-                     f"Max start skew {fmt(d['max_skew_s'])} s.")
+        lines.append(f"- {d['phase']} round {d['round']} {d['version']} (position {d['position']}): "
+                     f"{d['samples_timing_ok']}/{d['samples_total']} timing-qualified samples. "
+                     f"Max schedule lag {fmt(d['max_lag_s'])} s.")
     if load_rows:
         lines += ["", "## Load actually observed (not assumed from worker count)",
                   "| Phase | Version | Metric | Valid n | Median % | P95 % |",
@@ -977,15 +1006,15 @@ def report(out, meta, runs, rows):
                       if r["workload"] == workload and r["gpu_command_duty_pct"] is not None]
             lines.append(f"| {workload} | {len(values)} | {fmt(median(values),2)} |")
     lines += ["", "## Interpretation and limitations",
-              "- Check comparable sample counts and availability before comparing MAE. N/A or a low n is inconclusive.",
+              "- Check sample counts, fresh attempts, source tiers, and actual workload levels. N/A or a low n is inconclusive. Compare CPU/RAM reference MAE separately.",
               "- Temperature, fan, GPU, power, disk and network values are **agreement/regression checks**, not proof of absolute accuracy.",
               "- For absolute hardware accuracy use a calibrated independent reference (e.g. external wall power meter for matched whole-system W). "
               "Do not compare whole-system wall power to SoC package W.",
-              "- Rates and temperatures can legitimately vary with load; timing-qualified pairs reduce, but do not eliminate, that effect.",
+              "- Rates and temperatures can legitimately vary across non-simultaneous runs; equal timing, cooldown and AB/BA order reduce but do not eliminate drift. No point-by-point sensor MAE is valid across these windows.",
               "- The C probe does not call CoreWLAN (Wi-Fi signal and connection UI are not validated), does not exercise AppKit layout, "
               "and does not test the opt-in alert state machine; those require app-level tests.",
               "- Resource results include the app process only, not WindowServer or system-wide power; do not claim energy savings from this test alone. Alerts mode tests resource cost and records user-observed notifications, not notification correctness. No notification during normal load is not a failure; no dangerous thermal, memory, or disk conditions are induced.",
-              "- No fixed pass/fail tolerance is asserted: compare results under repeatable idle and workload phases. "
+              "- Only this script’s sampler is isolated; close other GPU/SMART monitoring utilities before running. Metal duty is a workload check, not a GPU utilization reference. No fixed pass/fail tolerance is asserted: compare results under repeatable idle and workload phases. "
               "A single run, small device fluctuations or different background jobs can distort A/B results.",
               "- Raw per-run CSVs, logs and metadata.json are saved alongside this report.", ""]
     (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
@@ -1004,23 +1033,118 @@ def self_test():
     assert host_cpu_pct((0,0,0,0),(75,5,20,0)) == 80
     assert host_cpu_pct((0xffffffff,0,0,0),(3,0,4,0)) == 50
     assert host_cpu_pct(None,(0,0,0,0)) is None
-    def row(pair, version, value, fresh=1, source=1, ok=1, warmup=0):
-        return {"phase": "idle", "pair": pair, "version": version,
-                "warmup": warmup, "pair_timing_ok": ok, "pair_skew_s": .01,
-                "fresh_temp": fresh, "p_hotspot_raw_c": value, "p_hotspot_source": source,
-                "cpu_pct": 20, "ref_cpu_pct": 19}
-    pairs = []
-    for i, (a,b) in enumerate([(40, 41), (40, None), (40, 50), (40, 50), (40,50), (40,50)]):
-        pairs.extend([row(i,"before",a,ok=int(i!=4),warmup=int(i==5)),
-                      row(i,"after",b,fresh=int(i!=2),source=(2 if i==3 else 1),
-                          ok=int(i!=4),warmup=int(i==5))])
-    result, ref, diag = summarize_sensors(pairs)
-    m = next(x for x in result if x["metric"] == "p_hotspot_raw_c")
-    assert m["n"] == 1 and m["mae"] == 1
-    assert m["freshness_mismatch"] == 1 and m["source_mismatch"] == 1
-    assert m["availability_mismatch"] == 1
-    assert diag[0]["pairs_timing_rejected"] == 1 and diag[0]["pairs_total"] == 5
+    def row(round_no, version, sample, gpu, fresh=1, smart=None, source=1, ok=1, warmup=0):
+        return {"phase": "gpu-load", "round": round_no, "version": version,
+                "position": 1 if version == "before" else 2,
+                "sample": sample, "warmup": warmup, "sample_timing_ok": ok,
+                "schedule_lag_s": .01, "fresh_temp": 1, "p_hotspot_source": source,
+                "p_hotspot_raw_c": 40, "fresh_smart": fresh, "smart_health_ok": smart,
+                "gpu_pct": gpu, "cpu_pct": 20, "ref_cpu_pct": 19}
+    samples = [
+        row(1, "before", 0, 94, smart=1),
+        row(1, "before", 1, 0, fresh=0, smart=1),  # explicit GPU zero, cached SMART ignored
+        row(1, "before", 2, None, smart=None),  # missing GPU and failed fresh SMART
+        row(1, "before", 3, 20, ok=0),  # timing-rejected
+        row(1, "before", 4, 20, warmup=1),
+        row(1, "after", 0, 94, smart=1, source=2),
+        row(1, "after", 1, 94, fresh=0, smart=1, source=2),
+        row(2, "before", 0, 1, smart=1),  # incomplete round; not in comparison
+    ]
+    result, ref, diag, session_stats = summarize_sensors(samples)
+    gpu = next(x for x in result if x["metric"] == "gpu_pct")
+    assert gpu["before_attempts"] == 3 and gpu["before_available"] == 2
+    assert gpu["before_zero"] == 1 and gpu["after_zero"] == 0 and gpu["before_zero_pct"] == 50
+    assert gpu["before_median"] == 47 and gpu["after_median"] == 94 and gpu["median_delta"] == 47
+    assert gpu["comparable_rounds"] == 1 and "mae" not in gpu
+    smart = next(x for x in result if x["metric"] == "smart_health_ok")
+    assert (smart["before_attempts"], smart["before_available"]) == (2, 1)
+    assert (smart["after_attempts"], smart["after_available"]) == (1, 1)
+    assert smart["median_delta"] == 0
+    temp = next(x for x in result if x["metric"] == "p_hotspot_raw_c")
+    assert temp["same_source"] == 0 and temp["median_delta"] is None
+    assert diag[0]["samples_timing_rejected"] == 1 and diag[0]["samples_total"] == 4
     assert next(x for x in ref if x["metric"] == "cpu_pct")["mae"] == 1
+    assert not any(x["metric"] == "gpu_pct" for x in ref)
+    assert len([x for x in session_stats if x["metric"] == "gpu_pct"]) == 3
+    # The embedded probe must not re-read Device Utilization % or publish a
+    # contended GPU reference. Exactly one production sampler call per sample.
+    assert "Device Utilization %" not in PROBE_C and "reference_gpu(" not in PROBE_C
+    assert PROBE_C.count("mm_monitor_sample_full(") == 1
+    assert PROBE_C.count("mm_monitor_sample_disk_detail(") == 1
+
+    # Exercise actual orchestration with a fake clock/processes. Opening a new
+    # Probe while the previous one is live fails the test; test AB/BA and cleanup
+    # on error without launching real hardware work.
+    from types import SimpleNamespace
+    from unittest import mock
+    events = []
+    class FakeClock:
+        now = 0.0
+        def monotonic(self):
+            return self.now
+        def sleep(self, seconds):
+            self.now += seconds
+    clock = FakeClock()
+    class FakeProbe:
+        active = 0
+        fail = False
+        def __init__(self, executable, log):
+            assert FakeProbe.active == 0
+            assert FakeWorkload.active == 1
+            FakeProbe.active += 1
+            self.tag = log.stem
+            self.ready = False
+            events.append(("open", self.tag))
+        def send(self, command):
+            assert command == "S" and FakeProbe.active == 1
+        def receive(self, timeout=60):
+            if not self.ready:
+                self.ready = True
+                return "READY"
+            if FakeProbe.fail:
+                raise RuntimeError("simulated sampling failure")
+            return json.dumps({"start_s": clock.now, "end_s": clock.now + .001,
+                               "gpu_pct": 94, "fresh_smart": 0})
+        def close(self):
+            assert FakeProbe.active == 1
+            FakeProbe.active -= 1
+            events.append(("close", self.tag))
+    class FakeWorkload:
+        active = 0
+        def __init__(self, *args):
+            pass
+        def start(self):
+            assert FakeWorkload.active == FakeProbe.active == 0
+            FakeWorkload.active += 1
+        def check(self):
+            assert FakeWorkload.active == 1
+        def close(self):
+            assert FakeProbe.active == 0 and FakeWorkload.active == 1
+            FakeWorkload.active -= 1
+    test_args = SimpleNamespace(sensor_rounds=2, cooldown=1, warmup=4, sensor_seconds=6,
+                                sensor_interval=2, max_lag=.75)
+    with tempfile.TemporaryDirectory() as directory:
+        folder = pathlib.Path(directory)
+        with mock.patch.dict(globals(), {"Probe": FakeProbe, "Workload": FakeWorkload,
+                                         "ensure_quit": lambda: None}), \
+             mock.patch.object(time, "monotonic", clock.monotonic), \
+             mock.patch.object(time, "sleep", clock.sleep):
+            records = sensor_phase("gpu-load", folder, folder, test_args)
+            order = [tag for action, tag in events if action == "open"]
+            assert order == ["sensor-gpu-load-r1-before", "sensor-gpu-load-r1-after",
+                             "sensor-gpu-load-r2-after", "sensor-gpu-load-r2-before"]
+            assert [tag for action, tag in events if action == "close"] == order
+            assert sum(not r["warmup"] for r in records) == 12
+            assert FakeWorkload.active == FakeProbe.active == 0
+            FakeProbe.fail = True
+            try:
+                sensor_phase("idle", folder, folder, test_args)
+            except RuntimeError as exc:
+                assert str(exc) == "simulated sampling failure"
+            else:
+                raise AssertionError("failed probe unexpectedly continued")
+            assert FakeWorkload.active == FakeProbe.active == 0
+            assert events[-1] == ("close", "sensor-idle-r1-before")
     test_runs = [dict(mode="compact",version=v,avg_cpu_pct_one_core=c,
                  rss_median_mib=20,rss_peak_mib=30,footprint_median_mib=10,footprint_peak_mib=15)
                  for v,c in (("before",2),("after",1))]
@@ -1045,7 +1169,7 @@ def self_test():
             'READY\n{"window_s": 2, "gpu_command_s": 1.8, "batches": 10, "timed_batches": 10}\n'
             '{"window_s": 2, "gpu_command_s": 0, "batches": 10, "timed_batches": 0}\n')
         report(pathlib.Path(d), {"before":"A","after":"B","chip":"test","macos":"test",
-                                "options":{"seconds":30,"rounds":1}}, checked, pairs)
+                                "options":{"seconds":30,"rounds":1}}, checked, samples)
         with pathlib.Path(d, "gpu_workload_windows.csv").open() as f:
             windows = list(csv.DictReader(f))
         assert float(windows[0]["gpu_command_duty_pct"]) == 90
@@ -1053,9 +1177,9 @@ def self_test():
     with tempfile.TemporaryDirectory() as d:
         report(pathlib.Path(d), {"before":"A","after":"B","chip":"test","macos":"test",
                                 "options":{"seconds":30,"rounds":1}},
-               test_runs, pairs)
+               test_runs, samples)
         assert (pathlib.Path(d)/"report.md").exists()
-    print("PASS: synthetic report, pairing, freshness, source, UI verification, load logging and cleanup (not hardware).")
+    print("PASS: isolated AB/BA ordering and cleanup, fresh availability/zero handling, distributions, references, UI and load logging (not hardware).")
 
 
 def parse_args():
@@ -1071,9 +1195,13 @@ def parse_args():
     p.add_argument("--rounds", type=int, default=2, help="number of paired runs per mode; order AB, BA ...")
     p.add_argument("--interval", type=float, default=2, help="process resource polling interval (seconds)")
     p.add_argument("--modes", default="compact,detailed", help="comma-separated compact,detailed,open,alerts (last two interactive)")
-    p.add_argument("--sensor-seconds", type=float, default=120, help="sensor measurement per phase; 0 skips sensors")
+    p.add_argument("--sensor-seconds", type=float, default=120, help="sensor measurement per version per phase; 0 skips sensors")
+    p.add_argument("--sensor-rounds", type=int, default=1, help="isolated A/B rounds per sensor phase (2 gives AB/BA)")
+    p.add_argument("--sensor-phases", default=None,
+                   help="comma-separated idle,cpu-load,gpu-load,mixed (default all enabled profiles)")
     p.add_argument("--sensor-interval", type=float, default=2.1, help="sensor probe cadence, seconds")
-    p.add_argument("--max-skew", type=float, default=.75, help="maximum allowed paired-probe start skew, seconds")
+    p.add_argument("--max-lag", "--max-skew", dest="max_lag", type=float, default=.75,
+                   help="maximum isolated probe schedule lag, seconds (legacy --max-skew alias)")
     p.add_argument("--load-workers", type=int, default=0, help="CPU workers (0-10, 8 recommended for Mac mini M4)")
     p.add_argument("--gpu-load", action="store_true", help="native Metal GPU-load sensor phase; mixed when CPU workers enabled")
     p.add_argument("--resource-loads", default="idle",
@@ -1088,10 +1216,10 @@ def parse_args():
     args = p.parse_args()
     if args.self_test or args.check_native:
         return args
-    numeric = [args.seconds,args.warmup,args.cooldown,args.interval,args.sensor_seconds,args.sensor_interval,args.max_skew]
+    numeric = [args.seconds,args.warmup,args.cooldown,args.interval,args.sensor_seconds,args.sensor_interval,args.max_lag]
     if (not all(math.isfinite(x) for x in numeric) or args.seconds < 10 or args.warmup < 4
         or args.cooldown < 0 or args.interval < .5 or args.interval > args.seconds or args.rounds < 1
-        or args.sensor_seconds < 0 or args.sensor_interval < 1.5 or args.max_skew <= 0
+        or args.sensor_seconds < 0 or args.sensor_interval < 1.5 or args.max_lag <= 0 or args.sensor_rounds < 1
         or args.load_workers not in range(11)
         or (args.alerts_seconds is not None and
             (not math.isfinite(args.alerts_seconds) or args.alerts_seconds < args.interval or args.alerts_seconds < 10))):
@@ -1108,6 +1236,18 @@ def parse_args():
         p.error("CPU resource load requires --load-workers")
     if any(x in ("gpu-load", "mixed") for x in args.resource_loads) and not args.gpu_load:
         p.error("GPU resource load requires --gpu-load")
+    profiles = ["idle"]
+    if args.load_workers:
+        profiles.append("cpu-load")
+    if args.gpu_load:
+        profiles.append("gpu-load")
+    if args.load_workers and args.gpu_load:
+        profiles.append("mixed")
+    args.sensor_phases = (profiles if args.sensor_phases is None else
+                          [x.strip() for x in args.sensor_phases.split(",") if x.strip()])
+    if (not args.sensor_phases or len(set(args.sensor_phases)) != len(args.sensor_phases)
+            or any(x not in profiles for x in args.sensor_phases)):
+        p.error("--sensor-phases needs unique enabled profiles (CPU requires --load-workers, GPU requires --gpu-load)")
     if args.sensor_only and not args.sensor_seconds:
         p.error("--sensor-only requires --sensor-seconds > 0")
     if not args.sensor_only and any(x in ("open", "alerts") for x in args.modes) and not sys.stdin.isatty():
@@ -1174,6 +1314,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     meta = {"utc_start":iso_now(),"before":shas["before"],"after":shas["after"],
             "chip":chip,"macos":macos,"model":capture(["sysctl","-n","hw.model"]),
+            "sensor_method":"isolated-ab-ba-distributions-v1",
             "physical_memory_bytes":capture(["sysctl","-n","hw.memsize"]),
             "logical_cpu_count":capture(["sysctl","-n","hw.logicalcpu"]),
             "clang":capture(["xcrun","clang","--version"]),
@@ -1215,15 +1356,7 @@ def main():
                                 csv_file(out/"resource_runs.csv",runs)
                                 time.sleep(args.cooldown)
             if args.sensor_seconds:
-                profiles = ["idle"]
-                if args.load_workers:
-                    profiles.append("cpu-load")
-                if args.gpu_load:
-                    profiles.append("gpu-load")
-                if args.load_workers and args.gpu_load:
-                    profiles.append("mixed")
-                for profile in profiles:
-                    time.sleep(args.cooldown)
+                for profile in args.sensor_phases:
                     sensor_rows.extend(sensor_phase(profile,work,out,args))
             report(out,meta,runs,sensor_rows)
         finally:
