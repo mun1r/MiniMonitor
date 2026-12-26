@@ -532,17 +532,27 @@ static void test_edge_cases(void) {
     assert(strcmp(mm_wifi_quality_label(true, true, -75), "Fair") == 0);
     assert(strcmp(mm_wifi_quality_label(true, true, -76), "Weak") == 0);
 
-    // Session byte formatter & NVMe data units -> TB conversion.
+    // Session byte formatter (decimal, Apple file-size convention)
+    // & NVMe data units -> TB conversion.
     mm_format_bytes(512, buf, sizeof(buf));
     assert(strcmp(buf, "512 B") == 0);
-    mm_format_bytes(74 * 1024, buf, sizeof(buf));
+    mm_format_bytes(74 * 1000, buf, sizeof(buf));
     assert(strcmp(buf, "74 KB") == 0);
-    mm_format_bytes(3 * 1048576 + 209715, buf, sizeof(buf));
+    mm_format_bytes(3200000, buf, sizeof(buf));
     assert(strcmp(buf, "3.2 MB") == 0);
-    mm_format_bytes(2ULL * 1073741824ULL, buf, sizeof(buf));
+    mm_format_bytes(2000000000ULL, buf, sizeof(buf));
     assert(strcmp(buf, "2.00 GB") == 0);
     mm_format_bytes(1500000000000ULL, buf, sizeof(buf));
     assert(strcmp(buf, "1.50 TB") == 0);
+    // Promotion at each tier's rounding boundary, never "1000 KB".
+    mm_format_bytes(999499, buf, sizeof(buf));
+    assert(strcmp(buf, "999 KB") == 0);
+    mm_format_bytes(999500, buf, sizeof(buf));
+    assert(strcmp(buf, "1.0 MB") == 0);
+    mm_format_bytes(999949999ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "999.9 MB") == 0);
+    mm_format_bytes(999950000ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "1.00 GB") == 0);
     assert_near(mm_nvme_data_units_to_tb(10000000ULL, 0), 5.12, 1e-6);
     // The 128-bit high word contributes; it is not truncated away.
     assert_near(mm_nvme_data_units_to_tb(0, 1),
@@ -969,6 +979,11 @@ static void test_top_processes_cadence_and_identity(void) {
     curr.sample_uptime = 15.0;
     assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
     assert(pct == 0.0);
+    // Absurd counter jump beyond every logical core is rejected,
+    // not ranked first. Timebase 1:1 means ticks are nanoseconds:
+    // 1000 s of CPU inside a 5 s interval.
+    curr.total_cpu_ticks = prev.total_cpu_ticks + 1000ULL * 1000000000ULL;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 1, 1, &pct));
     curr.sample_uptime = 10.399;
     assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
     curr.sample_uptime = 25.001;
