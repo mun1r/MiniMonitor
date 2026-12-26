@@ -15,6 +15,32 @@ enum PureTests {
     }
 
     static func main() {
+        // Exercise the idle-sleep token lifecycle with a fake API.
+        // No actual power-management assertion is made by the tests.
+        var begins = 0
+        var ends = 0
+        let token = NSObject()
+        var awake: KeepAwake? = KeepAwake(begin: {
+            begins += 1
+            return token
+        }, end: { activity in
+            check(activity === token, "Keep Awake releases the owned token")
+            ends += 1
+        })
+        check(awake?.isEnabled == false, "Keep Awake defaults off")
+        awake?.toggle()
+        check(awake?.isEnabled == true && begins == 1, "Keep Awake toggle starts one activity")
+        awake?.setEnabled(true)
+        check(begins == 1, "Keep Awake repeated enable is idempotent")
+        awake?.toggle()
+        check(awake?.isEnabled == false && ends == 1, "Keep Awake toggle releases activity")
+        awake?.setEnabled(false)
+        check(ends == 1, "Keep Awake repeated disable is idempotent")
+        awake?.setEnabled(true)
+        check(begins == 2 && awake?.isEnabled == true, "Keep Awake can re-enable")
+        awake = nil
+        check(ends == 2, "Keep Awake deinit releases remaining activity")
+
         // Delayed delivery, old enable epochs, and SMART-only observations
         // must not inflate the regular alert debounce.
         var freshness = AlertFreshnessGate()
