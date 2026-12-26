@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     // Toggling from `popover.isShown` eats the reopen click while the
     // close animation is still running.
     private var popoverState = PopoverToggleState()
-    // Set in `menuWillClose` when a plain left click on the status
+    // Set in `menuDidClose` when a plain left click on the status
     // button dismisses the options menu, so the popover can open as
     // soon as menu tracking ends instead of needing a second click.
     private var openPopoverAfterMenuClose = false
@@ -826,19 +826,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
-    func menuWillClose(_ menu: NSMenu) {
-        // Local event monitors are not called during menu tracking,
-        // so infer the dismissing click from the buttons still held,
-        // the current event, and the pointer position. Esc and item
-        // selection have no mouse-down on the status button;
-        // right-click and Control-click are excluded by the pure
-        // decision in shouldOpenPopoverAfterMenuClose.
+    func menuDidClose(_ menu: NSMenu) {
+        // NSMenuDelegate has menuWillOpen/menuDidClose, no
+        // menuWillClose. Local event monitors are not called during
+        // menu tracking, so infer the dismissing click from the
+        // buttons still held, the current event, and the pointer
+        // position. By didClose the click may already be released,
+        // so mouse-up counts as evidence too; the pointer position
+        // separates a click on the status button from selecting a
+        // menu item, and Esc has no mouse event at all. Right-click
+        // and Control-click are excluded by the pure decision in
+        // shouldOpenPopoverAfterMenuClose.
         let pressed = NSEvent.pressedMouseButtons
-        let current = NSApp.currentEvent
+        let currentType = NSApp.currentEvent?.type
         let leftMouseDown = pressed & 1 != 0
-            || current?.type == .leftMouseDown
+            || currentType == .leftMouseDown
+            || currentType == .leftMouseUp
         let rightMouseDown = pressed & 2 != 0
-            || current?.type == .rightMouseDown
+            || currentType == .rightMouseDown
+            || currentType == .rightMouseUp
         var pointerInStatusButton = false
         if let button = statusItem.button, let window = button.window {
             let frameOnScreen = window.convertToScreen(
@@ -851,6 +857,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             rightMouseDown: rightMouseDown,
             controlDown: NSEvent.modifierFlags.contains(.control),
             pointerInStatusButton: pointerInStatusButton)
+        if openPopoverAfterMenuClose {
+            // showOptionsMenu also checks this flag right after
+            // popUp returns. Whichever runs first opens the popover
+            // and clears the flag; this async fallback covers
+            // menuDidClose arriving after popUp has already returned.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.openPopoverAfterMenuClose else {
+                    return
+                }
+                self.openPopoverAfterMenuClose = false
+                self.openPopover()
+            }
+        }
     }
 
     // MARK: Opt-in alerts
