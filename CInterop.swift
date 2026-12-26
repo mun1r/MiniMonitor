@@ -4,7 +4,7 @@ import Foundation
 //
 // The sampler core stays in C (SystemMonitor.c): it is the hot path, it is
 // already audited, and a Swift port would mostly be unsafe-pointer plumbing
-// around IOKit and the private IOHID/IOReport/AppleSMC APIs. Everything
+// around IOKit and the private IOReport/AppleSMC APIs. Everything
 // above it is Swift. This file is the whole seam between the two: the C
 // struct's fixed-size arrays import into Swift as tuples, so they are
 // converted to ordinary Swift values here and nowhere else.

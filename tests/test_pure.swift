@@ -109,7 +109,7 @@ enum PureTests {
         check(percentText(5.14, detail: true) == "5.1%",
               "detail percent one decimal")
         check(percentText(10.04, detail: true) == "10.0%",
-              "detail GPU percent one decimal")
+              "detail CPU percent one decimal")
         check(memoryText(usedGB: 10.224, totalGB: 16, detail: false)
               == "10.2 / 16 GB", "overview memory one decimal")
         check(memoryText(usedGB: 10.224, totalGB: 16, detail: true)
@@ -118,6 +118,9 @@ enum PureTests {
         check(powerHistoryVisibleLabel("History \u{00B7} System \u{00B7} ~5\u{2013}6 min")
               == "History \u{00B7} System",
               "history visible label drops span")
+        check(powerHistoryVisibleLabel("History \u{00B7} SoC package \u{00B7} ~5\u{2013}6 min")
+              == "History \u{00B7} SoC package",
+              "history visible label SoC package drops span")
         check(powerHistoryVisibleLabel("History \u{00B7} unavailable")
               == "History \u{00B7} unavailable",
               "history visible label unavailable")
@@ -127,8 +130,8 @@ enum PureTests {
               "thermal nominal neutral")
         check(thermalAccent(available: true, thermalRawValue: 1) == .warn,
               "thermal moderate warn")
-        check(thermalAccent(available: true, thermalRawValue: 2) == .hot,
-              "thermal heavy hot")
+        check(thermalAccent(available: true, thermalRawValue: 2) == .heavy,
+              "thermal heavy")
         check(thermalAccent(available: true, thermalRawValue: 3) == .hot,
               "thermal critical hot")
         check(thermalAccent(available: false, thermalRawValue: 3)

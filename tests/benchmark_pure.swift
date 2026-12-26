@@ -17,7 +17,7 @@ import Foundation
 enum PureBenchmark {
     static func main() {
         // Deterministic 60-point history with NaN gaps, shaped
-        // like a real CPU/GPU history.
+        // like a real CPU history.
         var values: [Double] = []
         var state: UInt64 = 0x9E3779B97F4A7C15
         for index in 0..<60 {

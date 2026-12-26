@@ -486,6 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 self.updateMenuBar(with: latest)
                 if self.isPopoverOpen {
                     self.dashboard?.update(with: latest)
+                    self.resizePopoverToFit()
                 }
             } else {
                 self.updateThermalIcon()
@@ -500,7 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let image = NSImage(size: base.size, flipped: false) { rect in
             base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
             Theme.thermalIndicatorColor(rawValue: thermalRawValue).setFill()
-            rect.fill(using: .sourceAtop)
+            rect.fill(using: .sourceIn)
             return true
         }
         image.isTemplate = false
