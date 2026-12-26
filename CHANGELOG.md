@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Simplify `Thermal & Power` detail view for Mac mini by removing the
+  redundant `AC Power` row so only `System Power` (or `SoC` fallback)
+  and its history chart are shown; remove the unused
+  `adapterPowerLabel` Swift wrapper.
 - P1 improvements (conditional thermal icon, E/P core separation, and
   memory process grouping):
   - Render the menu bar thermal icon as a monochrome template image

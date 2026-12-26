@@ -87,12 +87,6 @@ extension MMMonitorSnapshot {
         cLabel(mm_power_history_label(powerHistorySource))
     }
 
-    /// "Connected" only when a positive adapter reading proves it;
-    /// otherwise "Power unavailable".
-    var adapterPowerLabel: String {
-        cLabel(mm_adapter_power_label(hasAdapterPower))
-    }
-
     var memoryPressureText: String {
         guard let label = mm_memory_pressure_label(memoryPressure) else {
             return "Unknown"
