@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a single **Keep Awake** toggle to the contextual menu. It requests
+  idle-system-sleep prevention only while enabled, without forcing the
+  display on or spawning a helper process. Defaults off at every launch.
+
 - P1 improvements (conditional thermal icon, E/P core separation, and
   memory process grouping):
   - Render the menu bar thermal icon as a monochrome template image
