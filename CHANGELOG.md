@@ -7,6 +7,15 @@
   instead of resetting to its vibrant-light default, the options menu uses
   the same effective appearance explicitly, and Auto light/dark transitions
   update an open popover.
+- Fix the popover needing two left clicks to open after the right-click
+  menu or after closing it with the status icon. Dismissal is now owned by
+  MiniMonitor (`.applicationDefined` popover, outside-click monitors, Esc)
+  instead of racing `.transient` against the status-button action, toggle
+  intent is tracked separately from `isShown` so a reopen clicked during
+  the close animation is queued rather than eaten, and a plain left click
+  on the icon that dismisses the options menu switches straight to the
+  popover. Right-clicking the icon again, Control-click, Esc, outside
+  clicks, and menu item selection still only close the menu.
 
 - Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
   - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted

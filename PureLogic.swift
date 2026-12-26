@@ -185,6 +185,99 @@ func stablePopoverHeight(current: Double, measured: Double,
     reset || current <= 0 ? measured : max(current, measured)
 }
 
+// MARK: - Popover toggle state
+
+/// Desired popover visibility, kept separate from `NSPopover.isShown`.
+/// `isShown` stays true while the close animation runs, so toggling from
+/// it eats the click that should reopen the popover. This state machine
+/// records the user's intent synchronously: a reopen requested during
+/// closing is queued and returned as `.show` from `didClose()`, and a
+/// close requested during showing is returned immediately as `.close`.
+/// A system-initiated close (phase still `.open`/`.showing` when
+/// `willClose()` arrives, because no close was requested) clears the
+/// intent instead of queueing a reopen.
+struct PopoverToggleState: Equatable {
+    enum Phase: Equatable {
+        case closed, showing, open, closing
+    }
+
+    enum Action: Equatable {
+        case none, show, close
+    }
+
+    private(set) var phase: Phase = .closed
+    private(set) var desiredOpen = false
+
+    mutating func requestToggle() -> Action {
+        desiredOpen.toggle()
+        return reconcile()
+    }
+
+    mutating func requestOpen() -> Action {
+        desiredOpen = true
+        return reconcile()
+    }
+
+    mutating func requestClose() -> Action {
+        desiredOpen = false
+        return reconcile()
+    }
+
+    mutating func willShow() {
+        if phase == .closed || phase == .showing {
+            phase = .showing
+        }
+    }
+
+    mutating func didShow() -> Action {
+        guard phase == .showing else { return .none }
+        phase = .open
+        return reconcile()
+    }
+
+    mutating func willClose() {
+        if phase == .open || phase == .showing {
+            // No close was requested through this state machine, so
+            // AppKit is closing the popover on its own; do not treat
+            // the still-true intent as a queued reopen.
+            desiredOpen = false
+        }
+        if phase != .closed {
+            phase = .closing
+        }
+    }
+
+    mutating func didClose() -> Action {
+        phase = .closed
+        return reconcile()
+    }
+
+    private mutating func reconcile() -> Action {
+        if desiredOpen {
+            guard phase == .closed else { return .none }
+            phase = .showing
+            return .show
+        }
+        guard phase == .showing || phase == .open else { return .none }
+        phase = .closing
+        return .close
+    }
+}
+
+/// Whether dismissing the right-click options menu should switch
+/// straight to the popover. Only a plain left click exactly on the
+/// status button counts: right-clicking the icon again, Control-click,
+/// Esc, clicking elsewhere, and selecting an item all just close the
+/// menu. Menu tracking consumes that left click, so without this the
+/// popover needs a second click to open.
+func shouldOpenPopoverAfterMenuClose(leftMouseDown: Bool,
+                                     rightMouseDown: Bool,
+                                     controlDown: Bool,
+                                     pointerInStatusButton: Bool) -> Bool {
+    leftMouseDown && !rightMouseDown && !controlDown
+        && pointerInStatusButton
+}
+
 // MARK: - Number formatting rules
 //
 // Overview is the glanceable surface: integer percents, one-decimal

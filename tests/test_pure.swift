@@ -102,6 +102,85 @@ enum PureTests {
                                   reset: true) == 360,
               "popover height resets on page change")
 
+        // Popover toggle: intent is recorded synchronously, so a click
+        // during the close animation queues the reopen instead of
+        // being eaten by `isShown` still reading true.
+        var popoverState = PopoverToggleState()
+        check(popoverState.requestToggle() == .show
+              && popoverState.desiredOpen
+              && popoverState.phase == .showing,
+              "popover toggle from closed shows")
+        popoverState.willShow()
+        check(popoverState.didShow() == .none
+              && popoverState.phase == .open,
+              "popover didShow settles open")
+        check(popoverState.requestToggle() == .close
+              && !popoverState.desiredOpen
+              && popoverState.phase == .closing,
+              "popover toggle from open closes")
+        check(popoverState.requestToggle() == .none
+              && popoverState.desiredOpen
+              && popoverState.phase == .closing,
+              "popover reopen during closing is queued")
+        popoverState.willClose()
+        check(popoverState.desiredOpen,
+              "requested close keeps queued reopen intent")
+        check(popoverState.didClose() == .show
+              && popoverState.phase == .showing,
+              "popover queued reopen shows after didClose")
+        popoverState.willShow()
+        _ = popoverState.didShow()
+        // System-initiated close: no request preceded willClose, so
+        // the intent clears and didClose must not reopen.
+        popoverState.willClose()
+        check(!popoverState.desiredOpen
+              && popoverState.phase == .closing,
+              "system popover close clears intent")
+        check(popoverState.didClose() == .none
+              && popoverState.phase == .closed,
+              "system popover close does not reopen")
+        // Close requested while still showing, then a late didShow
+        // must not resurrect the open phase.
+        check(popoverState.requestOpen() == .show,
+              "popover requestOpen from closed shows")
+        check(popoverState.requestOpen() == .none,
+              "popover requestOpen while showing is idempotent")
+        check(popoverState.requestClose() == .close
+              && popoverState.phase == .closing,
+              "popover close during showing closes")
+        check(popoverState.didShow() == .none
+              && popoverState.phase == .closing,
+              "late didShow does not undo requested close")
+        check(popoverState.didClose() == .none
+              && popoverState.phase == .closed,
+              "popover close during showing settles closed")
+        check(popoverState.requestClose() == .none,
+              "popover requestClose while closed is idempotent")
+
+        // Menu-to-popover switch: only a plain left click on the
+        // status button that dismisses the options menu opens the
+        // popover; every other dismissal just closes the menu.
+        check(shouldOpenPopoverAfterMenuClose(
+                leftMouseDown: true, rightMouseDown: false,
+                controlDown: false, pointerInStatusButton: true),
+              "menu dismissed by left click on icon opens popover")
+        check(!shouldOpenPopoverAfterMenuClose(
+                leftMouseDown: false, rightMouseDown: true,
+                controlDown: false, pointerInStatusButton: true),
+              "menu dismissed by right click on icon stays closed")
+        check(!shouldOpenPopoverAfterMenuClose(
+                leftMouseDown: true, rightMouseDown: false,
+                controlDown: true, pointerInStatusButton: true),
+              "menu dismissed by control click on icon stays closed")
+        check(!shouldOpenPopoverAfterMenuClose(
+                leftMouseDown: true, rightMouseDown: false,
+                controlDown: false, pointerInStatusButton: false),
+              "menu dismissed by outside click stays closed")
+        check(!shouldOpenPopoverAfterMenuClose(
+                leftMouseDown: false, rightMouseDown: false,
+                controlDown: false, pointerInStatusButton: true),
+              "menu dismissed by Esc or item stays closed")
+
         // Number rules: overview integer/one-decimal, detail
         // one/two-decimal, watts always spaced.
         check(percentText(5.14, detail: false) == "5%",
