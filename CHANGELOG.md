@@ -5,7 +5,7 @@
 - Ignore activating clicks targeting the popover window itself in the
   global outside-click monitor (matching `event.windowNumber` against
   the popover window number) so clicking inside an open popover does
-  not dismiss it.
+  not dismiss it, and scope `Esc` dismissal to the popover window.
 - Add a clickable `Memory Pressure ›` row on the Memory page that opens
   a `Memory Processes` sub-page showing the Top 10 user processes by
   physical footprint (`proc_pid_rusage` / `ri_phys_footprint`), sampled

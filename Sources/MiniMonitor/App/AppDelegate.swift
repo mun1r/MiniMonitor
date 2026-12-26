@@ -567,8 +567,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         ) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
-                // Esc (53) closes the popover and goes no further.
-                if event.keyCode == 53 {
+                // Esc (53) closes the popover only when targeting the popover window.
+                if event.keyCode == 53, self.isEventInsidePopover(event) {
                     self.closePopover()
                     return nil
                 }
