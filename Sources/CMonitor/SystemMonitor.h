@@ -19,14 +19,22 @@ typedef enum {
     MMMemoryPressureCritical = 4,
 } MMMemoryPressure;
 
-#define MM_MAX_CPU_CORES     64
-#define MM_MAX_TOP_PROCESSES 5
+#define MM_MAX_CPU_CORES        64
+#define MM_MAX_TOP_PROCESSES    5
+#define MM_MAX_EXTERNAL_VOLUMES 4
 
 typedef struct {
     int32_t pid;
-    char    name[32];
+    char    name[64];
     double  cpuPercent;
 } MMTopProcess;
+
+typedef struct {
+    char   name[64];
+    double totalGB;
+    double availableGB;
+    double usedPercent;
+} MMExternalVolume;
 
 /// Flat, self-contained snapshot passed by value from background .utility queue to UI.
 typedef struct {
@@ -140,6 +148,8 @@ typedef struct {
     uint64_t smartMediaErrors;
     uint64_t smartPowerCycles;
     uint64_t smartPowerOnHours;
+    int              externalVolumeCount;
+    MMExternalVolume externalVolumes[MM_MAX_EXTERNAL_VOLUMES];
 
     // Total Power (AppleSMC System/Adapter + IOReport/CLPC SoC package fallback).
     // Headline presentation is derived by mm_power_presentation() so overview
@@ -281,7 +291,7 @@ const char *mm_power_history_label(int source);
 // PD0R proves the same. Because the two keys alias one rail, the
 // fallback may not help if their shared source fails. A missing
 // reading proves nothing about the plug on this battery-less Mac
-// mini, so it must not claim "Plugged in" (or "unplugged").
+// mini, so it must not claim "Connected" (or "unplugged").
 const char *mm_adapter_power_label(bool has_adapter_power);
 
 // Power-history source lock/relock state (pure logic, unit-tested).

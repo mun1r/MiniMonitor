@@ -318,7 +318,7 @@ struct AlertEngine {
         let message = errorsIncreased
             ? "Internal SSD media errors increased to "
                 + "\(smart.mediaErrors)."
-            : "Internal SSD SMART status is no longer OK."
+            : "Internal SSD SMART status is no longer Verified."
         return AlertEvent(category: .smart, severity: 2,
                           message: message)
     }

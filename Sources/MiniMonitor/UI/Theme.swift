@@ -79,14 +79,19 @@ enum Theme {
     }
 
     // A smaller icon needs legible color against either menu-bar appearance,
-    // especially when Increase Contrast is enabled. Keep the thermal hue.
+    // especially over the active highlight pill and when Increase Contrast is enabled.
+    private static let menuBarGreen = adaptive(dark: (0.36, 0.86, 0.48), light: (0.07, 0.50, 0.19))
     private static let iconGreen = adaptive(dark: (0.50, 0.95, 0.58), light: (0.10, 0.43, 0.17))
     private static let iconAmber = adaptive(dark: (1.0, 0.87, 0.35), light: (0.55, 0.35, 0.02))
     private static let iconOrange = adaptive(dark: (1.0, 0.66, 0.36), light: (0.65, 0.27, 0.02))
     private static let iconRed = adaptive(dark: (1.0, 0.50, 0.53), light: (0.70, 0.08, 0.13))
 
     static func menuBarThermalIndicatorColor(rawValue: Int, increasedContrast: Bool) -> NSColor {
-        guard increasedContrast else { return thermalIndicatorColor(rawValue: rawValue) }
+        guard increasedContrast else {
+            return thermalIconLevel(rawValue: rawValue) == .nominal
+                ? menuBarGreen
+                : thermalIndicatorColor(rawValue: rawValue)
+        }
         switch thermalIconLevel(rawValue: rawValue) {
         case .nominal: return iconGreen
         case .fair: return iconAmber

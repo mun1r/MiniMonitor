@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Polish CPU, Memory, Storage, Thermal & Power, and menu bar icon:
+  - Resolve truncated top-5 CPU process names (>31-char `pbi_name`) via
+    `proc_pidpath` basename into `MMTopProcess.name[64]` and enforce
+    single-line `…` tail truncation.
+  - Display `0 bytes` for zero Memory/Swap values (matching macOS
+    Activity Monitor).
+  - Show Apple silicon E/P cluster counts in `Per-Core Usage` from
+    `sysctl hw.perflevel*` without guessing core-bar ordering.
+  - Rename `Power Adapter` / `Plugged in` to `AC Power` / `Connected`
+    for Mac mini desktop terminology.
+  - Compact Storage SMART to a single `SMART Status` row (`Verified`
+    when healthy), revealing `Media Errors`, `Wear Remaining`, and
+    `Available Spare` only when unhealthy or media errors > 0, and add
+    an on-demand `External Volumes` section enumerated via non-blocking
+    `getfsstat(..., MNT_NOWAIT)`.
+  - Use `.semibold` weight and a deeper light-mode green for the menu
+    bar thermal icon over the active highlight pill.
 - Organize source files into `Sources/CMonitor/` and
   `Sources/MiniMonitor/{App,Core,UI}` with no behavior change; update
   `build.sh`, `tests/run_tests.sh`, benchmark scripts (keeping legacy

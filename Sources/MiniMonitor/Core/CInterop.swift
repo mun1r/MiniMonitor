@@ -50,13 +50,22 @@ extension MMMonitorSnapshot {
     var diskReadPoints: [Double] { tupleElements(diskReadHistory, count: diskIOHistoryCount) }
     var diskWritePoints: [Double] { tupleElements(diskWriteHistory, count: diskIOHistoryCount) }
     var powerPoints: [Double] { tupleElements(powerHistory, count: powerHistoryCount) }
+    var externalVolumeList: [(name: String, totalGB: Double, availableGB: Double, usedPercent: Double)] {
+        let items: [MMExternalVolume] = tupleElements(externalVolumes, count: externalVolumeCount)
+        return items.map {
+            (name: cString($0.name),
+             totalGB: $0.totalGB,
+             availableGB: $0.availableGB,
+             usedPercent: $0.usedPercent)
+        }
+    }
     /// ThermalState raw value per power-history point (-1 = gap).
     var powerThermalStates: [Int32] {
         tupleElements(powerHistoryThermalStates, count: powerHistoryCount)
     }
 
     /// Shared headline-power presentation (source selection and label
-    /// from the pure C logic in CoreHelpers.c). Overview and Thermal & Power
+    /// from the pure C logic in PowerHelpers.c). Overview and Thermal & Power
     /// detail render this same value so they cannot disagree.
     var powerPresentation: PowerPresentation {
         PowerPresentation(mm_power_presentation(hasSmcSystemPower,
@@ -70,7 +79,7 @@ extension MMMonitorSnapshot {
         cLabel(mm_power_history_label(powerHistorySource))
     }
 
-    /// "Plugged in" only when a positive adapter reading proves it;
+    /// "Connected" only when a positive adapter reading proves it;
     /// otherwise "Power unavailable".
     var adapterPowerLabel: String {
         cLabel(mm_adapter_power_label(hasAdapterPower))

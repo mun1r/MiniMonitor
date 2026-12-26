@@ -521,6 +521,25 @@ static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
     // A valid 0%-only sample may have an empty list. A failed/first scan,
     // or a scan with no matching process identity, is unavailable instead.
     if (comparable) {
+        for (int i = 0; i < top_count; i++) {
+            size_t cur_len = strnlen(top[i].name, sizeof(top[i].name));
+            if (cur_len >= sizeof(((struct proc_taskallinfo *)0)->pbsd.pbi_name) - 1) {
+                char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+                int pathlen = proc_pidpath(top[i].pid, pathbuf, sizeof(pathbuf));
+                if (pathlen > 0) {
+                    const char *slash = strrchr(pathbuf, '/');
+                    const char *base = slash ? slash + 1 : pathbuf;
+                    size_t base_len = strlen(base);
+                    if (base_len > 0) {
+                        if (base_len > sizeof(top[i].name) - 1) {
+                            base_len = sizeof(top[i].name) - 1;
+                        }
+                        memcpy(top[i].name, base, base_len);
+                        top[i].name[base_len] = '\0';
+                    }
+                }
+            }
+        }
         m->snap.topProcessesAvailable = true;
         m->snap.topProcessCount = top_count;
         for (int i = 0; i < top_count; i++) m->snap.topProcesses[i] = top[i];
@@ -689,5 +708,6 @@ bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
 bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
     if (!m) return false;
     mm_update_disk_io(m, mm_uptime_seconds());
+    mm_update_external_volumes(m);
     return mm_monitor_sample_smart(m, out_snap);
 }

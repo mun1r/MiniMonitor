@@ -205,12 +205,36 @@ func memoryText(usedGB: Double, totalGB: Double, detail: Bool) -> String {
 
 /// Memory counters are binary-divided values, preserving the app's
 /// GB/MB/KB display convention (storage capacity is decimal GB).
+/// Zero prints as "0 bytes", matching macOS Activity Monitor.
 func memoryAmountText(_ gb: Double) -> String {
     guard gb.isFinite, gb >= 0 else { return "N/A" }
-    if gb == 0 { return "0 KB" }
+    if gb == 0 { return "0 bytes" }
     if gb >= 1 { return format("%.2f GB", gb) }
     if gb >= 1.0 / 1024 { return format("%.1f MB", gb * 1024) }
     return format("%.2f KB", gb * 1024 * 1024)
+}
+
+/// Header for the CPU per-core bar strip, naming Apple silicon E/P
+/// clusters when both perflevels sum to the logical core count.
+func cpuCoreClusterHeader(totalCores: Int,
+                          efficiencyCores: Int,
+                          performanceCores: Int) -> String {
+    guard totalCores > 0 else { return "Per-Core Usage" }
+    if efficiencyCores > 0,
+       performanceCores > 0,
+       efficiencyCores + performanceCores == totalCores {
+        return "Per-Core Usage (\(efficiencyCores)E \u{00B7} \(performanceCores)P)"
+    }
+    return "Per-Core Usage (\(totalCores) cores)"
+}
+
+/// Compact decimal storage size for external-volume rows.
+func compactStorageSizeText(_ gb: Double) -> String {
+    guard gb.isFinite, gb >= 0 else { return "N/A" }
+    if gb >= 999.5 {
+        return format("%.1f TB", gb / 1000.0)
+    }
+    return format("%.0f GB", gb)
 }
 
 func wattsText(_ watts: Double) -> String {

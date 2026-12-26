@@ -6,7 +6,10 @@
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <sys/param.h>
 
 // Apple NVMe SMART user-client UUIDs & 512-byte NVMe SMART log page ABI
 #define MM_NVME_SMART_USER_CLIENT_TYPE_ID CFUUIDGetConstantUUIDWithBytes(NULL, \
@@ -125,6 +128,113 @@ void mm_update_disk(MMSystemMonitor *m) {
         ? (double)(imp_val - reg_val) / 1e9 : 0.0;
     m->snap.diskPercent = mm_clamp((m->snap.diskUsedGB / m->snap.diskTotalGB) * 100.0, 0.0, 100.0);
     m->snap.diskAvailable = true;
+}
+
+static bool mm_cfbool_true(CFTypeRef ref, bool *out_known) {
+    if (out_known) *out_known = false;
+    if (!ref || CFGetTypeID(ref) != CFBooleanGetTypeID()) return false;
+    if (out_known) *out_known = true;
+    return CFBooleanGetValue((CFBooleanRef)ref);
+}
+
+void mm_update_external_volumes(MMSystemMonitor *m) {
+    m->snap.externalVolumeCount = 0;
+    memset(m->snap.externalVolumes, 0, sizeof(m->snap.externalVolumes));
+
+    int count = getfsstat(NULL, 0, MNT_NOWAIT);
+    if (count <= 0) return;
+    if (count > 128) count = 128;
+
+    size_t buf_bytes = (size_t)count * sizeof(struct statfs);
+    struct statfs *mounts = (struct statfs *)calloc((size_t)count, sizeof(struct statfs));
+    if (!mounts) return;
+
+    int actual = getfsstat(mounts, (int)buf_bytes, MNT_NOWAIT);
+    if (actual > count) actual = count;
+    for (int i = 0; i < actual && m->snap.externalVolumeCount < MM_MAX_EXTERNAL_VOLUMES; i++) {
+        if ((mounts[i].f_flags & MNT_LOCAL) == 0) continue;
+        const char *path = mounts[i].f_mntonname;
+        if (!path || path[0] != '/') continue;
+        if (strcmp(path, "/") == 0 ||
+            strncmp(path, "/System/", 8) == 0 ||
+            strncmp(path, "/dev", 4) == 0 ||
+            strncmp(path, "/private/", 9) == 0) {
+            continue;
+        }
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+            kCFAllocatorDefault, (const UInt8 *)path, (CFIndex)strlen(path), true);
+        if (!url) continue;
+
+        bool local_known = false, browsable_known = false, internal_known = false;
+        CFTypeRef local_ref = NULL, browsable_ref = NULL, internal_ref = NULL;
+        bool is_local = false, is_browsable = false, is_internal = true;
+
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeIsLocalKey, &local_ref, NULL) && local_ref) {
+            is_local = mm_cfbool_true(local_ref, &local_known);
+            CFRelease(local_ref);
+        }
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeIsBrowsableKey, &browsable_ref, NULL) && browsable_ref) {
+            is_browsable = mm_cfbool_true(browsable_ref, &browsable_known);
+            CFRelease(browsable_ref);
+        }
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeIsInternalKey, &internal_ref, NULL) && internal_ref) {
+            is_internal = mm_cfbool_true(internal_ref, &internal_known);
+            CFRelease(internal_ref);
+        }
+        if (!local_known || !is_local || !browsable_known || !is_browsable ||
+            !internal_known || is_internal) {
+            CFRelease(url);
+            continue;
+        }
+
+        char name[sizeof(m->snap.externalVolumes[0].name)];
+        name[0] = '\0';
+        CFTypeRef name_ref = NULL;
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeNameKey, &name_ref, NULL) && name_ref) {
+            mm_copy_cfstring(name_ref, name, sizeof(name));
+            CFRelease(name_ref);
+        }
+        if (name[0] == '\0') {
+            const char *slash = strrchr(path, '/');
+            const char *fallback = (slash && slash[1] != '\0') ? slash + 1 : path;
+            strncpy(name, fallback, sizeof(name) - 1);
+            name[sizeof(name) - 1] = '\0';
+        }
+
+        CFTypeRef total_ref = NULL, imp_ref = NULL, reg_ref = NULL;
+        int64_t total_val = 0, imp_val = 0, reg_val = 0;
+        bool ok_total = false, ok_imp = false, ok_reg = false;
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeTotalCapacityKey, &total_ref, NULL) && total_ref) {
+            ok_total = mm_cfnumber_to_int64(total_ref, &total_val);
+            CFRelease(total_ref);
+        }
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &imp_ref, NULL) && imp_ref) {
+            ok_imp = mm_cfnumber_to_int64(imp_ref, &imp_val);
+            CFRelease(imp_ref);
+        }
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityKey, &reg_ref, NULL) && reg_ref) {
+            ok_reg = mm_cfnumber_to_int64(reg_ref, &reg_val);
+            CFRelease(reg_ref);
+        }
+        CFRelease(url);
+
+        bool ok_avail = ok_imp || ok_reg;
+        int64_t avail_val = ok_imp ? imp_val : reg_val;
+        if (!ok_total || !ok_avail || total_val <= 0 || avail_val < 0 ||
+            avail_val > total_val) {
+            continue;
+        }
+
+        int slot = m->snap.externalVolumeCount++;
+        strncpy(m->snap.externalVolumes[slot].name, name,
+                sizeof(m->snap.externalVolumes[slot].name) - 1);
+        m->snap.externalVolumes[slot].name[sizeof(m->snap.externalVolumes[slot].name) - 1] = '\0';
+        m->snap.externalVolumes[slot].totalGB = (double)total_val / 1e9;
+        m->snap.externalVolumes[slot].availableGB = (double)avail_val / 1e9;
+        m->snap.externalVolumes[slot].usedPercent = mm_clamp(
+            ((double)(total_val - avail_val) / (double)total_val) * 100.0, 0.0, 100.0);
+    }
+    free(mounts);
 }
 
 static bool mm_is_virtual_disk_driver(io_registry_entry_t entry) {

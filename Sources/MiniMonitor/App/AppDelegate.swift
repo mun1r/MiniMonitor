@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let image = Symbol.image(name: "waveform.path.ecg", size: 13, weight: .medium) {
+        if let image = Symbol.image(name: "waveform.path.ecg", size: 13, weight: .semibold) {
             image.isTemplate = false
             iconOnlyImage = image
         }
@@ -653,7 +653,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         if symbolName == "waveform.path.ecg" {
             source = base
         } else {
-            guard let glyph = Symbol.image(name: symbolName, size: 13, weight: .medium)
+            guard let glyph = Symbol.image(name: symbolName, size: 13, weight: .semibold)
             else { return nil }
             source = glyph
         }

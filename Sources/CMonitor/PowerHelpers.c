@@ -171,7 +171,7 @@ const char *mm_power_history_label(int source) {
 }
 
 const char *mm_adapter_power_label(bool has_adapter_power) {
-    return has_adapter_power ? "Plugged in" : "Power unavailable";
+    return has_adapter_power ? "Connected" : "Power unavailable";
 }
 
 void mm_power_history_state_init(MMPowerHistoryState *state) {

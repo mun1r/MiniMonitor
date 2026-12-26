@@ -119,10 +119,19 @@ enum PureTests {
         check(memoryAmountText(0.5) == "512.0 MB", "memory MB")
         check(memoryAmountText(1.0 / 1024) == "1.0 MB", "memory MB boundary")
         check(memoryAmountText(16.0 / (1024 * 1024)) == "16.00 KB", "memory KB")
-        check(memoryAmountText(0) == "0 KB", "memory zero")
+        check(memoryAmountText(0) == "0 bytes", "memory zero")
         check(memoryAmountText(-1) == "N/A", "negative memory unavailable")
         check(memoryAmountText(.nan) == "N/A", "nonfinite memory unavailable")
         check(memoryAmountText(.infinity) == "N/A", "infinite memory unavailable")
+        check(cpuCoreClusterHeader(totalCores: 10, efficiencyCores: 6, performanceCores: 4)
+              == "Per-Core Usage (6E \u{00B7} 4P)", "core cluster header E/P")
+        check(cpuCoreClusterHeader(totalCores: 8, efficiencyCores: 0, performanceCores: 0)
+              == "Per-Core Usage (8 cores)", "core cluster header fallback")
+        check(cpuCoreClusterHeader(totalCores: 0, efficiencyCores: 0, performanceCores: 0)
+              == "Per-Core Usage", "core cluster header empty")
+        check(compactStorageSizeText(144) == "144 GB", "compact storage GB")
+        check(compactStorageSizeText(1000) == "1.0 TB", "compact storage TB")
+        check(compactStorageSizeText(2048) == "2.0 TB", "compact storage 2 TB")
         check(wattsText(3.24) == "3.2 W", "watts spaced")
         check(powerHistoryVisibleLabel("History \u{00B7} System \u{00B7} ~5\u{2013}6 min")
               == "History \u{00B7} System",
@@ -548,8 +557,9 @@ enum PureTests {
         let smartEvents = smartEngine.evaluate(
             alertSample(smart: smartBad), now: 600)
         check(smartEvents.count == 1
-              && smartEvents.first?.category == .smart,
-              "smart OK to not-OK fires")
+              && smartEvents.first?.category == .smart
+              && smartEvents.first?.message == "Internal SSD SMART status is no longer Verified.",
+              "smart Verified to not-Verified fires")
         let smartErrors = AlertSmartState(statusOK: false,
                                           mediaErrors: 2)
         check(smartEngine.evaluate(alertSample(smart: smartErrors),
