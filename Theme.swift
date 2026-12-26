@@ -68,12 +68,12 @@ enum Theme {
 
     /// Thermal pressure indicator color (green / yellow / orange / red).
     static func thermalIndicatorColor(rawValue: Int) -> NSColor {
-        switch rawValue {
-        case 0: return good
-        case 1: return warn
-        case 2: return heavy
-        case 3: return hot
-        default: return secondaryText
+        switch thermalIconLevel(rawValue: rawValue) {
+        case .nominal:  return good
+        case .moderate: return warn
+        case .heavy:    return heavy
+        case .critical: return hot
+        case .unknown:  return secondaryText
         }
     }
 
@@ -204,7 +204,7 @@ enum Symbol {
 // MARK: - Small view builders
 
 /// One section-title token for every detail page (Memory, Local
-/// IPv4, Live activity, SMART, SoC breakdown, Thermal).
+/// IPv4, Live activity, SMART, Thermal Pressure).
 func makeSectionTitle(_ text: String) -> NSTextField {
     makeLabel(text, font: .systemFont(ofSize: 11, weight: .semibold),
               color: Theme.secondaryText)

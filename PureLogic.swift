@@ -178,7 +178,7 @@ func stablePopoverHeight(current: Double, measured: Double,
 //
 // Overview is the glanceable surface: integer percents, one-decimal
 // memory. Detail pages are the precise surface: one-decimal percents
-// for both CPU and GPU, two-decimal memory. Units always carry a
+// for CPU, two-decimal memory. Units always carry a
 // space ("3.2 W") on both surfaces, and accessibility values use
 // these same strings so VoiceOver never disagrees with the screen.
 
@@ -387,8 +387,8 @@ func thermalIconLevel(rawValue: Int) -> ThermalIconLevel {
 
 // MARK: - One-line overview row text
 //
-// The overview Network/Power rows are single-line like Storage: normal
-// secondary detail (Eth/Wi-Fi summary, fan RPM, thermal Normal) lives
+// The overview Network/Thermal rows are single-line like Storage: normal
+// secondary detail (Eth/Wi-Fi summary, power source label) lives
 // on the detail pages and in the rows' accessibility values. Abnormal
 // states stay visible in the row itself, in concise wording audited
 // against the 286 pt popover (icon + 56 pt title + chevron leaves
@@ -463,18 +463,12 @@ func overviewNetworkText(countersAvailable: Bool,
     return rateText
 }
 
-/// Visible one-line Power value beside the fixed "Power" title:
-/// source-labeled watts, honest "-- W" when unavailable, and the
-/// thermal label appended only when it is not nominal (raw 0), so
-/// Fair/Serious/Critical/Unknown stay visible without opening detail.
-func overviewPowerText(available: Bool,
-                       sourceLabel: String,
-                       wattsText: String,
-                       thermalRawValue: Int,
-                       thermalLabel: String) -> String {
-    let base = available ? "\(sourceLabel) \(wattsText)" : "-- W"
-    guard thermalRawValue != 0 else { return base }
-    return "\(base) · \(thermalLabel)"
+/// Visible one-line Thermal & Power value beside the fixed "Thermal" title:
+/// thermal pressure label paired with total watts (or "-- W" when unavailable).
+func overviewThermalPowerText(thermalLabel: String,
+                              powerAvailable: Bool,
+                              wattsText: String) -> String {
+    "\(thermalLabel) · \(powerAvailable ? wattsText : "-- W")"
 }
 
 // MARK: - Opt-in alerts decision engine
@@ -689,8 +683,8 @@ struct AlertEngine {
 
     private mutating func evaluateThermal(_ rawValue: Int,
                                           now: Double) -> AlertEvent? {
-        // Fair (1) is not an alert condition; it re-arms like
-        // nominal. Serious = severity 1, critical = severity 2.
+        // Moderate (1) is not an alert condition; it re-arms like
+        // nominal. Heavy = severity 1, Critical = severity 2.
         let level: Int
         switch rawValue {
         case 2: level = 1
@@ -703,10 +697,10 @@ struct AlertEngine {
             requiredSamples: Self.thermalRequiredSamples,
             cooldownSeconds: Self.thermalCooldownSeconds,
             now: now) else { return nil }
-        let stateName = severity >= 2 ? "Critical" : "Serious"
+        let stateName = severity >= 2 ? "Critical" : "Heavy"
         return AlertEvent(
             category: .thermal, severity: severity,
-            message: "Thermal state is \(stateName). "
+            message: "Thermal pressure is \(stateName). "
                 + "The Mac is running hot.")
     }
 

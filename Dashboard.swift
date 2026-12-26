@@ -718,8 +718,10 @@ final class DashboardViewController: NSViewController {
         let thermalState = ProcessInfo.processInfo.thermalState
         let thermal = Theme.thermalStatus(thermalState)
         powerIcon.setTint(thermal.color)
-        let powerPart = power.available ? wattsText(power.watts) : "-- W"
-        powerValueLabel.setText("\(thermal.label) · \(powerPart)")
+        powerValueLabel.setText(overviewThermalPowerText(
+            thermalLabel: thermal.label,
+            powerAvailable: power.available,
+            wattsText: wattsText(power.watts)))
         powerValueLabel.setColor(thermalState.rawValue != 0 ? thermal.color : .labelColor)
         powerSection.setAccessibilityValueIfChanged(
             "Thermal pressure \(thermal.label), "
