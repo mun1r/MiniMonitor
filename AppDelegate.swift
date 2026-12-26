@@ -828,19 +828,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             showOptionsMenu(from: sender)
         } else {
             let now = ProcessInfo.processInfo.systemUptime
+            // One physical click can deliver this action twice:
+            // MenuBarAgent's synthetic press, then the real release.
+            // The gap is however long the button is held, so the
+            // duplicate window has to cover a held click, not just
+            // a quick one. A deliberate second toggle inside the
+            // window is swallowed too; that is the lesser evil
+            // against the popover flickering twice per click.
             if isDuplicateStatusClick(
-                lastToggleUptime: lastStatusToggleUptime, nowUptime: now) {
+                lastToggleUptime: lastStatusToggleUptime,
+                nowUptime: now, window: 0.6) {
                 return
             }
             // A click on the icon's edge can miss every geometry
             // test, so the outside-click monitor closes the popover
             // and this action would reopen it. The action only fires
-            // for clicks on the icon, so an action landing right
-            // after an outside close is that same click: the close
-            // already did the toggling.
+            // for clicks on the icon, so an action landing after an
+            // outside close within a held click is that same click:
+            // the close already did the toggling.
             if isDuplicateStatusClick(
                 lastToggleUptime: lastOutsideCloseUptime,
-                nowUptime: now, window: 0.25) {
+                nowUptime: now, window: 0.6) {
                 lastOutsideCloseUptime = -1
                 return
             }
