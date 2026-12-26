@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <libproc.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -67,9 +68,10 @@ MMSystemMonitor *mm_monitor_create(void) {
     if (!m) return NULL;
 
     m->host_port = mach_host_self();
-    if (mach_timebase_info(&m->timebase) != KERN_SUCCESS || m->timebase.denom == 0) {
-        m->timebase.numer = 1;
-        m->timebase.denom = 1;
+    // Never guess a timebase for Mach absolute CPU counters.
+    if (mach_timebase_info(&m->timebase) != KERN_SUCCESS) {
+        m->timebase.numer = 0;
+        m->timebase.denom = 0;
     }
 
     m->snap.memoryPressure = MMMemoryPressureUnknown;
@@ -93,7 +95,7 @@ MMSystemMonitor *mm_monitor_create(void) {
     }
 
     m->last_cpu_uptime = -1000.0;
-    m->last_proc_uptime = -1000.0;
+    m->last_proc_attempt_uptime = -1.0;
     m->last_disk_uptime = -1000.0;
     m->last_smart_uptime = -1000.0;
     m->last_ip_uptime = -1000.0;
@@ -138,7 +140,7 @@ void mm_monitor_destroy(MMSystemMonitor *m) {
         vm_size_t sz = (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t);
         vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info, sz);
     }
-    free(m->prev_procs);
+    mm_monitor_set_system_detail_visible(m, false);
     if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
     if (m->host_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self_, m->host_port);
     mm_teardown_ioreport(m);
@@ -161,6 +163,30 @@ void mm_monitor_reset_histories(MMSystemMonitor *m) {
     m->snap.diskIOHistoryCount = 0;
 }
 
+static void mm_clear_top_processes(MMSystemMonitor *m) {
+    m->snap.topProcessesAvailable = false;
+    m->snap.topProcessCount = 0;
+}
+
+void mm_monitor_set_system_detail_visible(MMSystemMonitor *m, bool visible) {
+    if (!m || m->system_detail_visible == visible) return;
+    m->system_detail_visible = visible;
+    m->snap.cpuCoreCount = 0;
+    m->snap.loadAvgAvailable = false;
+    mm_clear_top_processes(m);
+    m->prev_proc_count = 0;
+    m->last_proc_attempt_uptime = -1.0;
+    if (!visible) {
+        free(m->prev_procs);
+        free(m->curr_procs);
+        free(m->proc_pids);
+        m->prev_procs = NULL;
+        m->curr_procs = NULL;
+        m->proc_pids = NULL;
+        m->prev_proc_cap = m->curr_proc_cap = m->proc_pid_cap = 0;
+    }
+}
+
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m) {
     if (!m) return false;
     double now = mm_uptime_seconds();
@@ -180,10 +206,7 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     m->snap.cpuAvailable = false;
     m->snap.cpuCoreCount = 0;
     m->last_cpu_uptime = -1000.0;
-    m->prev_proc_count = 0;
-    m->last_proc_uptime = -1000.0;
-    m->snap.topProcessesAvailable = false;
-    m->snap.topProcessCount = 0;
+    mm_monitor_set_system_detail_visible(m, false);
 
     // Network session segments survive sleep; rate continuity and
     // identity/IP/link state do not.
@@ -248,11 +271,14 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
 
 // MARK: - CPU (overall, per-core, load average)
 
-static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime) {
-    // Load average (1m / 5m / 15m) is independent of CPU tick delta.
+static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime,
+                          bool detail_visible) {
+    // Load average (1m / 5m / 15m) is independent of CPU tick delta,
+    // but only consumed by the System detail page.
     double la[3] = {0.0, 0.0, 0.0};
-    if (getloadavg(la, 3) == 3 &&
-        isfinite(la[0]) && isfinite(la[1]) && isfinite(la[2])) {
+    if (detail_visible && getloadavg(la, 3) == 3 &&
+        isfinite(la[0]) && isfinite(la[1]) && isfinite(la[2]) &&
+        la[0] >= 0.0 && la[1] >= 0.0 && la[2] >= 0.0) {
         m->snap.loadAvgAvailable = true;
         m->snap.loadAvg[0] = la[0];
         m->snap.loadAvg[1] = la[1];
@@ -296,6 +322,7 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
 
     double total_user = 0.0, total_sys = 0.0, total_all = 0.0;
     int core_count = 0;
+    bool core_data_available = true;
     if (m->prev_cpu_info) {
         int curr_max = (int)(num_info / CPU_STATE_MAX);
         int prev_max = (int)(m->prev_cpu_info_count / CPU_STATE_MAX);
@@ -313,10 +340,17 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
             total_user += user + nice;
             total_sys  += sys;
             total_all  += core_total;
-            if (i < MM_MAX_CPU_CORES) {
-                m->snap.cpuCoreUsage[i] = (core_total > 0.0)
-                    ? mm_clamp(((user + sys + nice) / core_total) * 100.0, 0.0, 100.0)
-                    : 0.0;
+            // Aggregate utilization always uses every core's same Mach
+            // counters; only the per-core presentation is on demand.
+            if (detail_visible && i < MM_MAX_CPU_CORES) {
+                if (core_total > 0.0) {
+                    m->snap.cpuCoreUsage[i] =
+                        mm_clamp(((user + sys + nice) / core_total) * 100.0, 0.0, 100.0);
+                } else {
+                    // The array has no per-core availability bit, so omit
+                    // it rather than inventing 0% for a missing delta.
+                    core_data_available = false;
+                }
                 core_count = i + 1;
             }
         }
@@ -328,7 +362,7 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     m->prev_cpu_info_count = num_info;
 
     m->snap.cpuAvailable = (total_all > 0.0);
-    m->snap.cpuCoreCount = m->snap.cpuAvailable ? core_count : 0;
+    m->snap.cpuCoreCount = m->snap.cpuAvailable && core_data_available ? core_count : 0;
     m->snap.cpuUsage = m->snap.cpuAvailable
         ? mm_clamp(((total_user + total_sys) / total_all) * 100.0, 0.0, 100.0)
         : 0.0;
@@ -338,116 +372,158 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     }
 }
 
-// MARK: - Top CPU Processes (full mode only)
+// MARK: - Top CPU Processes (System detail only)
 
-static int mm_proc_sample_cmp(const void *a, const void *b) {
-    const MMProcCPUSample *pa = (const MMProcCPUSample *)a;
-    const MMProcCPUSample *pb = (const MMProcCPUSample *)b;
-    return (pa->pid > pb->pid) - (pa->pid < pb->pid);
+#define MM_PROC_PID_LIMIT 8192
+#define MM_PROC_PID_HEADROOM 64
+
+static int mm_pid_cmp(const void *a, const void *b) {
+    pid_t pa = *(const pid_t *)a;
+    pid_t pb = *(const pid_t *)b;
+    return (pa > pb) - (pa < pb);
+}
+
+// Reuse the PID list across attempts. If the list fills, retry with a larger
+// bounded buffer; a potentially truncated list is not a complete sample.
+static int mm_list_processes(MMSystemMonitor *m) {
+    int capacity = m->proc_pid_cap;
+    if (capacity == 0) {
+        int estimate = proc_listallpids(NULL, 0);
+        if (estimate <= 0 || estimate >= MM_PROC_PID_LIMIT) return 0;
+        capacity = estimate <= MM_PROC_PID_LIMIT - MM_PROC_PID_HEADROOM
+            ? estimate + MM_PROC_PID_HEADROOM : MM_PROC_PID_LIMIT;
+    }
+
+    for (;;) {
+        if (capacity > m->proc_pid_cap) {
+            pid_t *pids = realloc(m->proc_pids, (size_t)capacity * sizeof(*pids));
+            if (!pids) return 0;
+            m->proc_pids = pids;
+            m->proc_pid_cap = capacity;
+        }
+        int count = proc_listallpids(m->proc_pids, capacity * (int)sizeof(pid_t));
+        if (count <= 0) return 0;
+        if (count < capacity) return count;
+        if (capacity == MM_PROC_PID_LIMIT) return 0;
+        capacity = capacity <= MM_PROC_PID_LIMIT / 2
+            ? capacity * 2 : MM_PROC_PID_LIMIT;
+    }
 }
 
 static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
-    double elapsed = now_uptime - m->last_proc_uptime;
-    bool have_baseline = (m->prev_proc_count > 0 && elapsed >= 0.4 && elapsed <= 15.0);
-    if (m->prev_proc_count > 0 && elapsed < 0.4) {
+    if (!mm_top_process_attempt_due(true, m->system_detail_visible, now_uptime,
+                                    m->last_proc_attempt_uptime)) return;
+    m->last_proc_attempt_uptime = now_uptime;
+    mm_clear_top_processes(m);
+    if (!m->timebase.numer || !m->timebase.denom) {
+        m->prev_proc_count = 0;
         return;
     }
 
-    int pid_count_est = proc_listallpids(NULL, 0);
-    if (pid_count_est <= 0) {
-        m->snap.topProcessesAvailable = false;
-        m->snap.topProcessCount = 0;
+    int num_pids = mm_list_processes(m);
+    if (num_pids <= 0) {
+        m->prev_proc_count = 0;
         return;
     }
-    int alloc_pids = pid_count_est + 64;
-    if (alloc_pids > 8192) alloc_pids = 8192;
-    pid_t *pids = (pid_t *)malloc((size_t)alloc_pids * sizeof(pid_t));
-    MMProcCPUSample *curr = (MMProcCPUSample *)malloc((size_t)alloc_pids * sizeof(MMProcCPUSample));
-    if (!pids || !curr) {
-        free(pids);
-        free(curr);
-        m->snap.topProcessesAvailable = false;
-        m->snap.topProcessCount = 0;
-        return;
+    if (num_pids > m->curr_proc_cap) {
+        // Reserve the PID-buffer capacity to avoid reallocating as processes
+        // come and go. Current and previous buffers swap after each scan.
+        MMProcCPUSample *samples = realloc(
+            m->curr_procs, (size_t)m->proc_pid_cap * sizeof(*samples));
+        if (!samples) {
+            m->prev_proc_count = 0;
+            return;
+        }
+        m->curr_procs = samples;
+        m->curr_proc_cap = m->proc_pid_cap;
     }
 
-    int num_pids = proc_listallpids(pids, alloc_pids * (int)sizeof(pid_t));
-    if (num_pids < 0) num_pids = 0;
-    if (num_pids > alloc_pids) num_pids = alloc_pids;
-
-    double ticks_to_ns = (double)m->timebase.numer / (double)m->timebase.denom;
-    double elapsed_ns = elapsed * 1e9;
-
+    // Sort compact PID keys rather than the larger process samples. Both
+    // sample sets are then PID-ordered; one linear merge finds counterparts.
+    qsort(m->proc_pids, (size_t)num_pids, sizeof(pid_t), mm_pid_cmp);
     MMTopProcess top[MM_MAX_TOP_PROCESSES];
     int top_count = 0;
     int curr_count = 0;
+    int prev_index = 0;
+    bool comparable = false;
 
     for (int i = 0; i < num_pids; i++) {
-        pid_t pid = pids[i];
-        if (pid <= 0) continue;
-        struct proc_taskinfo ti;
-        int ret = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti));
-        if (ret != (int)sizeof(ti)) continue;
-
-        uint64_t total_ticks = ti.pti_total_user + ti.pti_total_system;
-        curr[curr_count].pid = (int32_t)pid;
-        curr[curr_count].total_cpu_ticks = total_ticks;
-        curr_count++;
-
-        if (have_baseline && elapsed_ns > 0.0) {
-            MMProcCPUSample key = { (int32_t)pid, 0 };
-            MMProcCPUSample *prev = (MMProcCPUSample *)bsearch(
-                &key, m->prev_procs, (size_t)m->prev_proc_count,
-                sizeof(MMProcCPUSample), mm_proc_sample_cmp);
-            if (prev && total_ticks > prev->total_cpu_ticks) {
-                double delta_ns = (double)(total_ticks - prev->total_cpu_ticks) * ticks_to_ns;
-                double pct = (delta_ns / elapsed_ns) * 100.0;
-                if (isfinite(pct) && pct >= 0.1) {
-                    char name[64] = "";
-                    int nlen = proc_name(pid, name, (uint32_t)(sizeof(name) - 1));
-                    if (nlen > 0) {
-                        name[sizeof(name) - 1] = '\0';
-                        mm_top_processes_insert(top, &top_count,
-                                                MM_MAX_TOP_PROCESSES,
-                                                (int32_t)pid, name, pct);
-                    }
-                }
-            }
+        pid_t pid = m->proc_pids[i];
+        if (pid <= 0 || (i > 0 && pid == m->proc_pids[i - 1])) continue;
+        // The combined query provides both task counters and the process
+        // start time (PID reuse check), plus its name in the same read.
+        struct proc_taskallinfo ai;
+        // The kernel reads counters at some instant inside this call.
+        // Bracket it with monotonic uptime reads instead of assuming every
+        // process was measured at the start of the enumeration.
+        double read_begin = mm_uptime_seconds();
+        int ret = proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &ai, (int)sizeof(ai));
+        double read_end = mm_uptime_seconds();
+        if (!isfinite(read_begin) || read_begin < 0.0 ||
+            !isfinite(read_end) || read_end < read_begin ||
+            ret != (int)sizeof(ai) || ai.pbsd.pbi_pid != (uint32_t)pid ||
+            !ai.pbsd.pbi_start_tvsec || ai.pbsd.pbi_start_tvusec >= 1000000 ||
+            ai.ptinfo.pti_total_user > UINT64_MAX - ai.ptinfo.pti_total_system) {
+            continue;
         }
+
+        MMProcCPUSample *curr = &m->curr_procs[curr_count++];
+        *curr = (MMProcCPUSample){
+            .pid = (int32_t)pid,
+            .start_sec = ai.pbsd.pbi_start_tvsec,
+            .start_usec = ai.pbsd.pbi_start_tvusec,
+            .total_cpu_ticks = ai.ptinfo.pti_total_user + ai.ptinfo.pti_total_system,
+            .sample_uptime = read_begin + (read_end - read_begin) * 0.5
+        };
+        while (prev_index < m->prev_proc_count &&
+               m->prev_procs[prev_index].pid < curr->pid) {
+            prev_index++;
+        }
+        double pct;
+        if (prev_index >= m->prev_proc_count ||
+            !mm_proc_cpu_percent(&m->prev_procs[prev_index], curr,
+                                 m->timebase.numer, m->timebase.denom, &pct)) {
+            continue;
+        }
+        comparable = true;
+        if (pct < 0.1) continue;
+        if (top_count == MM_MAX_TOP_PROCESSES &&
+            (pct < top[top_count - 1].cpuPercent ||
+             (pct == top[top_count - 1].cpuPercent && pid > top[top_count - 1].pid))) {
+            continue;
+        }
+
+        // Only copy a name for a likely top-N candidate, never a separate
+        // proc_name() syscall. Use the real PID if both names are empty.
+        const char *source = ai.pbsd.pbi_name[0] ? ai.pbsd.pbi_name : ai.pbsd.pbi_comm;
+        size_t source_cap = ai.pbsd.pbi_name[0]
+            ? sizeof(ai.pbsd.pbi_name) : sizeof(ai.pbsd.pbi_comm);
+        char name[sizeof(ai.pbsd.pbi_name) + 1];
+        size_t len = strnlen(source, source_cap);
+        if (len > sizeof(name) - 1) len = sizeof(name) - 1;
+        if (len > 0) {
+            memcpy(name, source, len);
+            name[len] = '\0';
+        } else {
+            snprintf(name, sizeof(name), "PID %d", (int)pid);
+        }
+        mm_top_processes_insert(top, &top_count, MM_MAX_TOP_PROCESSES,
+                                curr->pid, name, pct);
     }
 
-    qsort(curr, (size_t)curr_count, sizeof(MMProcCPUSample), mm_proc_sample_cmp);
-    if (curr_count == 0) {
-        m->prev_proc_count = 0;
-        m->last_proc_uptime = now_uptime;
-    } else {
-        if (curr_count > m->prev_proc_cap) {
-            MMProcCPUSample *resized = (MMProcCPUSample *)realloc(
-                m->prev_procs, (size_t)curr_count * sizeof(MMProcCPUSample));
-            if (resized) {
-                m->prev_procs = resized;
-                m->prev_proc_cap = curr_count;
-            }
-        }
-        if (m->prev_procs && curr_count <= m->prev_proc_cap) {
-            memcpy(m->prev_procs, curr, (size_t)curr_count * sizeof(MMProcCPUSample));
-            m->prev_proc_count = curr_count;
-            m->last_proc_uptime = now_uptime;
-        }
-    }
-
-    free(pids);
-    free(curr);
-
-    if (have_baseline) {
+    MMProcCPUSample *old_prev = m->prev_procs;
+    int old_prev_cap = m->prev_proc_cap;
+    m->prev_procs = m->curr_procs;
+    m->prev_proc_cap = m->curr_proc_cap;
+    m->curr_procs = old_prev;
+    m->curr_proc_cap = old_prev_cap;
+    m->prev_proc_count = curr_count;
+    // A valid 0%-only sample may have an empty list. A failed/first scan,
+    // or a scan with no matching process identity, is unavailable instead.
+    if (comparable) {
         m->snap.topProcessesAvailable = true;
         m->snap.topProcessCount = top_count;
-        for (int i = 0; i < top_count; i++) {
-            m->snap.topProcesses[i] = top[i];
-        }
-    } else {
-        m->snap.topProcessesAvailable = false;
-        m->snap.topProcessCount = 0;
+        for (int i = 0; i < top_count; i++) m->snap.topProcesses[i] = top[i];
     }
 }
 
@@ -548,13 +624,10 @@ static MMStatusRefresh mm_sample(MMSystemMonitor *m, bool force_sensors,
                                     now - m->last_ip_uptime,
                                     now - m->last_disk_uptime);
 
-    mm_update_cpu(m, push_history, now);
-    if (full_mode) {
-        mm_update_top_processes(m, now);
-    } else {
-        m->snap.topProcessesAvailable = false;
-        m->snap.topProcessCount = 0;
-    }
+    if (!full_mode) mm_monitor_set_system_detail_visible(m, false);
+    bool detail_visible = full_mode && m->system_detail_visible;
+    mm_update_cpu(m, push_history, now, detail_visible);
+    if (detail_visible) mm_update_top_processes(m, mm_uptime_seconds());
     mm_update_memory(m, push_history);
     mm_update_network(m, refresh.networkAttempted, push_history, false, true, now);
 

@@ -19,6 +19,7 @@ func format(_ format: String, _ arguments: CVarArg...) -> String {
 /// Read once per sample tick, so a plain lock costs nothing measurable.
 final class AtomicFlag {
     private var storage = false
+    private var revision: UInt64 = 0
     private let lock = NSLock()
 
     var value: Bool {
@@ -29,9 +30,19 @@ final class AtomicFlag {
         }
         set {
             lock.lock()
-            storage = newValue
+            if storage != newValue {
+                storage = newValue
+                revision &+= 1
+            }
             lock.unlock()
         }
+    }
+
+    /// Capture both values under one lock for stale-page completion guards.
+    var state: (visible: Bool, revision: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (storage, revision)
     }
 }
 
@@ -229,18 +240,18 @@ func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
     }
 }
 
-/// Concise explanation of Apple Silicon thermal pressure and throttling
-/// behavior for the popover detail view.
+/// Explain macOS-reported thermal states, not measured clock speeds,
+/// device temperatures or guaranteed performance.
 func thermalPressureDescription(_ rawValue: Int) -> String {
     switch rawValue {
     case 0:
-        return "No thermal throttling. Full Apple Silicon performance is available."
+        return "Thermal conditions are within normal limits."
     case 1:
-        return "Elevated thermal load. Fans may ramp up; minor performance management is possible."
+        return "Slightly elevated thermal conditions. Performance management may occur."
     case 2:
-        return "Thermal throttling active. macOS is reducing clock speeds to manage heat."
+        return "High thermal pressure. Performance may be reduced to manage heat."
     case 3:
-        return "Severe thermal throttling. Performance is heavily constrained to protect hardware."
+        return "Critical thermal pressure. Performance may be significantly affected; let the Mac cool down."
     default:
         return "Thermal pressure status is currently unavailable from macOS."
     }
@@ -387,6 +398,20 @@ func thermalIconLevel(rawValue: Int) -> ThermalIconLevel {
     default: return .unknown
     }
 }
+
+/// Keep the ECG in standard mode. The macOS color-independent setting
+/// uses different silhouettes for every level, with no width or text change.
+func thermalIconSymbolName(rawValue: Int, differentiateWithoutColor: Bool) -> String {
+    guard differentiateWithoutColor else { return "waveform.path.ecg" }
+    switch thermalIconLevel(rawValue: rawValue) {
+    case .nominal: return "waveform.path.ecg"
+    case .moderate: return "thermometer.medium"
+    case .heavy: return "thermometer.sun"
+    case .critical: return "exclamationmark.triangle.fill"
+    case .unknown: return "questionmark.circle"
+    }
+}
+
 
 // MARK: - One-line overview row text
 //

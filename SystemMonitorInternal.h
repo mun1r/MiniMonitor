@@ -83,11 +83,6 @@ typedef struct {
     double   name_checked_uptime;
 } MMNetIfaceEntry;
 
-typedef struct {
-    int32_t  pid;
-    uint64_t total_cpu_ticks;
-} MMProcCPUSample;
-
 struct MMSystemMonitor {
     MMMonitorSnapshot snap;
 
@@ -101,11 +96,17 @@ struct MMSystemMonitor {
     processor_info_array_t prev_cpu_info;
     mach_msg_type_number_t prev_cpu_info_count;
 
-    // Per-process CPU baseline for top-N processes (full mode only)
+    // System detail only. Scratch buffers are reused while visible and
+    // released on exit; no per-process work in background/other pages.
+    bool             system_detail_visible;
     MMProcCPUSample *prev_procs;
+    MMProcCPUSample *curr_procs;
+    pid_t           *proc_pids;
     int              prev_proc_count;
     int              prev_proc_cap;
-    double           last_proc_uptime;
+    int              curr_proc_cap;
+    int              proc_pid_cap;
+    double           last_proc_attempt_uptime;
 
     // Network (64-bit NET_RT_IFLIST2)
     uint8_t        *net_sysctl_buf;

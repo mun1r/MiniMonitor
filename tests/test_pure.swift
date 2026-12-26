@@ -140,13 +140,13 @@ enum PureTests {
               "thermal unknown neutral")
 
         // Apple Silicon thermal pressure descriptions.
-        check(thermalPressureDescription(0).contains("No thermal throttling"),
+        check(thermalPressureDescription(0).contains("normal limits"),
               "thermal nominal description")
-        check(thermalPressureDescription(1).contains("Elevated"),
+        check(thermalPressureDescription(1).contains("elevated"),
               "thermal moderate description")
-        check(thermalPressureDescription(2).contains("Thermal throttling active"),
+        check(thermalPressureDescription(2).contains("Performance may be reduced"),
               "thermal heavy description")
-        check(thermalPressureDescription(3).contains("Severe thermal throttling"),
+        check(thermalPressureDescription(3).contains("Performance may be significantly affected"),
               "thermal critical description")
         check(thermalPressureDescription(99).contains("unavailable"),
               "thermal unknown description")
@@ -337,6 +337,28 @@ enum PureTests {
               "thermal icon level negative unknown")
         check(thermalIconLevel(rawValue: 99) == .unknown,
               "thermal icon level out-of-range unknown")
+
+        // Default icon remains a waveform in every state, and the color-
+        // independent version identifies each state with a different shape.
+        let thermalStates = [0, 1, 2, 3, 99]
+        for rawValue in thermalStates {
+            check(thermalIconSymbolName(rawValue: rawValue, differentiateWithoutColor: false)
+                  == "waveform.path.ecg", "standard mode retains waveform")
+        }
+        check(Set(thermalStates.map {
+            thermalIconSymbolName(rawValue: $0, differentiateWithoutColor: true)
+        }).count == thermalStates.count, "color-independent thermal silhouettes are distinct")
+
+        let pageSelection = AtomicFlag()
+        let initialFlag = pageSelection.state
+        pageSelection.value = true
+        check(pageSelection.state.visible && pageSelection.state.revision != initialFlag.revision, "page entry advances revision")
+        let enteredRevision = pageSelection.state.revision
+        pageSelection.value = true
+        check(pageSelection.state.revision == enteredRevision, "same selection is idempotent")
+        pageSelection.value = false
+        pageSelection.value = true
+        check(pageSelection.state.revision != enteredRevision, "rapid page re-entry invalidates old samples")
 
         // Tuple conversion bounds and C-string handling.
         let doubles: (Double, Double, Double) = (1, 2, 3)

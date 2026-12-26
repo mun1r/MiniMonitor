@@ -1119,6 +1119,38 @@ const char *mm_wifi_quality_label(bool power_on, bool connected, int rssi) {
 
 // MARK: - Top CPU processes
 
+bool mm_top_process_attempt_due(bool full_mode, bool detail_visible,
+                                double now, double last_attempt) {
+    return full_mode && detail_visible && isfinite(now) && now >= 0.0 &&
+           (!isfinite(last_attempt) || last_attempt < 0.0 ||
+            now < last_attempt || now - last_attempt >= MM_TOP_PROCESS_INTERVAL_SECONDS);
+}
+
+bool mm_proc_cpu_percent(const MMProcCPUSample *prev,
+                         const MMProcCPUSample *curr,
+                         uint32_t timebase_numer, uint32_t timebase_denom,
+                         double *out_percent) {
+    if (!prev || !curr || !out_percent || curr->pid <= 0 ||
+        prev->pid != curr->pid || curr->start_sec == 0 ||
+        curr->start_sec != prev->start_sec ||
+        curr->start_usec >= 1000000 || curr->start_usec != prev->start_usec ||
+        curr->total_cpu_ticks < prev->total_cpu_ticks ||
+        !isfinite(prev->sample_uptime) || prev->sample_uptime < 0.0 ||
+        !isfinite(curr->sample_uptime) || curr->sample_uptime < 0.0 ||
+        !timebase_numer || !timebase_denom) {
+        return false;
+    }
+    double elapsed = curr->sample_uptime - prev->sample_uptime;
+    if (!isfinite(elapsed) || elapsed < MM_TOP_PROCESS_MIN_DELTA_SECONDS ||
+        elapsed > MM_TOP_PROCESS_MAX_DELTA_SECONDS) return false;
+    double delta_ticks = (double)(curr->total_cpu_ticks - prev->total_cpu_ticks);
+    double pct = delta_ticks * ((double)timebase_numer / timebase_denom) /
+                 (elapsed * 1e9) * 100.0;
+    if (!isfinite(pct)) return false;
+    *out_percent = pct;
+    return true;
+}
+
 void mm_top_processes_insert(MMTopProcess *list, int *count, int max_count,
                              int32_t pid, const char *name,
                              double cpu_percent) {
