@@ -136,6 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         // of the status-button click meant to toggle it, racing the
         // mouse-up action and eating the next open click.
         popover.behavior = .applicationDefined
+        // Instant show/hide like system menu bar items (and
+        // Vorssaint): the default popover animation makes a
+        // close-then-reopen read as a double flicker and delays
+        // the settled state the toggle logic reasons about.
+        popover.animates = false
         popover.delegate = self
         applySystemAppearanceToPopover()
         // NSPopover's nil appearance defaults to vibrant light, while an
