@@ -21,15 +21,16 @@ SKELETON_ICON="$APP_DIR/Contents/Resources/AppIcon.icns"
 SWIFT_SOURCES=(
     AppDelegate.swift
     CInterop.swift
+    CPUDetailView.swift
     Dashboard.swift
     DetailShared.swift
     DiskDetailView.swift
     LoginItem.swift
+    MemoryDetailView.swift
     NetworkDetailView.swift
     PowerDetailView.swift
     PureLogic.swift
     SpeedTestRunner.swift
-    SystemDetailView.swift
     Theme.swift
     Views.swift
     main.swift

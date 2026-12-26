@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Consistency fixes: session byte totals now use decimal (1000-based)
+  units throughout, matching Apple's file-size convention and the
+  decimal GB already used for storage capacity, with promotion at each
+  tier's rounding boundary; a top-process CPU counter that jumps beyond
+  every logical core is rejected instead of ranking first; and
+  `SystemDetailView.swift` is split into `CPUDetailView.swift` and
+  `MemoryDetailView.swift` with no behavioral change.
 - Match the popover and right-click menu to the macOS system appearance:
   the popover now uses vibrant light/dark from `NSApp.effectiveAppearance`
   instead of resetting to its vibrant-light default, the options menu uses
@@ -19,13 +26,13 @@
 - Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
   - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted
     dynamically by **Apple Silicon Thermal Pressure** (green Nominal,
-    yellow Moderate, orange Heavy, red Critical), with no menu-bar style
+    yellow Fair, orange Serious, red Critical), with no menu-bar style
     toggle in the right-click menu.
   - Add **per-core CPU bars**, **load average (1m/5m/15m)**, and **top CPU
     processes** (full-mode only, zero background overhead) to the System
     detail view.
   - Redesign the Thermal & Power detail view around Apple Silicon Thermal
-    Pressure (`Nominal` / `Moderate` / `Heavy` / `Critical`) with full
+    Pressure (`Nominal` / `Fair` / `Serious` / `Critical`) with full
     throttling explanations and total power draw.
   - Remove reverse-engineered °C temperature sensors (`MonitorThermal.c`,
     IOHID/SMC key enumeration), fan RPM, GPU utilization (`IOAccelerator`),

@@ -503,15 +503,22 @@ void mm_format_mbps_value(double bits_per_second, char *buf, size_t len) {
 
 void mm_format_bytes(uint64_t bytes, char *buf, size_t len) {
     if (!buf || len == 0) return;
+    // Decimal (1000-based) throughout, matching Apple's file-size
+    // convention (Finder / ByteCountFormatter) and the decimal GB
+    // used for storage capacity. Session disk/network totals are
+    // file-like quantities, not memory sizes. Promotion thresholds
+    // sit at each tier's rounding boundary so a value never prints
+    // as "1000 KB" / "1000.0 MB" / "1000.00 GB". (NVMe TBW stays
+    // decimal via mm_nvme_data_units_to_tb, a spec-defined path.)
     double b = (double)bytes;
-    if (b >= 1e12 * 0.995) {
+    if (b >= 999995000000.0) {
         snprintf(buf, len, "%.2f TB", b / 1e12);
-    } else if (b >= 1073741824.0 * 0.995) {
-        snprintf(buf, len, "%.2f GB", b / 1073741824.0);
-    } else if (b >= 1048576.0 * 0.95) {
-        snprintf(buf, len, "%.1f MB", b / 1048576.0);
-    } else if (b >= 1023.5) {
-        snprintf(buf, len, "%.0f KB", b / 1024.0);
+    } else if (b >= 999950000.0) {
+        snprintf(buf, len, "%.2f GB", b / 1e9);
+    } else if (b >= 999500.0) {
+        snprintf(buf, len, "%.1f MB", b / 1e6);
+    } else if (b >= 1000.0) {
+        snprintf(buf, len, "%.0f KB", b / 1000.0);
     } else {
         snprintf(buf, len, "%llu B", (unsigned long long)bytes);
     }
@@ -1147,6 +1154,11 @@ bool mm_proc_cpu_percent(const MMProcCPUSample *prev,
     double pct = delta_ticks * ((double)timebase_numer / timebase_denom) /
                  (elapsed * 1e9) * 100.0;
     if (!isfinite(pct)) return false;
+    // A process cannot burn more than every logical core at once
+    // (100% = one core, so multithreaded processes legitimately
+    // exceed 100%). Reject a corrupt/jumping counter instead of
+    // ranking it first; this is a sanity ceiling, not a clamp.
+    if (pct > 100.0 * MM_MAX_CPU_CORES) return false;
     *out_percent = pct;
     return true;
 }
