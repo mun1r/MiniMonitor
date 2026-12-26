@@ -16,6 +16,7 @@ for src in \
     Sources/CMonitor/SystemMonitor.h \
     Sources/MiniMonitor/Core/PureLogic.swift \
     Sources/MiniMonitor/Core/AlertEngine.swift \
+    Sources/MiniMonitor/Core/KeepAwake.swift \
     tests/test_core.c tests/test_pure.swift; do
     [[ -f "$src" ]] || {
         echo "error: required test source missing: $src" >&2
@@ -106,6 +107,7 @@ if command -v swiftc >/dev/null 2>&1; then
     SWIFTC_TEST_ARGS=(
         Sources/MiniMonitor/Core/PureLogic.swift
         Sources/MiniMonitor/Core/AlertEngine.swift
+        Sources/MiniMonitor/Core/KeepAwake.swift
         tests/test_pure.swift
         -o "$TMP_DIR/test_pure"
     )
