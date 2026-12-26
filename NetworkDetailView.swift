@@ -19,7 +19,7 @@ final class NetworkDetailView: NSView {
     private enum SpeedPhase {
         case idle
         case running
-        case cancelling
+        case canceling
     }
 
     // External timeout for the whole child (config fetch included). A
@@ -32,7 +32,7 @@ final class NetworkDetailView: NSView {
 
     // The single in-flight run, shared across popover sessions: closing
     // the popover cancels the test, and reopening before the child has
-    // exited adopts the cancelling run instead of starting a second
+    // exited adopts the canceling run instead of starting a second
     // concurrent test.
     private static let activeRunLock = NSLock()
     private static var storedActiveRun: NetworkQualityRun?
@@ -51,7 +51,7 @@ final class NetworkDetailView: NSView {
 
     /// Cancel any in-flight test (popover close, sleep). The child is
     /// terminated and reaped by the run's own lifecycle; a reopened
-    /// popover adopts it in the cancelling state until it exits.
+    /// popover adopts it in the canceling state until it exits.
     static func cancelActiveSpeedTest() {
         activeRun?.requestStop(.closed)
     }
@@ -68,7 +68,7 @@ final class NetworkDetailView: NSView {
     /// Last successful result, retained in memory across popover
     /// sessions (never UserDefaults) so reopening Network still shows
     /// it, labeled with its age. Expires after one hour; a later
-    /// cancelled/failed run never replaces it.
+    /// canceled/failed run never replaces it.
     private struct RetainedSpeedResult {
         let summary: String
         let interfaceLabel: String
@@ -106,7 +106,7 @@ final class NetworkDetailView: NSView {
     private var speedTimeoutWorkItem: DispatchWorkItem?
     /// True while the idle label is showing the retained result (with
     /// age), as opposed to a just-finished result in this session.
-    /// `speedIdlePrefix` preserves a cancelled/failed state line above
+    /// `speedIdlePrefix` preserves a canceled/failed state line above
     /// the retained result while its age label refreshes.
     private var showingRetainedSpeedResult = false
     private var speedIdlePrefix: String?
@@ -131,17 +131,17 @@ final class NetworkDetailView: NSView {
         dualChart = DualSparklineView()
         dualChart.primaryColor = Theme.cpu
         dualChart.secondaryColor = Theme.good
-        dualChart.autoScaleFloor = 20_480.0
+        dualChart.autoScaleFloor = 20_000.0
         dualChart.accessibilityBaseLabel = "Network throughput history"
 
-        let (sessionRow, sessLbl) = makeKeyValueRow(key: "This session", value: "N/A", width: width)
+        let (sessionRow, sessLbl) = makeKeyValueRow(key: "This Session", value: "N/A", width: width)
         sessionLabel = sessLbl
 
         ipEthControl = CopyIPControl()
         ipWifiControl = CopyIPControl()
 
         speedButton = HoverButton(
-            title: "Speed test",
+            title: "Speed Test",
             image: Symbol.image(name: "gauge.with.dots.needle.67percent", size: 12, weight: .medium) ?? NSImage(),
             target: nil,
             action: nil)
@@ -160,7 +160,7 @@ final class NetworkDetailView: NSView {
                                      color: Theme.secondaryText)
         speedResultLabel.alignment = .right
         // Two lines: throughput, then the tested interface (or the
-        // previous result after a cancelled/failed run).
+        // previous result after a canceled/failed run).
         speedResultLabel.maximumNumberOfLines = 2
         speedResultLabel.lineBreakMode = .byTruncatingTail
         speedResultLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -211,7 +211,7 @@ final class NetworkDetailView: NSView {
         stack.pinToEdges(of: self)
 
         // Reopening Network adopts a still-exiting run immediately
-        // (closing the popover cancelled it) instead of showing an
+        // (closing the popover canceled it) instead of showing an
         // idle Speed test button that would only adopt on click.
         // Otherwise a retained result is shown with its age.
         if let active = Self.activeRun {
@@ -354,7 +354,7 @@ final class NetworkDetailView: NSView {
             control.setAccessibilityLabelIfChanged(
                 "Copy \(interfaceName) IPv4 address")
             control.setAccessibilityHelpIfChanged(
-                "Copies \(ip) to the clipboard")
+                "Copies \(ip) to the Clipboard")
             if !showingFeedback {
                 control.setAccessibilityValueIfChanged(ip)
             }
@@ -437,7 +437,7 @@ final class NetworkDetailView: NSView {
         switch speedPhase {
         case .running:
             cancelSpeedTest(reason: .user)
-        case .cancelling:
+        case .canceling:
             // The child has not exited yet; starting another test now
             // would run two tests concurrently.
             return
@@ -494,14 +494,14 @@ final class NetworkDetailView: NSView {
         speedGeneration += 1
         let generation = speedGeneration
         speedRun = run
-        speedPhase = run.currentStopReason == nil ? .running : .cancelling
+        speedPhase = run.currentStopReason == nil ? .running : .canceling
         showingRetainedSpeedResult = false
         speedIdlePrefix = nil
         speedIdleDetail = nil
         registerSpeedHandlers(run: run, generation: generation)
         renderSpeedButton()
         setSpeedMessage(messageWithLast(speedPhase == .running
-                                        ? "Testing…" : "Cancelling…"))
+                                        ? "Testing…" : "Canceling…"))
         if speedPhase == .running {
             scheduleSpeedTimeout(run: run, generation: generation)
         }
@@ -546,12 +546,12 @@ final class NetworkDetailView: NSView {
 
     private func cancelSpeedTest(reason: NetworkQualityRun.StopReason) {
         guard speedPhase == .running, let run = speedRun else { return }
-        speedPhase = .cancelling
+        speedPhase = .canceling
         speedTimeoutWorkItem?.cancel()
         speedTimeoutWorkItem = nil
         renderSpeedButton()
         setSpeedMessage(messageWithLast(reason == .timeout
-                                        ? "Timed out · stopping…" : "Cancelling…"))
+                                        ? "Timed out · stopping…" : "Canceling…"))
         run.requestStop(reason)
     }
 
@@ -559,12 +559,12 @@ final class NetworkDetailView: NSView {
                                         reason: NetworkQualityRun.StopReason) {
         guard speedRun === run, speedGeneration == generation,
               speedPhase != .idle else { return }
-        speedPhase = .cancelling
+        speedPhase = .canceling
         speedTimeoutWorkItem?.cancel()
         speedTimeoutWorkItem = nil
         renderSpeedButton()
         setSpeedMessage(messageWithLast(reason == .timeout
-                                        ? "Timed out · stopping…" : "Cancelling…"))
+                                        ? "Timed out · stopping…" : "Canceling…"))
     }
 
     private func speedTestDidFinish(run: NetworkQualityRun, generation: Int,
@@ -589,7 +589,7 @@ final class NetworkDetailView: NSView {
             speedIdleDetail = nil
             setSpeedMessage(result.text, detail: result.detail)
         } else {
-            // Cancelled/failed/timed-out runs never replace the last
+            // Canceled/failed/timed-out runs never replace the last
             // result silently: it stays visible, labeled as previous
             // with its age.
             showIdleSpeedState(result.text, detail: result.detail)
@@ -599,7 +599,7 @@ final class NetworkDetailView: NSView {
     private func renderSpeedButton() {
         switch speedPhase {
         case .idle:
-            speedButton.title = "Speed test"
+            speedButton.title = "Speed Test"
             speedButton.isEnabled = true
             speedButton.isActive = false
             speedButton.setAccessibilityHelp("Run macOS built-in networkQuality speed test")
@@ -610,12 +610,12 @@ final class NetworkDetailView: NSView {
             speedButton.isActive = true
             speedButton.setAccessibilityHelp("Cancel the running speed test")
             speedButton.setAccessibilityLabel("Cancel speed test")
-        case .cancelling:
-            speedButton.title = "Cancelling…"
+        case .canceling:
+            speedButton.title = "Canceling…"
             speedButton.isEnabled = false
             speedButton.isActive = true
             speedButton.setAccessibilityHelp("Waiting for networkQuality to exit")
-            speedButton.setAccessibilityLabel("Cancelling speed test")
+            speedButton.setAccessibilityLabel("Canceling speed test")
         }
     }
 
@@ -643,7 +643,7 @@ final class NetworkDetailView: NSView {
         return "\(state)\nlast \(retained.summary)\(latencySuffix) · \(retainedAgeText(retained)) · \(retained.interfaceLabel)"
     }
 
-    /// Idle label after a cancelled/failed run, or on reopen: the
+    /// Idle label after a canceled/failed run, or on reopen: the
     /// retained result with age, under any state prefix.
     private func showIdleSpeedState(_ state: String, detail: String?) {
         speedIdlePrefix = state
@@ -696,7 +696,7 @@ final class NetworkDetailView: NSView {
         let stderrDetail = Self.stderrSnippet(outcome)
         switch outcome.stopReason {
         case .user, .closed:
-            return SpeedClassification(text: "Cancelled",
+            return SpeedClassification(text: "Canceled",
                                        detail: stderrDetail, summary: nil)
         case .timeout:
             return SpeedClassification(
