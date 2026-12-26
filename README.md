@@ -90,7 +90,7 @@ minutes plus builds with one round.
 python3 tests/benchmark_minimonitor_m4.py --help
 ```
 
-For interactive popover and alerts resource measurements under combined
+For popover and alerts resource measurements under combined
 CPU/GPU load (two paired rounds; about 35–40 minutes plus builds/prompts):
 
 ```sh
@@ -99,18 +99,63 @@ python3 tests/benchmark_minimonitor_m4.py --modes open,alerts \
   --seconds 90 --alerts-seconds 360 --warmup 30 --cooldown 20 --rounds 2
 ```
 
-Open and Alerts modes are interactive. For Open, open the Overview within
-the on-screen countdown and leave it open until the run ends. For Alerts,
-authorize notifications first, verify the Alerts checkmark and keep the
-popover closed. Confirm the intended mode after each run, and record any
-observed notifications. Unconfirmed A/B pairs are excluded from the UI
-comparison. A 360 s alert run covers the approximately five-minute SMART
-cadence. No notification during ordinary load is not an alert failure.
-Actual notifications require the relevant sustained condition/change;
-existing Swift tests cover deterministic alert logic. Do not deliberately
-overheat the Mac or fill its disk to provoke them. Ctrl-C stops the script's
-workloads and removes its worktrees; workloads also have a parent/deadline
-watchdog. See `--help` for options.
+Only Open mode is interactive: open Overview within the countdown and
+leave it open until the run ends. Alerts mode uses **automatic in-process
+verification**. Grant MiniMonitor notification permission beforehand,
+quit the installed app, and keep its benchmark popover closed. The script
+requires actual authorization and active alert evaluation heartbeats, logs
+toggle/sleep/popover transitions, checks for stalls, and polls authorization
+about every 30 seconds. Unverified pairs are excluded. A denied or missing
+permission stops the run; no permission is requested or bypassed by the
+script. If macOS does not authorize a temporary ad-hoc-signed bundle even
+after the installed app was authorized, report the authorization log rather
+than disabling system security.
+
+Both historical revisions receive the identical benchmark-only overlay in
+disposable worktrees; production sources, installed app and its Alerts
+preference are left unchanged. Logging/authorization polling adds small
+overhead, so compare these instrumented alert runs against each other, not
+older uninstrumented results. The actual event and OS notification-request
+acceptance counts are recorded automatically, not interpreted as visible
+banner counts. A 360 s run includes the approximate five-minute SMART
+cadence; zero normal-load alerts is a valid outcome.
+
+### Safe notification accuracy
+
+Run the same independent, deterministic scenarios on each revision's actual
+pure Swift AlertEngine (no application launch, sensors, stresses or
+notifications). Cases cover normal conditions, sustained thermal and memory
+episodes, disk thresholds and hysteresis, SMART degradation, network stability
+including skipped ticks, cooldown, escalation, and sleep/wake. Each expected
+event's category, severity, message and sample step are checked. The historical
+baseline is expected to miss the skipped-network-tick scenario.
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --alerts-check-only
+```
+
+The synthetic checks also run automatically in any Alerts benchmark. To
+test resource use and optionally verify actual Notification Center delivery,
+use:
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --modes alerts \
+  --resource-loads idle,mixed --sensor-seconds 0 --alerts-seconds 360 \
+  --rounds 2 --warmup 30 --cooldown 30 --load-workers 8 --gpu-load \
+  --alerts-delivery-test
+```
+
+This opt-in flag attempts exactly one clearly labelled harmless test
+notification per version outside measured intervals, checks its unique
+request ID in Notification Center, and removes only that test item. If
+delivery cannot be observed, the result is inconclusive (e.g. Focus or
+notification settings); it never proves banner/sound presentation. Omit the
+flag for a no-test-notification resource comparison. Actual sensor alerts can
+still post normally. Do not overheat the Mac, allocate pressure memory, fill
+the disk, alter SMART or disconnect networking to test notifications. Ctrl-C
+stops only the script's owned workloads and worktrees; an interrupted
+optional delivery check may leave its harmless test item visible.
+
 
 Results go into a timestamped `mm-benchmark-*/` directory (gitignored):
 `report.md`, `resource_comparison.csv` (CPU, RSS and physical footprint),
@@ -119,14 +164,18 @@ zeros and median differences), `sensor_session_summary.csv` (per-window
 statistics), `sensor_diagnostics.csv` (schedule quality and SMART attempts),
 `os_reference_errors.csv` (independent CPU/memory read MAE/RMSE/P95),
 `load_summary.csv` (observed CPU/GPU levels), `gpu_workload_windows.csv`
-(Metal GPU-command duty), `resource_runs.csv` (UI confirmations,
-notifications and observed host CPU), raw samples, build logs and metadata.
+(Metal GPU-command duty), `resource_runs.csv` (UI state, verified alerts,
+OS request counts and host CPU), `*-alert-evidence.csv` (per-run monotonic
+state/authorization/event evidence), `alert_synthetic_steps.csv` and
+`alert_synthetic_summary.csv` (expected vs actual, false positives/negatives),
+optional `alert_delivery.csv`, raw samples, logs and metadata.
 The before/after sensor windows are not simultaneous: median differences
 are descriptive agreement checks, not pointwise MAE or absolute calibration.
 Metal command time is not device utilization. Sensor probes are separate from the actual UI process; UI
-observations are manual. Actual hardware benchmarking is manual; CI runs
-the synthetic Python tests and compiles/links the native helpers, but does not
-start the GPU workload, sensor probes or UI benchmark.
+popover observations are manual. Actual hardware benchmarking is manual;
+CI runs the synthetic Python tests, compiles/links native helpers, and typechecks
+both historical overlays and runs their safe Swift scenarios, without starting
+GPU workload, sensor probes, the UI benchmark, or posting notifications.
 
 ## Notes
 
