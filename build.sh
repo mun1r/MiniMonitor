@@ -19,35 +19,35 @@ SKELETON_PLIST="AppSkeleton/Info.plist"
 SKELETON_ICON="$APP_DIR/Contents/Resources/AppIcon.icns"
 
 SWIFT_SOURCES=(
-    AppDelegate.swift
-    AlertEngine.swift
-    AppDelegate+Actions.swift
-    CopyIPControl.swift
-    CInterop.swift
-    CPUDetailView.swift
-    Dashboard.swift
-    InteractiveControls.swift
-    DetailShared.swift
-    DiskDetailView.swift
-    LoginItem.swift
-    MemoryDetailView.swift
-    NetworkDetailView.swift
-    PowerDetailView.swift
-    PureLogic.swift
-    SpeedTestRunner.swift
-    Theme.swift
-    Views.swift
-    main.swift
+    Sources/MiniMonitor/App/AppDelegate.swift
+    Sources/MiniMonitor/App/AppDelegate+Actions.swift
+    Sources/MiniMonitor/App/LoginItem.swift
+    Sources/MiniMonitor/App/main.swift
+    Sources/MiniMonitor/Core/AlertEngine.swift
+    Sources/MiniMonitor/Core/CInterop.swift
+    Sources/MiniMonitor/Core/PureLogic.swift
+    Sources/MiniMonitor/Core/SpeedTestRunner.swift
+    Sources/MiniMonitor/UI/CPUDetailView.swift
+    Sources/MiniMonitor/UI/CopyIPControl.swift
+    Sources/MiniMonitor/UI/Dashboard.swift
+    Sources/MiniMonitor/UI/DetailShared.swift
+    Sources/MiniMonitor/UI/DiskDetailView.swift
+    Sources/MiniMonitor/UI/InteractiveControls.swift
+    Sources/MiniMonitor/UI/MemoryDetailView.swift
+    Sources/MiniMonitor/UI/NetworkDetailView.swift
+    Sources/MiniMonitor/UI/PowerDetailView.swift
+    Sources/MiniMonitor/UI/Theme.swift
+    Sources/MiniMonitor/UI/Views.swift
 )
 C_SOURCES=(
-    SystemMonitor.c
-    MonitorPower.c
-    MonitorDisk.c
-    MonitorNetwork.c
-    CoreHelpers.c
-    CounterState.c
-    FormatHelpers.c
-    PowerHelpers.c
+    Sources/CMonitor/SystemMonitor.c
+    Sources/CMonitor/MonitorPower.c
+    Sources/CMonitor/MonitorDisk.c
+    Sources/CMonitor/MonitorNetwork.c
+    Sources/CMonitor/CoreHelpers.c
+    Sources/CMonitor/CounterState.c
+    Sources/CMonitor/FormatHelpers.c
+    Sources/CMonitor/PowerHelpers.c
 )
 
 fail() {
@@ -61,7 +61,7 @@ fail() {
 for tool in bash clang swiftc strip xattr codesign plutil mktemp cp mv rm mkdir du cut; do
     command -v "$tool" >/dev/null 2>&1 || fail "required tool not found: $tool"
 done
-for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" SystemMonitor.h SystemMonitorInternal.h tests/run_tests.sh tests/test_core.c tests/test_smoke_macos.c tests/test_pure.swift; do
+for src in "${SWIFT_SOURCES[@]}" "${C_SOURCES[@]}" Sources/CMonitor/SystemMonitor.h Sources/CMonitor/SystemMonitorInternal.h tests/run_tests.sh tests/test_core.c tests/test_smoke_macos.c tests/test_pure.swift; do
     [[ -f "$src" && ! -L "$src" ]] || fail "required source missing or symlinked: $src"
 done
 [[ ! -L "$APP_DIR" ]] || fail "$APP_DIR is a symlink; refusing to replace through it"
@@ -95,7 +95,7 @@ fi
 # block an urgent rebuild). Baseline flags live in these arrays so they are
 # never empty under Bash 3.2 with `set -u`.
 WERROR="${MINIMONITOR_WERROR:-0}"
-CLANG_FLAGS=(-O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=27.0)
+CLANG_FLAGS=(-O3 -arch arm64 -mcpu="$MCPU" -Wall -Wextra -mmacosx-version-min=27.0 -ISources/CMonitor)
 SWIFTC_FLAGS=(-O -whole-module-optimization -target arm64-apple-macosx27.0)
 case "$WERROR" in
     0) ;;
@@ -203,7 +203,7 @@ bash tests/run_tests.sh
 # Sampler core: plain C, the hot path.
 C_OBJS=()
 for c_src in "${C_SOURCES[@]}"; do
-    obj="$BUILD_TMP/${c_src%.c}.o"
+    obj="$BUILD_TMP/$(basename "${c_src%.c}").o"
     clang "${CLANG_FLAGS[@]}" -c "$c_src" -o "$obj"
     C_OBJS+=("$obj")
 done
@@ -212,7 +212,7 @@ done
 # extra to bundle. -import-objc-header exposes the C core. The source list
 # is explicit so a stray root-level Swift file cannot join the build.
 swiftc "${SWIFTC_FLAGS[@]}" \
-    -import-objc-header SystemMonitor.h \
+    -import-objc-header Sources/CMonitor/SystemMonitor.h \
     "${SWIFT_SOURCES[@]}" \
     "${C_OBJS[@]}" \
     -framework AppKit \

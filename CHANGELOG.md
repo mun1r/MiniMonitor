@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Organize source files into `Sources/CMonitor/` and
+  `Sources/MiniMonitor/{App,Core,UI}` with no behavior change; update
+  `build.sh`, `tests/run_tests.sh`, benchmark scripts (keeping legacy
+  baseline compatibility), `NOTICE`, and `REWRITE.md`.
 - Add an MIT `LICENSE` (Copyright (c) 2026 mun1r) and a `NOTICE` file
   carrying the macmon CLPC protocol-facts attribution.
 - Standardize user-facing copy on Apple terminology (US English

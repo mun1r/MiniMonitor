@@ -8,4 +8,4 @@ The AppleCLPC energy-report IDs and table indices used by the sampler are
 protocol facts published by macmon's CLPC discovery
 (macmon, Copyright (c) 2024 vladkens, MIT License,
 https://github.com/vladkens/macmon). The same attribution is kept in
-PowerHelpers.c next to the IDs.
+Sources/CMonitor/PowerHelpers.c next to the IDs.
