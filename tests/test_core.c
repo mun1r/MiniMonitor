@@ -944,7 +944,7 @@ static void test_smc_decode_value(void) {
     };
     assert(mm_smc_decode_value(test_fourcc("flt "), flt_bytes, 4, &out));
     assert_near(out, 51.82, 0.01);
-    // flt sentinel -4.5 decodes; the temperature filter rejects it later.
+    // Negative flt value (-4.5) decodes cleanly as a finite float.
     f = -4.5f;
     memcpy(&bits, &f, sizeof(bits));
     const uint8_t neg_bytes[4] = {
@@ -960,7 +960,7 @@ static void test_smc_decode_value(void) {
     const uint8_t sp_pos[2] = { 0x2A, 0x80 };
     assert(mm_smc_decode_value(test_fourcc("sp78"), sp_pos, 2, &out));
     assert_near(out, 42.5, 1e-9);
-    // fpe2 fan regression: BE16 / 4; 1000 rpm = 4000 = 0x0FA0.
+    // fpe2 fixed-point regression: BE16 / 4; 1000.0 = 4000 = 0x0FA0.
     const uint8_t fan[2] = { 0x0F, 0xA0 };
     assert(mm_smc_decode_value(test_fourcc("fpe2"), fan, 2, &out));
     assert_near(out, 1000.0, 1e-9);

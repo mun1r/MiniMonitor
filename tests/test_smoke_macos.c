@@ -145,6 +145,23 @@ int main(void) {
     assert(!mm_monitor_sample_smart(m, &snap)); // throttled even after failure
     assert(snap.diskIOHistoryCount == io_count);
 
+    // Second >0.4 s wait exercises top-process delta and live disk I/O rate paths.
+    sleep_ms(500);
+
+    refresh = mm_monitor_sample_full(m, false, true, 0, &snap);
+    assert(!refresh.diskAttempted);
+    assert_snapshot_invariants(&snap);
+    assert(snap.topProcessesAvailable);
+    assert(snap.cpuHistoryCount == 3);
+    assert(isfinite(snap.cpuHistory[2]) == snap.cpuAvailable);
+    assert(snap.memHistoryCount == 3);
+    assert(isfinite(snap.memHistory[2]) == snap.memoryAvailable);
+
+    assert(!mm_monitor_sample_disk_detail(m, &snap)); // SMART throttled for 60 s
+    assert_snapshot_invariants(&snap);
+    assert(snap.diskIOHistoryCount == io_count + 1);
+    io_count = snap.diskIOHistoryCount;
+
     // The explicit background status tick is independent of full-mode
     // throttles and advances the ordinary history exactly once.
     int cpu_count = snap.cpuHistoryCount;
@@ -152,6 +169,7 @@ int main(void) {
     assert(refresh.networkAttempted && refresh.diskAttempted);
     assert(snap.cpuHistoryCount == cpu_count + 1);
     assert(snap.diskIOHistoryCount == io_count);
+    assert(!snap.topProcessesAvailable && snap.topProcessCount == 0);
     assert_snapshot_invariants(&snap);
 
     // Wake resets histories and invalidates baselines cleanly.

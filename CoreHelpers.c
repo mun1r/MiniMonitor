@@ -1,9 +1,7 @@
 #include "SystemMonitor.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 MMStatusRefresh mm_status_refresh_due(bool full_mode, bool force_status,
@@ -1180,7 +1178,7 @@ bool mm_smc_decode_value(uint32_t data_type, const uint8_t *bytes, uint32_t size
     } else if (size == 2 &&
                (memcmp(type, "fp", 2) == 0 || memcmp(type, "sp", 2) == 0)) {
         // fpXY/spXY: 16-bit big-endian fixed point, Y hex digit = fraction
-        // bits. Covers fpe2 (BE16/4, fan RPM) and sp78 ((int16)BE16/256).
+        // bits. Covers fpe2 (BE16/4) and sp78 ((int16)BE16/256).
         int frac = mm_hex_digit(type[3]);
         if (frac < 0 || mm_hex_digit(type[2]) < 0) return false;
         uint16_t raw = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);

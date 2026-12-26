@@ -1,8 +1,8 @@
 #include "SystemMonitorInternal.h"
 
+#include <ctype.h>
 #include <dlfcn.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -699,7 +699,7 @@ bool mm_open_smc(MMSystemMonitor *m) {
     return true;
 }
 
-void mm_close_smc(MMSystemMonitor *m) {
+static void mm_close_smc(MMSystemMonitor *m) {
     if (!m) return;
     if (m->smc_conn != 0) IOServiceClose(m->smc_conn);
     m->smc_conn = 0;

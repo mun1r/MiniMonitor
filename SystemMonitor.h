@@ -338,7 +338,7 @@ void mm_setup_retry_force_due(MMSetupRetryState *state);
 // of being locked to Other until relaunch, and a BSD name reused by a
 // different adapter is revalidated. Wake invalidates the whole cache.
 // The cache must hold every tracked interface (MM_MAX_NET_IFACES in
-// SystemMonitor.c): at 8 slots, the >8 up non-physical interfaces on
+// SystemMonitorInternal.h): at 8 slots, the >8 up non-physical interfaces on
 // Khan's Mac (awdl/llw/bridge/utun/anpi/...) evicted each other every
 // 2 s tick and each miss re-ran a full SCNetworkInterfaceCopyAll(),
 // which a process sample showed dominating background CPU.
@@ -363,7 +363,6 @@ typedef struct {
 
 typedef struct {
     MMInterfaceTypeCacheEntry entries[MM_INTERFACE_TYPE_CACHE_SIZE];
-    int                       next;
 } MMInterfaceTypeCache;
 
 void mm_interface_type_cache_init(MMInterfaceTypeCache *cache);
