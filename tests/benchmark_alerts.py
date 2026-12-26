@@ -1,0 +1,297 @@
+"""Benchmark-only instrumentation and synthetic alert oracle; not app code."""
+import collections
+import json
+import pathlib
+import subprocess
+import time
+
+PREFIX = "MM_ALERT_BENCH "
+SCENARIOS = pathlib.Path(__file__).with_name("benchmark_alert_scenarios.swift")
+MAX_TICK_GAP = 6.5  # normal timer period 2s; tolerate scheduling leeway
+MAX_AUTH_AGE = 40.0  # refresh <=30s plus asynchronous callback leeway
+
+# Injected into each detached worktree, including the historical baseline.
+# All output is gated by a per-run token, no preferences/accessibility changes.
+SWIFT_MEMBERS = r'''
+    private let mmBenchToken = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_TOKEN"]
+    private let mmBenchDelivery = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_DELIVERY"] == "1"
+    private var mmBenchLastAuthRequest: Double = -1000
+    private var mmBenchAuthInFlight = false
+    private var mmBenchTestStarted = false
+
+    private func mmBenchRecord(_ kind: String, _ fields: [String: Any] = [:]) {
+        guard let token = mmBenchToken else { return }
+        var row = fields
+        row["kind"] = kind
+        row["token"] = token
+        row["pid"] = ProcessInfo.processInfo.processIdentifier
+        row["t"] = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        guard let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+        else { return }
+        let line = "MM_ALERT_BENCH " + String(decoding: data, as: UTF8.self) + "\n"
+        FileHandle.standardOutput.write(Data(line.utf8))
+    }
+
+    private func mmBenchState(_ kind: String) {
+        guard mmBenchToken != nil else { return }
+        mmBenchRecord(kind, ["enabled": alertsEnabled, "sampling": alertsSamplingFlag.value,
+                             "sleeping": isSleeping, "popover_open": isPopoverOpen])
+    }
+
+    private func mmBenchCheckAuthorization() {
+        guard mmBenchToken != nil, !mmBenchAuthInFlight else { return }
+        let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        guard now - mmBenchLastAuthRequest >= 30 else { return }
+        mmBenchLastAuthRequest = now
+        mmBenchAuthInFlight = true
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.mmBenchAuthInFlight = false
+                let allowed = settings.authorizationStatus == .authorized
+                self.mmBenchRecord("authorization", [
+                    "authorized": allowed, "status": settings.authorizationStatus.rawValue,
+                    "alert_setting": settings.alertSetting.rawValue,
+                    "center_setting": settings.notificationCenterSetting.rawValue
+                ])
+                if self.mmBenchDelivery && !self.mmBenchTestStarted && allowed
+                    && self.alertsEnabled && self.alertsSamplingFlag.value && !self.isSleeping {
+                    self.mmBenchTestStarted = true
+                    self.postAlertNotification(AlertEvent(category: .thermal, severity: 1,
+                        message: "[BENCHMARK TEST] Notification delivery check only. No hardware warning."))
+                }
+            }
+        }
+    }
+
+    private func mmBenchPost(_ request: UNNotificationRequest, event: AlertEvent) {
+        guard mmBenchToken != nil else {
+            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+            return
+        }
+        let isTest = mmBenchDelivery && event.message ==
+            "[BENCHMARK TEST] Notification delivery check only. No hardware warning."
+        let identifier = request.identifier
+        mmBenchRecord("post", ["id": identifier, "category": event.category.rawValue,
+                               "severity": event.severity, "test": isTest])
+        UNUserNotificationCenter.current().add(request) { [weak self] error in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.mmBenchRecord("add", ["id": identifier, "accepted": error == nil, "test": isTest])
+                if isTest {
+                    self.mmBenchPollDelivery(identifier, attempts: 5)
+                }
+            }
+        }
+    }
+
+    private func mmBenchPollDelivery(_ identifier: String, attempts: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+                let delivered = notifications.contains { $0.request.identifier == identifier }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if delivered || attempts <= 1 {
+                        // Only the uniquely identified test notification is removed.
+                        let center = UNUserNotificationCenter.current()
+                        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+                        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                        self.mmBenchRecord("delivery", ["id": identifier, "observed": delivered])
+                    } else {
+                        self.mmBenchPollDelivery(identifier, attempts: attempts - 1)
+                    }
+                }
+            }
+        }
+    }
+'''
+
+
+def instrument(source):
+    """Fail closed on an unsupported historical AppDelegate layout."""
+    def replace(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise RuntimeError("Unsupported AppDelegate for alerts benchmark: " + old[:100])
+        source = source.replace(old, new, 1)
+    replace("    private var alertsEnabled = false", SWIFT_MEMBERS + "\n    private var alertsEnabled = false")
+    replace("        reconcileAlertsAuthorization()\n", "        reconcileAlertsAuthorization()\n"
+            '        mmBenchState("launch")\n        mmBenchCheckAuthorization()\n')
+    # Do not persist a benchmark-only toggle or authorization reconciliation
+    # to the installed app's preferences domain.
+    replace("        UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey)",
+            "        if mmBenchToken == nil { UserDefaults.standard.set(enabled, forKey: Self.alertsEnabledKey) }")
+    for anchor, label in (("isSleeping = true", "sleep"), ("isSleeping = false", "wake"),
+                          ("isPopoverOpen = true", "popover"), ("isPopoverOpen = false", "popover")):
+        replace("        " + anchor + "\n", "        " + anchor + "\n" +
+                '        mmBenchState("' + label + '")\n')
+    replace("        alertsSamplingFlag.value = enabled\n", "        alertsSamplingFlag.value = enabled\n"
+            '        mmBenchState("toggle")\n')
+    replace("        guard alertsEnabled, !isSleeping else { return }\n        var sample = AlertSample(",
+            '        mmBenchState("tick")\n        mmBenchCheckAuthorization()\n'
+            "        guard alertsEnabled, !isSleeping else { return }\n        var sample = AlertSample(")
+    replace("            sample, now: ProcessInfo.processInfo.systemUptime)\n        for event in events {",
+            "            sample, now: ProcessInfo.processInfo.systemUptime)\n"
+            '        mmBenchRecord("evaluated", ["events": events.count, "network_fresh": networkFresh,\n'
+            '                                     "disk_fresh": diskFresh, "smart_fresh": smartFresh])\n'
+            "        for event in events {")
+    replace("        UNUserNotificationCenter.current().add(\n            request, withCompletionHandler: nil)",
+            "        mmBenchPost(request, event: event)")
+    return source
+
+
+def install_overlay(tree):
+    path = tree / "AppDelegate.swift"
+    path.write_text(instrument(path.read_text()))
+
+
+def read_records(log, token, pid):
+    records = []
+    for line in log.read_text(errors="replace").splitlines(keepends=True):
+        if not line.startswith(PREFIX) or not line.endswith("\n"):
+            continue
+        # A torn final line may be encountered during live polling; a
+        # malformed complete record must never qualify a run.
+        try:
+            row = json.loads(line[len(PREFIX):])
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Malformed alert evidence in " + str(log)) from exc
+        if row.get("token") == token and row.get("pid") == pid:
+            records.append(row)
+    return records
+
+
+def state_ok(row):
+    return (row.get("enabled") is True and row.get("sampling") is True
+            and row.get("sleeping") is False and row.get("popover_open") is False)
+
+
+def wait_ready(log, token, proc, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("Alerts benchmark app exited; see log.")
+        rows = read_records(log, token, proc.pid)
+        auth = [r for r in rows if r["kind"] == "authorization"]
+        if auth and auth[-1].get("authorized") is not True:
+            raise RuntimeError("MiniMonitor notification authorization not granted. Enable it in macOS "
+                               "System Settings > Notifications / Alerts in the installed app first, "
+                               "then quit it and retry. No permission is requested or bypassed.")
+        states = [r for r in rows if r["kind"] in ("launch", "toggle", "tick", "sleep", "wake", "popover")]
+        if auth and states and state_ok(states[-1]) and any(r["kind"] == "evaluated" for r in rows):
+            return
+        time.sleep(.2)
+    raise RuntimeError("No authorized active alert engine heartbeat; run aborted; see log.")
+
+
+def verify_window(records, start, end):
+    """Verify both sides of measurement using monotonic DispatchTime/monotonic().
+    Exclude incomplete, disabled, sleeping, UI-open, stale or unauthorized runs.
+    Count real submission attempts/acceptances, not visible banner deliveries.
+    """
+    records = sorted(records, key=lambda r: r["t"])
+    def within(r):
+        return start <= r["t"] <= end
+
+    def at_boundary(kind):
+        prior = [r for r in records if r["kind"] in kind and r["t"] <= start]
+        middle = [r for r in records if r["kind"] in kind and within(r)]
+        return prior[-1:] + [r for r in middle if r not in prior[-1:]]
+
+    states = at_boundary({"launch", "toggle", "tick", "sleep", "wake", "popover"})
+    ticks = at_boundary({"evaluated"})
+    auth = at_boundary({"authorization"})
+    # Every recorded state during the interval must stay in the requested mode.
+    def coverage(rows, max_gap):
+        if not rows or rows[0]["t"] > start:
+            return False
+        ts = [r["t"] for r in rows]
+        return max([start - ts[0], end - ts[-1]] + [b-a for a,b in zip(ts, ts[1:])]) <= max_gap
+
+    reasons = []
+    if not coverage(states, MAX_TICK_GAP) or not all(state_ok(r) for r in states):
+        reasons.append("alerts-disabled/sleeping/popover-open")
+    if not coverage(ticks, MAX_TICK_GAP):
+        reasons.append("missing/stale-evaluation")
+    if not coverage(auth, MAX_AUTH_AGE) or not all(r.get("authorized") is True for r in auth):
+        reasons.append("missing/stale/denied-authorization")
+    posts = [r for r in records if r["kind"] == "post" and within(r) and not r.get("test")]
+    additions = {r["id"]: r for r in records if r["kind"] == "add" and not r.get("test")}
+    accepted = sum(additions.get(r["id"], {}).get("accepted") is True for r in posts)
+    rejected = sum(additions.get(r["id"], {}).get("accepted") is False for r in posts)
+    return {"ui_verified": "yes" if not reasons else "no",
+            "alerts_verification": ";".join(reasons) if reasons else "automatic",
+            "alert_window_start_monotonic_s": start, "alert_window_end_monotonic_s": end,
+            "alert_evaluations": sum(within(r) for r in ticks),
+            "alert_network_fresh": sum(within(r) and r.get("network_fresh", False) for r in ticks),
+            "alert_disk_fresh": sum(within(r) and r.get("disk_fresh", False) for r in ticks),
+            "alert_smart_fresh": sum(within(r) and r.get("smart_fresh", False) for r in ticks),
+            "notification_attempts": len(posts), "notification_accepted": accepted,
+            "notification_rejected": rejected, "notification_unconfirmed": len(posts)-accepted-rejected,
+            "authorization_status": auth[-1].get("status") if auth else None,
+            "notification_alert_setting": auth[-1].get("alert_setting") if auth else None,
+            "notification_center_setting": auth[-1].get("center_setting") if auth else None}
+
+
+def run_scenarios(pure_logic, executable, version):
+    subprocess.run(["swiftc", "-warnings-as-errors", str(pure_logic), str(SCENARIOS),
+                    "-o", str(executable)], check=True)
+    raw = subprocess.check_output([str(executable)], text=True)
+    rows = []
+    for line in raw.splitlines():
+        r = json.loads(line)
+        expect = collections.Counter(r["expected"])
+        actual = collections.Counter(r["actual"])
+        rows.append({"version": version, "scenario": r["scenario"], "step": r["step"],
+                     "time_s": r["time_s"], "expected": json.dumps(r["expected"]),
+                     "actual": json.dumps(r["actual"]), "pass": int(expect == actual),
+                     "true_positive": sum((expect & actual).values()),
+                     "false_positive": sum((actual - expect).values()),
+                     "false_negative": sum((expect - actual).values())})
+    if not rows or not any(r["true_positive"] for r in rows):
+        raise RuntimeError("Synthetic alert oracle returned no usable observations.")
+    return rows
+
+
+def summarize_scenarios(rows):
+    result = []
+    for version in dict.fromkeys(r["version"] for r in rows):
+        for scenario in dict.fromkeys(r["scenario"] for r in rows if r["version"] == version):
+            group = [r for r in rows if r["version"] == version and r["scenario"] == scenario]
+            result.append({"version": version, "scenario": scenario, "steps": len(group),
+                           "passed": sum(r["pass"] for r in group),
+                           **{key: sum(r[key] for r in group)
+                              for key in ("true_positive", "false_positive", "false_negative")}})
+    return result
+
+
+def self_test():
+    def rec(kind, t, **kw):
+        return {"kind": kind, "t": t, **kw}
+    state = dict(enabled=True, sampling=True, sleeping=False, popover_open=False)
+    rows = [rec("authorization", 0, authorized=True, status=2),
+            rec("tick", 0, **state), rec("evaluated", 0)]
+    for t in range(2, 21, 2):
+        rows += [rec("tick", t, **state), rec("evaluated", t)]
+    rows += [rec("post", 8.5, id="real", test=False),
+             rec("add", 9, id="real", accepted=True, test=False),
+             rec("post", 10, id="test", test=True),
+             rec("post", 12, id="missing", test=False)]
+    rows.sort(key=lambda r: r["t"])
+    good = verify_window(rows, 1, 20)
+    assert good["ui_verified"] == "yes" and good["alert_evaluations"] == 10
+    assert good["notification_attempts"] == 2 and good["notification_accepted"] == 1
+    assert good["notification_unconfirmed"] == 1
+    assert verify_window(rows + [rec("toggle", 11, **{**state, "enabled": False})], 1, 20)["ui_verified"] == "no"
+    assert verify_window([r for r in rows if r["kind"] != "authorization"], 1, 20)["ui_verified"] == "no"
+    assert verify_window([r for r in rows if not (r["kind"] == "evaluated" and 4 <= r["t"] <= 16)], 1, 20)["ui_verified"] == "no"
+    assert verify_window(rows, 1, 60)["ui_verified"] == "no"
+    assert verify_window(rows + [rec("authorization", 12, authorized=False)], 1, 20)["ui_verified"] == "no"
+    assert verify_window(rows + [rec("popover", 11, **{**state, "popover_open": True})], 1, 20)["ui_verified"] == "no"
+    assert verify_window(rows + [rec("sleep", 11, **{**state, "sleeping": True})], 1, 20)["ui_verified"] == "no"
+    try:
+        instrument("unrelated code")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("unsupported overlay must fail closed")
