@@ -166,14 +166,12 @@ static inline double mm_uptime_seconds(void) {
 // Shared helpers (SystemMonitor.c)
 os_log_t mm_log(void);
 void mm_log_availability(bool *prev, bool now, const char *what);
-bool mm_cfnumber_to_double(CFTypeRef ref, double *out);
 bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out);
 bool mm_copy_cfstring(CFTypeRef ref, char *out, size_t cap);
 bool mm_cfstring_equals(CFTypeRef ref, CFStringRef expected);
 
 // Power, AppleSMC (PSTR/PDTR) & IOReport (MonitorPower.c)
 bool mm_open_smc(MMSystemMonitor *m);
-void mm_close_smc(MMSystemMonitor *m);
 void mm_clear_soc_power(MMSystemMonitor *m);
 void mm_teardown_ioreport(MMSystemMonitor *m);
 bool mm_ensure_ioreport(MMSystemMonitor *m, double now_uptime);

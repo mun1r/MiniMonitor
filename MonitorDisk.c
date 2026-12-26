@@ -6,8 +6,6 @@
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 // Apple NVMe SMART user-client UUIDs & 512-byte NVMe SMART log page ABI

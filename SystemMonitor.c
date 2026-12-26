@@ -3,7 +3,6 @@
 #include <dlfcn.h>
 #include <libproc.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -22,11 +21,6 @@ void mm_log_availability(bool *prev, bool now, const char *what) {
     *prev = now;
     os_log_info(mm_log(), "%{public}s %{public}s", what,
                 now ? "available" : "unavailable");
-}
-
-bool mm_cfnumber_to_double(CFTypeRef ref, double *out) {
-    if (!ref || CFGetTypeID(ref) != CFNumberGetTypeID()) return false;
-    return CFNumberGetValue((CFNumberRef)ref, kCFNumberDoubleType, out);
 }
 
 bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out) {
@@ -116,7 +110,6 @@ MMSystemMonitor *mm_monitor_create(void) {
     }
     mm_ensure_ioreport(m, setup_now);
 
-    m->snap.smartUnavailableReason = MM_SMART_REASON_NOT_CHECKED;
     m->snap.diskIOUnavailableReason = MM_DISK_IO_REASON_ENUMERATION_FAILED;
     mm_disk_io_state_init(&m->disk_io_state);
     MMDiskDriverSample disk_samples[MM_MAX_DISK_DRIVERS];
@@ -373,6 +366,8 @@ static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
     if (!pids || !curr) {
         free(pids);
         free(curr);
+        m->snap.topProcessesAvailable = false;
+        m->snap.topProcessCount = 0;
         return;
     }
 
@@ -556,6 +551,9 @@ static MMStatusRefresh mm_sample(MMSystemMonitor *m, bool force_sensors,
     mm_update_cpu(m, push_history, now);
     if (full_mode) {
         mm_update_top_processes(m, now);
+    } else {
+        m->snap.topProcessesAvailable = false;
+        m->snap.topProcessCount = 0;
     }
     mm_update_memory(m, push_history);
     mm_update_network(m, refresh.networkAttempted, push_history, false, true, now);

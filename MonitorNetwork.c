@@ -1,13 +1,11 @@
 #include "SystemMonitorInternal.h"
 
 #include <SystemConfiguration/SystemConfiguration.h>
-#include <ctype.h>
 #include <errno.h>
 #include <ifaddrs.h>
 #include <math.h>
 #include <net/route.h>
 #include <netdb.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
