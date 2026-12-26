@@ -25,7 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var dashboard: DashboardViewController?
     private var sampleTimer: DispatchSourceTimer?
     private var netWarmup: DispatchWorkItem?
-    private var eventMonitor: Any?
+    private var globalEventMonitor: Any?
+    private var localEventMonitor: Any?
 
     private var isPopoverOpen = false
     private var isSleeping = false
@@ -37,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var iconOnlyImage: NSImage?
     private var lastIconThermalRawValue: Int?
     private var lastIconAppearanceName: NSAppearance.Name?
+    private var appearanceObservation: NSKeyValueObservation?
     // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
     // are main-thread only; the sampler queue reads the atomic flag
     // to decide whether a background tick also refreshes the
@@ -99,12 +101,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             button.setAccessibilityHelp("Opens the MiniMonitor popover. Right-click for options.")
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
+            // Keep mouse-up only: on macOS 27 MenuBarAgent performs
+            // the click on press with a synthetic down+up pair, so
+            // adding .leftMouseDown here would fire the action twice
+            // per click. Press-to-toggle already matches system
+            // menu bar items.
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             applyMenuBarMode()
         }
 
-        popover.behavior = .transient
+        // MiniMonitor owns dismissal (outside-click monitors + Esc in
+        // startEventMonitors, toggle from popover.isShown). With
+        // .transient, AppKit also closed the popover on the mouse-down
+        // of the status-button click meant to toggle it, racing the
+        // mouse-up action and eating the next open click.
+        popover.behavior = .applicationDefined
+        // Instant show/hide like system menu bar items (and
+        // Vorssaint): the default popover animation makes a
+        // close-then-reopen read as a double flicker and delays
+        // the settled state the toggle logic reasons about.
+        popover.animates = false
         popover.delegate = self
+        applySystemAppearanceToPopover()
+        // NSPopover's nil appearance defaults to vibrant light, while an
+        // NSMenu follows its presenting view. Observe the app's effective
+        // appearance so both surfaces stay in the system light/dark family,
+        // including Auto transitions while the popover is open.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            self?.applySystemAppearanceToPopover()
+        }
         // Foreground presentation only; setting the delegate does
         // not request notification permission. That happens when
         // the user turns Alerts on.
@@ -203,9 +228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     private func cleanup() {
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
         cancelWarmups()
         stopTimer()
-        stopEventMonitor()
+        stopEventMonitors()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
     }
@@ -499,22 +526,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
-    // MARK: Event monitor (click outside closes the popover)
+    // MARK: Event monitors (click outside / Esc closes the popover)
+    //
+    // The popover is .applicationDefined, so dismissal is owned here:
+    // the global monitor sees mouse-downs in other apps, the local
+    // monitor sees our own events before dispatch. Clicks inside the
+    // popover and on the status button are left alone; the status
+    // button's action owns toggling and the options menu, acting on
+    // press like system menu bar items. Outside clicks are never
+    // consumed, so the click still reaches its target.
 
-    private func startEventMonitor() {
-        stopEventMonitor()
-        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            if self?.popover.isShown == true {
-                self?.popover.performClose(nil)
+    private func startEventMonitors() {
+        stopEventMonitors()
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            // The status item lives in the system menu bar process,
+            // so its real mouse-down arrives here too. It is not an
+            // outside click: the status-button action owns toggling.
+            // Closing here as well made one click toggle twice.
+            guard let self, !self.pointerInStatusButton() else { return }
+            self.closePopover()
+        }
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .keyDown]
+        ) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                // Esc (53) closes the popover and goes no further.
+                if event.keyCode == 53 {
+                    self.closePopover()
+                    return nil
+                }
+                return event
             }
+            if self.isEventInsidePopover(event)
+                || self.isEventOnStatusButton(event) {
+                return event
+            }
+            self.closePopover()
+            return event
         }
     }
 
-    private func stopEventMonitor() {
-        if let eventMonitor {
-            NSEvent.removeMonitor(eventMonitor)
-            self.eventMonitor = nil
+    private func stopEventMonitors() {
+        if let globalEventMonitor {
+            NSEvent.removeMonitor(globalEventMonitor)
+            self.globalEventMonitor = nil
         }
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
+        }
+    }
+
+    private func isEventInsidePopover(_ event: NSEvent) -> Bool {
+        guard let window = dashboard?.view.window
+                ?? popover.contentViewController?.view.window else {
+            return false
+        }
+        return event.window === window
+    }
+
+    private func isEventOnStatusButton(_ event: NSEvent) -> Bool {
+        guard let button = statusItem.button,
+              event.window === button.window else {
+            return false
+        }
+        return button.convert(button.bounds, to: nil)
+            .contains(event.locationInWindow)
+    }
+
+    /// Real cursor position against the status button's screen frame.
+    /// Synthetic click events on macOS 27 carry a fake centre
+    /// location, so this is the reliable "clicked the icon" test.
+    private func pointerInStatusButton() -> Bool {
+        guard let window = statusItem.button?.window else { return false }
+        // The whole status-item window, not just the button bounds:
+        // MenuBarAgent's hit area is the item, and a click near its
+        // edge that missed the narrower button frame was treated as
+        // an outside click (close) followed by the toggle (reopen),
+        // which flickered.
+        return window.frame.contains(NSEvent.mouseLocation)
     }
 
     // MARK: Menu bar
@@ -679,14 +772,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         updateThermalIcon()
     }
 
+    /// Keep the popover in the same light/dark family as macOS and the
+    /// right-click menu. The vibrant variants preserve NSPopover's native
+    /// glass material; assigning nil would reset it to vibrant light even
+    /// when the system is dark.
+    private func applySystemAppearanceToPopover() {
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let appearance = NSAppearance(named: isDark ? .vibrantDark : .vibrantLight)
+        if popover.appearance?.name != appearance?.name {
+            popover.appearance = appearance
+        }
+    }
+
     // MARK: Actions
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
-        let event = NSApp.currentEvent
-        let isRightClick = event?.type == .rightMouseUp
-            || event?.modifierFlags.contains(.control) == true
-        if isRightClick {
-            if popover.isShown { popover.performClose(nil) }
+        // Same routing as Vorssaint: a right-mouse-up opens the
+        // options menu, anything else toggles the popover. No
+        // suppression layers; they swallowed deliberate clicks.
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            closePopover()
             showOptionsMenu(from: sender)
         } else {
             togglePopover(sender)
@@ -695,6 +800,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     private func showOptionsMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
+        // Explicitly use the app/system appearance instead of inheriting
+        // the status button's menu-bar appearance, which can differ from
+        // the system light/dark setting.
+        menu.appearance = NSApp.effectiveAppearance
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                          action: #selector(togglePopover(_:)), keyEquivalent: "")
         let alertsItem = menu.addItem(withTitle: "Alerts",
@@ -722,9 +831,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         _ = menu.addItem(withTitle: "Quit MiniMonitor",
                      action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items { item.target = self }
-        menu.popUp(positioning: nil,
-                   at: NSPoint(x: 0, y: button.bounds.height + 4),
-                   in: button)
+        _ = menu.popUp(positioning: nil,
+                       at: NSPoint(x: 0, y: button.bounds.height + 4),
+                       in: button)
     }
 
     // MARK: Opt-in alerts
@@ -909,7 +1018,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         NSWorkspace.shared.openApplication(at: url,
                                            configuration: NSWorkspace.OpenConfiguration(),
                                            completionHandler: nil)
-        if popover.isShown { popover.performClose(nil) }
+        closePopover()
     }
 
     @objc private func quitApp() {
@@ -987,11 +1096,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     @objc private func togglePopover(_ sender: Any?) {
-        guard let button = statusItem.button else { return }
+        if popover.isShown {
+            closePopover()
+        } else {
+            openPopover()
+        }
+    }
+
+    private func openPopover() {
+        if !popover.isShown {
+            showPopover()
+        }
+    }
+
+    private func closePopover() {
         if popover.isShown {
             popover.performClose(nil)
-            return
         }
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
 
         includeDiskDetail.value = false
         setCPUDetailVisible(false)
@@ -1035,7 +1160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
         dashboard = viewController
         popover.contentViewController = viewController
-        popover.appearance = nil
+        applySystemAppearanceToPopover()
 
         _ = viewController.view
         if let initial = latestSnapshot {
@@ -1089,11 +1214,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     func popoverWillShow(_ notification: Notification) {
-        popover.appearance = nil
+        applySystemAppearanceToPopover()
         isPopoverOpen = true
         startTimer(interval: 2, leeway: 0.25, fullMode: true)
-        startEventMonitor()
+        startEventMonitors()
     }
+
 
     func popoverDidClose(_ notification: Notification) {
         isPopoverOpen = false
@@ -1115,7 +1241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         includeDiskDetail.value = false
         setCPUDetailVisible(false)
         cancelWarmups()
-        stopEventMonitor()
+        stopEventMonitors()
         popover.contentViewController = nil
         dashboard = nil
         _ = malloc_zone_pressure_relief(nil, 0)
