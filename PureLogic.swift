@@ -278,6 +278,18 @@ func shouldOpenPopoverAfterMenuClose(leftMouseDown: Bool,
         && pointerInStatusButton
 }
 
+/// One physical click on the status icon can reach the button action
+/// twice on macOS 27 (MenuBarAgent's synthetic press plus the real
+/// release), which toggles the popover twice and reads as a flicker.
+/// A second plain-left action inside this window is that duplicate,
+/// not a new click; deliberate clicks are slower than this.
+func isDuplicateStatusClick(lastToggleUptime: Double,
+                            nowUptime: Double,
+                            window: Double = 0.15) -> Bool {
+    let delta = nowUptime - lastToggleUptime
+    return delta >= 0 && delta < window
+}
+
 // MARK: - Number formatting rules
 //
 // Overview is the glanceable surface: integer percents, one-decimal

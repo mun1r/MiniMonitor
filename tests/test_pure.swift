@@ -181,6 +181,19 @@ enum PureTests {
                 controlDown: false, pointerInStatusButton: true),
               "menu dismissed by Esc or item stays closed")
 
+        // Duplicate status action from one physical click (synthetic
+        // press + real release) is swallowed; a deliberate second
+        // click is not.
+        check(isDuplicateStatusClick(lastToggleUptime: 100.0,
+                                     nowUptime: 100.05),
+              "duplicate status click inside window ignored")
+        check(!isDuplicateStatusClick(lastToggleUptime: 100.0,
+                                      nowUptime: 100.2),
+              "deliberate second status click honored")
+        check(!isDuplicateStatusClick(lastToggleUptime: -1,
+                                      nowUptime: 100.0),
+              "first status click honored")
+
         // Number rules: overview integer/one-decimal, detail
         // one/two-decimal, watts always spaced.
         check(percentText(5.14, detail: false) == "5%",

@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     // toggle a second time. Suppress it briefly, by click kind.
     private var suppressStatusActionIsRight: Bool?
     private var suppressStatusActionUntil: TimeInterval = 0
+    private var lastStatusToggleUptime: TimeInterval = -1
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private let includeCPUDetail = AtomicFlag()
@@ -614,11 +615,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     /// Synthetic click events on macOS 27 carry a fake centre
     /// location, so this is the reliable "clicked the icon" test.
     private func pointerInStatusButton() -> Bool {
-        guard let button = statusItem.button, let window = button.window
-        else { return false }
-        let frameOnScreen = window.convertToScreen(
-            button.convert(button.bounds, to: nil))
-        return frameOnScreen.contains(NSEvent.mouseLocation)
+        guard let window = statusItem.button?.window else { return false }
+        // The whole status-item window, not just the button bounds:
+        // MenuBarAgent's hit area is the item, and a click near its
+        // edge that missed the narrower button frame was treated as
+        // an outside click (close) followed by the toggle (reopen),
+        // which flickered.
+        return window.frame.contains(NSEvent.mouseLocation)
     }
 
     // MARK: Menu bar
@@ -819,6 +822,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             closePopover()
             showOptionsMenu(from: sender)
         } else {
+            let now = ProcessInfo.processInfo.systemUptime
+            if isDuplicateStatusClick(
+                lastToggleUptime: lastStatusToggleUptime, nowUptime: now) {
+                return
+            }
+            lastStatusToggleUptime = now
             togglePopover(sender)
         }
     }
