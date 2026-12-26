@@ -52,7 +52,11 @@ struct AlertScenarios {
         let diskWarning = "diskFull|1|Root volume is 90% full."
         let diskCritical = "diskFull|2|Root volume is 97% full."
         #endif
+        #if MM_BENCH_SMART_VERIFIED
+        let smartBad = "smart|2|Internal SSD SMART status is no longer Verified."
+        #else
         let smartBad = "smart|2|Internal SSD SMART status is no longer OK."
+        #endif
         let smartError = "smart|2|Internal SSD media errors increased to 2."
         let netChange = "network|1|Network changed: Ethernet IPv4 is now 192.0.2.2."
         let net1 = AlertNetworkState(ethConnected: true, ethIPv4: "192.0.2.1",

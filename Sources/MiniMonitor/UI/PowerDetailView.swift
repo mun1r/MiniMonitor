@@ -68,7 +68,7 @@ final class PowerDetailView: NSView {
 
         powerChart.constrain(width: width, height: 50)
 
-        let adapterTitle = makeLabel("Power Adapter", font: .systemFont(ofSize: 12, weight: .medium))
+        let adapterTitle = makeLabel("AC Power", font: .systemFont(ofSize: 12, weight: .medium))
         let adapterText = makeStack([adapterTitle, adapterSublabel],
                                     orientation: .vertical, alignment: .leading, spacing: 1)
         let adapterLeft = makeStack([adapterIcon, adapterText],

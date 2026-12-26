@@ -181,6 +181,7 @@ void mm_record_power_history(MMSystemMonitor *m);
 
 // Disk, live I/O & NVMe SMART (MonitorDisk.c)
 void mm_update_disk(MMSystemMonitor *m);
+void mm_update_external_volumes(MMSystemMonitor *m);
 bool mm_read_disk_driver_samples(MMDiskDriverSample *samples, int *out_count);
 void mm_update_disk_io(MMSystemMonitor *m, double now_uptime);
 void mm_clear_smart_snapshot(MMSystemMonitor *m);

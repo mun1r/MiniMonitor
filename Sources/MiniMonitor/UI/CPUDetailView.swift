@@ -118,8 +118,48 @@ final class CPUDetailView: NSView {
     private let topProcEmptyLabel: NSTextField
 
     private let uptimeLabel: NSTextField
+    private let efficiencyCoreCount: Int
+    private let performanceCoreCount: Int
+
+    private static func sysctlInt(_ name: String) -> Int {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname(name, &value, &size, nil, 0) == 0,
+              size == MemoryLayout<Int32>.size,
+              value > 0 else { return 0 }
+        return Int(value)
+    }
+
+    private static func sysctlString(_ name: String) -> String {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return "" }
+        buffer[buffer.count - 1] = 0
+        return String(cString: buffer)
+    }
+
+    private static func detectEPClusterCounts() -> (efficiency: Int, performance: Int) {
+        var efficiency = 0
+        var performance = 0
+        let levelCount = sysctlInt("hw.nperflevels")
+        for level in 0..<min(levelCount, 4) {
+            let name = sysctlString("hw.perflevel\(level).name").lowercased()
+            let count = sysctlInt("hw.perflevel\(level).logicalcpu")
+            if name.hasPrefix("efficiency") {
+                efficiency += count
+            } else if name.hasPrefix("performance") {
+                performance += count
+            }
+        }
+        return (efficiency, performance)
+    }
 
     init(width: CGFloat) {
+        let clusters = Self.detectEPClusterCounts()
+        efficiencyCoreCount = clusters.efficiency
+        performanceCoreCount = clusters.performance
+
         cpuBar = PillBarView()
         cpuBar.fillColor = Theme.cpu
         cpuBar.setAccessibilityLabel("CPU Usage")
@@ -142,6 +182,7 @@ final class CPUDetailView: NSView {
         var procRows: [(row: NSStackView, name: NSTextField, pct: NSTextField)] = []
         for _ in 0..<Int(MM_MAX_TOP_PROCESSES) {
             let nameLbl = makeLabel("", font: .systemFont(ofSize: 11), color: .labelColor)
+            nameLbl.usesSingleLineMode = true
             nameLbl.lineBreakMode = .byTruncatingTail
             nameLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let pctLbl = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium),
@@ -211,7 +252,10 @@ final class CPUDetailView: NSView {
         }
 
         let cores = m.cpuCoreUsages
-        coreCountLabel.setText(cores.isEmpty ? "Per-Core Usage" : "Per-Core Usage (\(cores.count) cores)")
+        coreCountLabel.setText(
+            cpuCoreClusterHeader(totalCores: cores.count,
+                                 efficiencyCores: efficiencyCoreCount,
+                                 performanceCores: performanceCoreCount))
         coreGrid.update(usages: cores)
 
         let procs = m.topProcessList

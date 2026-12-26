@@ -597,6 +597,7 @@ final class DashboardViewController: NSViewController {
                 detailView = v
             case .disk:
                 let v = diskDetailView ?? DiskDetailView(width: innerWidth)
+                v.onLayoutChanged = { [weak self] in self?.onLayoutChanged?() }
                 diskDetailView = v
                 detailView = v
             case .power:

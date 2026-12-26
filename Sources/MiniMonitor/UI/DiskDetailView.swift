@@ -1,8 +1,10 @@
 import AppKit
 
-// MARK: - 3. Disk detail view (Usage + purgeable, Live I/O + session, NVMe SMART)
+// MARK: - 3. Disk detail view (Usage + purgeable, Live I/O + session, SMART status, External Volumes)
 
 final class DiskDetailView: NSView {
+    var onLayoutChanged: (() -> Void)?
+
     private let volumeNameLabel: NSTextField
     private let formatBadge: BadgePillView
     private let locationBadge: BadgePillView
@@ -18,16 +20,20 @@ final class DiskDetailView: NSView {
     private let ioTitleLabel: NSTextField
     private let sessionIOLabel: NSTextField
 
-    private let smartTitleLabel: NSTextField
+    private let smartStatusRow: NSStackView
+    private let smartStatusKeyLabel: NSTextField
     private let smartStatusLabel: NSTextField
-    private let smartWrittenLabel: NSTextField
-    private let smartReadLabel: NSTextField
-    private let smartTempLabel: NSTextField
-    private let smartWearLabel: NSTextField
-    private let smartSpareLabel: NSTextField
+    private let smartMediaRow: NSStackView
     private let smartMediaLabel: NSTextField
-    private let smartCyclesLabel: NSTextField
-    private let smartHoursLabel: NSTextField
+    private let smartWearRow: NSStackView
+    private let smartWearLabel: NSTextField
+    private let smartSpareRow: NSStackView
+    private let smartSpareLabel: NSTextField
+
+    private let externalEmptyLabel: NSTextField
+    private let externalRows: [(row: NSStackView, name: NSTextField, value: NSTextField)]
+    private var lastShowingSmartDetails = false
+    private var lastExternalCount = 0
 
     init(width: CGFloat) {
         volumeNameLabel = makeLabel("Unknown volume", font: .systemFont(ofSize: 13.5, weight: .semibold))
@@ -61,25 +67,55 @@ final class DiskDetailView: NSView {
         let (sessRow, sessLbl) = makeKeyValueRow(key: "Session (All Drives)", value: "N/A", width: width)
         sessionIOLabel = sessLbl
 
-        smartTitleLabel = makeSectionTitle("SMART · Internal SSD")
-        let (statusRow, statusLbl) = makeKeyValueRow(key: "Status", value: "--", width: width)
-        let (writtenRow, writtenLbl) = makeKeyValueRow(key: "Total Written", value: "--", width: width)
-        let (readRow, readLbl) = makeKeyValueRow(key: "Total Read", value: "--", width: width)
-        let (tempRow, tempLbl) = makeKeyValueRow(key: "Temperature", value: "--", width: width)
+        let statusKey = makeLabel("SMART Status", font: .systemFont(ofSize: 11.5), color: Theme.secondaryText)
+        statusKey.setContentHuggingPriority(.required, for: .horizontal)
+        statusKey.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let statusLbl = makeLabel("--", font: .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium))
+        statusLbl.alignment = .right
+        smartStatusRow = makeRow([statusKey, NSView(), statusLbl], width: width, spacing: 6)
+        smartStatusKeyLabel = statusKey
+        smartStatusLabel = statusLbl
+
+        let (mediaRow, mediaLbl) = makeKeyValueRow(key: "Media Errors", value: "--", width: width)
         let (wearRow, wearLbl) = makeKeyValueRow(key: "Wear Remaining", value: "--", width: width)
         let (spareRow, spareLbl) = makeKeyValueRow(key: "Available Spare", value: "--", width: width)
-        let (mediaRow, mediaLbl) = makeKeyValueRow(key: "Media Errors", value: "--", width: width)
-        let (cyclesRow, cyclesLbl) = makeKeyValueRow(key: "Power Cycles", value: "--", width: width)
-        let (hoursRow, hoursLbl) = makeKeyValueRow(key: "Power-On Hours", value: "--", width: width)
-        smartStatusLabel = statusLbl
-        smartWrittenLabel = writtenLbl
-        smartReadLabel = readLbl
-        smartTempLabel = tempLbl
-        smartWearLabel = wearLbl
-        smartSpareLabel = spareLbl
+        mediaRow.isHidden = true
+        wearRow.isHidden = true
+        spareRow.isHidden = true
+        smartMediaRow = mediaRow
         smartMediaLabel = mediaLbl
-        smartCyclesLabel = cyclesLbl
-        smartHoursLabel = hoursLbl
+        smartWearRow = wearRow
+        smartWearLabel = wearLbl
+        smartSpareRow = spareRow
+        smartSpareLabel = spareLbl
+
+        let externalTitle = makeSectionTitle("External Volumes")
+        externalEmptyLabel = makeLabel("None connected",
+                                       font: .systemFont(ofSize: 11),
+                                       color: Theme.tertiaryText)
+        var extRows: [(row: NSStackView, name: NSTextField, value: NSTextField)] = []
+        for _ in 0..<Int(MM_MAX_EXTERNAL_VOLUMES) {
+            let icon = Symbol.iconView(name: "externaldrive", color: Theme.secondaryText, size: 12)
+            let nameLbl = makeLabel("", font: .systemFont(ofSize: 11.5), color: .labelColor)
+            nameLbl.usesSingleLineMode = true
+            nameLbl.lineBreakMode = .byTruncatingTail
+            nameLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let valLbl = makeLabel("", font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                                   color: Theme.secondaryText)
+            valLbl.alignment = .right
+            valLbl.setContentHuggingPriority(.required, for: .horizontal)
+            valLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let left = makeStack([icon, nameLbl], orientation: .horizontal, alignment: .centerY, spacing: 6)
+            let row = makeRow([left, NSView(), valLbl], width: width, spacing: 6)
+            icon.setAccessibilityElement(false)
+            nameLbl.setAccessibilityElement(false)
+            valLbl.setAccessibilityElement(false)
+            row.setAccessibilityElement(true)
+            row.setAccessibilityRole(.staticText)
+            row.isHidden = true
+            extRows.append((row, nameLbl, valLbl))
+        }
+        externalRows = extRows
 
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -114,11 +150,15 @@ final class DiskDetailView: NSView {
 
         ioChart.constrain(width: width, height: 50)
 
+        var externalViews: [NSView] = [externalTitle, externalEmptyLabel]
+        externalViews.append(contentsOf: externalRows.map { $0.row })
+        let externalStack = makeStack(externalViews, orientation: .vertical, alignment: .leading, spacing: 3.5)
+
         let stack = makeStack(
             [volHeader, usageBar, pctRow, subRow, makeDetailDivider(width: width),
              ioTitleLabel, ioRates, ioChart, sessRow, makeDetailDivider(width: width),
-             smartTitleLabel, statusRow, writtenRow, readRow, tempRow, wearRow,
-             spareRow, mediaRow, cyclesRow, hoursRow],
+             smartStatusRow, smartMediaRow, smartWearRow, smartSpareRow,
+             makeDetailDivider(width: width), externalStack],
             orientation: .vertical, alignment: .leading, spacing: 4.5)
         addSubview(stack)
         stack.pinToEdges(of: self)
@@ -149,17 +189,10 @@ final class DiskDetailView: NSView {
             ? format("%.1f GB purgeable", m.diskPurgeableGB)
             : "Purgeable N/A")
 
-        // Rate N/A is distinct from a measured 0 B/s; the title names
-        // the proven reason (new baseline, drive-set change, counter
-        // reset, sample interval, or a failed drive scan) while session
-        // totals stay valid whenever the enumeration itself succeeded.
         readRateLabel.setText(m.diskIORateAvailable ? formatRate(m.diskReadBps) : "N/A")
         writeRateLabel.setText(m.diskIORateAvailable ? formatRate(m.diskWriteBps) : "N/A")
         let ioReason = diskIOUnavailableLabel(m.diskIOUnavailableReason)
         if m.diskIORateAvailable {
-            // Visible title stays short; the all-drives scope lives
-            // in the accessibility label, the chart's base label,
-            // and the Session (All Drives) row below.
             ioTitleLabel.setText("Live Activity")
             ioTitleLabel.setAccessibilityLabelIfChanged(
                 "Live Activity, all physical drives")
@@ -184,54 +217,58 @@ final class DiskDetailView: NSView {
             : "Unavailable (\(ioReason))")
 
         let model = m.smartModelText
-        // Short visible title: model suffix only (APPLE SSD prefix
-        // dropped). Full scope + model stay in the accessibility
-        // label and accessibility help.
-        let shortModel = model.hasPrefix("APPLE SSD ")
-            ? String(model.dropFirst("APPLE SSD ".count)) : model
-        smartTitleLabel.setText(shortModel.isEmpty
-            ? "SMART · Internal SSD"
-            : "SMART · \(shortModel.count > 20 ? String(shortModel.prefix(19)) + "…" : shortModel)")
-        smartTitleLabel.setAccessibilityLabelIfChanged(model.isEmpty
-            ? "SMART, internal SSD"
-            : "SMART, internal SSD, \(model)")
-        smartTitleLabel.setAccessibilityHelpIfChanged(model.isEmpty
+        smartStatusKeyLabel.setAccessibilityHelpIfChanged(model.isEmpty
             ? "SMART is bound to the internal SSD only"
             : "Internal SSD · \(model)")
+        let showSmartDetails = m.hasSmart && (!m.smartStatusOK || m.smartMediaErrors > 0)
         if m.hasSmart {
-            smartStatusLabel.setAccessibilityHelpIfChanged(nil)
+            smartStatusLabel.setAccessibilityHelpIfChanged(model.isEmpty
+                ? "Internal SSD"
+                : "Internal SSD · \(model)")
             if m.smartStatusOK {
-                smartStatusLabel.setText("OK")
+                smartStatusLabel.setText("Verified")
             } else if m.smartCriticalWarning != 0 {
                 smartStatusLabel.setText(format("Warning · critical 0x%02X", UInt32(m.smartCriticalWarning)))
             } else {
                 smartStatusLabel.setText("Warning")
             }
             smartStatusLabel.setColor(m.smartStatusOK ? Theme.good : Theme.hot)
-            smartWrittenLabel.setText(format("%.2f TB", m.smartTotalWrittenTB))
-            smartReadLabel.setText(format("%.2f TB", m.smartTotalReadTB))
-            smartTempLabel.setText(m.smartTempAvailable
-                ? "\(m.smartTempC) °C" : "--")
-            smartWearLabel.setText("\(m.smartWearRemainingPercent)% · \(m.smartPercentageUsed)% used")
-            smartSpareLabel.setText("\(m.smartAvailableSparePercent)% · threshold \(m.smartAvailableSpareThresholdPercent)%")
-            smartMediaLabel.setText("\(m.smartMediaErrors)")
-            smartCyclesLabel.setText("\(m.smartPowerCycles)")
-            smartHoursLabel.setText("\(m.smartPowerOnHours) h")
+            if showSmartDetails {
+                smartMediaLabel.setText("\(m.smartMediaErrors)")
+                smartWearLabel.setText("\(m.smartWearRemainingPercent)% · \(m.smartPercentageUsed)% used")
+                smartSpareLabel.setText("\(m.smartAvailableSparePercent)% · threshold \(m.smartAvailableSpareThresholdPercent)%")
+            }
         } else {
-            // Proven search/read distinction from the sampler, not a
-            // generic Unavailable: no internal candidate, ambiguous
-            // internal drives, search failure, or SMART read failure.
             smartStatusLabel.setText(smartUnavailableLabel(m.smartUnavailableReason))
             smartStatusLabel.setAccessibilityHelpIfChanged("SMART is bound to the internal SSD only")
             smartStatusLabel.setColor(Theme.secondaryText)
-            smartWrittenLabel.setText("--")
-            smartReadLabel.setText("--")
-            smartTempLabel.setText("--")
-            smartWearLabel.setText("--")
-            smartSpareLabel.setText("--")
-            smartMediaLabel.setText("--")
-            smartCyclesLabel.setText("--")
-            smartHoursLabel.setText("--")
+        }
+        smartMediaRow.isHidden = !showSmartDetails
+        smartWearRow.isHidden = !showSmartDetails
+        smartSpareRow.isHidden = !showSmartDetails
+
+        let volumes = m.externalVolumeList
+        externalEmptyLabel.isHidden = !volumes.isEmpty
+        for (idx, entry) in externalRows.enumerated() {
+            if idx < volumes.count {
+                let vol = volumes[idx]
+                let avail = compactStorageSizeText(vol.availableGB)
+                let total = compactStorageSizeText(vol.totalGB)
+                entry.name.setText(vol.name)
+                entry.value.setText("\(avail) available")
+                entry.row.setAccessibilityValueIfChanged(
+                    format("%@, %@ available of %@, %.0f%% used",
+                           vol.name, avail, total, vol.usedPercent))
+                entry.row.isHidden = false
+            } else {
+                entry.row.isHidden = true
+            }
+        }
+
+        if showSmartDetails != lastShowingSmartDetails || volumes.count != lastExternalCount {
+            lastShowingSmartDetails = showSmartDetails
+            lastExternalCount = volumes.count
+            onLayoutChanged?()
         }
     }
 }

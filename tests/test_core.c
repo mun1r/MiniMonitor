@@ -125,8 +125,8 @@ static void test_power_presentation(void) {
     assert(strstr(mm_power_history_label(MM_POWER_SOURCE_NONE),
                   "unavailable") != NULL);
 
-    // Adapter: only a positive PDTR reading proves "Plugged in".
-    assert(strcmp(mm_adapter_power_label(true), "Plugged in") == 0);
+    // Adapter: only a positive PDTR reading proves "Connected".
+    assert(strcmp(mm_adapter_power_label(true), "Connected") == 0);
     assert(strcmp(mm_adapter_power_label(false), "Power unavailable") == 0);
 }
 
@@ -1038,6 +1038,12 @@ static void test_top_processes_insert(void) {
     assert_near(list[0].cpuPercent, 80.0, 1e-9);
     assert(list[1].pid == 100 && strcmp(list[1].name, "WindowServer") == 0);
     assert(list[2].pid == 150 && strcmp(list[2].name, "clang") == 0);
+
+    // Names longer than the kernel's 31-char pbi_name fit untruncated.
+    mm_top_processes_insert(list, &count, 3, 500, "Microsoft Edge Helper (Renderer)", 90.0);
+    assert(count == 3);
+    assert(list[0].pid == 500 &&
+           strcmp(list[0].name, "Microsoft Edge Helper (Renderer)") == 0);
 }
 
 static void test_smc_decode_value(void) {
