@@ -253,26 +253,6 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
     mm_monitor_reset_histories(m);
 }
 
-void mm_monitor_record_wifi(MMSystemMonitor *m,
-                            bool power_on,
-                            bool connected,
-                            int rssi,
-                            int noise,
-                            double tx_rate_mbps,
-                            const char *iface_name) {
-    if (!m) return;
-    m->snap.wifiPowerOn = power_on;
-    m->snap.wifiConnected = power_on && connected;
-    m->snap.wifiRSSI = m->snap.wifiConnected ? rssi : 0;
-    m->snap.wifiNoise = m->snap.wifiConnected ? noise : 0;
-    m->snap.wifiTxRateMbps = (m->snap.wifiConnected && isfinite(tx_rate_mbps) && tx_rate_mbps > 0.0)
-        ? tx_rate_mbps : 0.0;
-    if (iface_name && iface_name[0] != '\0') {
-        strncpy(m->snap.wifiInterface, iface_name, sizeof(m->snap.wifiInterface) - 1);
-        m->snap.wifiInterface[sizeof(m->snap.wifiInterface) - 1] = '\0';
-    }
-}
-
 // MARK: - CPU (overall, per-core, load average)
 
 static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime) {
