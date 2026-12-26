@@ -15,7 +15,7 @@ enum DetailPage: Equatable {
         case .system:   return "System"
         case .network:  return "Network"
         case .disk:     return "Disk"
-        case .power:    return "Power"
+        case .power:    return "Thermal & Power"
         }
     }
 }

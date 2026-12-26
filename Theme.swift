@@ -20,19 +20,16 @@ enum Theme {
     }
 
     static let cpu = adaptive(dark: (0.29, 0.56, 0.99), light: (0.14, 0.42, 0.88))     // Azure Blue
-    static let gpu = adaptive(dark: (0.94, 0.34, 0.44), light: (0.84, 0.17, 0.28))     // Coral Red
     static let memory = adaptive(dark: (0.76, 0.30, 0.94), light: (0.58, 0.16, 0.80))  // Vivid Purple
     static let network = adaptive(dark: (0.32, 0.82, 0.93), light: (0.04, 0.56, 0.69)) // Cyan
     /// Storage identity is a saturated teal: alive beside the other
-    /// identity colors (not slate/disabled-looking), distinct from
-    /// Network cyan (bluer), good green (yellower), CPU azure, GPU
-    /// coral, and Memory purple. Amber/red stay reserved for the
-    /// >=75%/>=90% warning states (see diskUsageColor), so a
-    /// normally-filled disk never reads as a warning.
+    /// identity colors, distinct from Network cyan, good green, CPU azure,
+    /// and Memory purple. Amber/red stay reserved for warning states.
     static let storage = adaptive(dark: (0.24, 0.84, 0.71), light: (0.02, 0.52, 0.46)) // Teal
-    static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green
-    static let warn = adaptive(dark: (0.98, 0.74, 0.18), light: (0.84, 0.48, 0.02))    // Amber
-    static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red
+    static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green (Nominal)
+    static let warn = adaptive(dark: (0.98, 0.78, 0.20), light: (0.85, 0.54, 0.02))    // Yellow/Amber (Moderate)
+    static let heavy = adaptive(dark: (0.98, 0.54, 0.22), light: (0.88, 0.36, 0.04))   // Orange (Heavy)
+    static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red (Critical)
     // Shared pill geometry: badges, copy rows, and header/footer
     // buttons all use one radius and resting/hover alpha ladder.
     static let pillCornerRadius: CGFloat = 6
@@ -45,11 +42,7 @@ enum Theme {
         percent >= 90 ? hot : percent >= 75 ? warn : storage
     }
 
-    /// Power accent from Apple's official thermal state, never from
-    /// wattage: nominal is a neutral primary accent, fair is amber, and
-    /// serious/critical are red. Unavailable power is secondary neutral
-    /// even if the machine is hot, because there is no reading to color;
-    /// the thermal-pressure text still names the state.
+    /// Power accent from Apple's official thermal state, never from wattage.
     static func powerColor(
         available: Bool,
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
@@ -73,20 +66,24 @@ enum Theme {
         }
     }
 
+    /// Thermal pressure indicator color (green / yellow / orange / red).
+    static func thermalIndicatorColor(rawValue: Int) -> NSColor {
+        switch rawValue {
+        case 0: return good
+        case 1: return warn
+        case 2: return heavy
+        case 3: return hot
+        default: return secondaryText
+        }
+    }
+
     /// Human-readable label and accent color for macOS thermal pressure.
     static func thermalStatus(
         _ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) -> (label: String, color: NSColor) {
-        // Label mapping is pure C logic (unit-tested); only the color
-        // choice stays in Swift.
         let label = mm_thermal_state_label(Int32(state.rawValue))
             .map { String(cString: $0) } ?? "Unknown"
-        switch state {
-        case .nominal:            return (label, .labelColor)
-        case .fair:               return (label, warn)
-        case .serious, .critical: return (label, hot)
-        default:                  return (label, secondaryText)
-        }
+        return (label, thermalIndicatorColor(rawValue: state.rawValue))
     }
 
     /// Secondary text with clear hierarchy below primary labels. Under

@@ -22,18 +22,10 @@ static void assert_nul_terminated(const char *buf, size_t size) {
     assert(memchr(buf, '\0', size) != NULL);
 }
 
-static void assert_temp_invariants(MMTempReading t) {
-    if (t.available) {
-        assert(isfinite(t.celsius));
-        assert(isfinite(t.rawCelsius));
-        assert(t.celsius >= 10.0 && t.celsius <= 125.0);
-        assert(t.validCount > 0);
-    }
-}
-
 static void assert_snapshot_invariants(const MMMonitorSnapshot *s) {
     assert(s->cpuHistoryCount >= 0 && s->cpuHistoryCount <= MM_HISTORY_LEN);
-    assert(s->gpuHistoryCount >= 0 && s->gpuHistoryCount <= MM_HISTORY_LEN);
+    assert(s->cpuCoreCount >= 0 && s->cpuCoreCount <= MM_MAX_CPU_CORES);
+    assert(s->topProcessCount >= 0 && s->topProcessCount <= MM_MAX_TOP_PROCESSES);
     assert(s->memHistoryCount >= 0 && s->memHistoryCount <= MM_HISTORY_LEN);
     assert(s->netHistoryCount >= 0 && s->netHistoryCount <= MM_HISTORY_LEN);
     assert(s->diskIOHistoryCount >= 0 && s->diskIOHistoryCount <= MM_HISTORY_LEN);
@@ -52,10 +44,24 @@ static void assert_snapshot_invariants(const MMMonitorSnapshot *s) {
     if (s->cpuAvailable) {
         assert(isfinite(s->cpuUsage));
         assert(s->cpuUsage >= 0.0 && s->cpuUsage <= 100.0);
+        for (int i = 0; i < s->cpuCoreCount; i++) {
+            assert(isfinite(s->cpuCoreUsage[i]));
+            assert(s->cpuCoreUsage[i] >= 0.0 && s->cpuCoreUsage[i] <= 100.0);
+        }
     }
-    if (s->gpuAvailable) {
-        assert(isfinite(s->gpuUsage));
-        assert(s->gpuUsage >= 0.0 && s->gpuUsage <= 100.0);
+    if (s->loadAvgAvailable) {
+        for (int i = 0; i < 3; i++) {
+            assert(isfinite(s->loadAvg[i]) && s->loadAvg[i] >= 0.0);
+        }
+    }
+    if (s->topProcessesAvailable) {
+        for (int i = 0; i < s->topProcessCount; i++) {
+            assert(s->topProcesses[i].pid > 0);
+            assert_nul_terminated(s->topProcesses[i].name,
+                                  sizeof(s->topProcesses[i].name));
+            assert(isfinite(s->topProcesses[i].cpuPercent) &&
+                   s->topProcesses[i].cpuPercent > 0.0);
+        }
     }
     if (s->memoryAvailable) {
         assert(isfinite(s->memoryTotalGB) && s->memoryTotalGB > 0.0);
@@ -87,19 +93,6 @@ static void assert_snapshot_invariants(const MMMonitorSnapshot *s) {
     if (s->hasAdapterPower) {
         assert(isfinite(s->adapterPowerW) && s->adapterPowerW >= 0.0);
     }
-    if (s->hasFan) {
-        assert(isfinite(s->fanRPM) && s->fanRPM >= 0.0);
-    }
-
-    assert_temp_invariants(s->pCoreHotspot);
-    assert_temp_invariants(s->pCoreRepresentative);
-    assert_temp_invariants(s->eCoreHotspot);
-    assert_temp_invariants(s->eCoreRepresentative);
-    assert_temp_invariants(s->gpuHotspot);
-    assert_temp_invariants(s->gpuRepresentative);
-    assert_temp_invariants(s->socDie);
-    assert_temp_invariants(s->pmu2Die);
-    assert_temp_invariants(s->ssdTemp);
 }
 
 int main(void) {
@@ -120,17 +113,12 @@ int main(void) {
     MMMonitorSnapshot snap;
     memset(&snap, 0, sizeof(snap));
 
-    // Sample 1: primes CPU/network baselines and captures memory/sensors.
-    // Never require hardware/host readings to succeed (the sampler treats
-    // transient host failures as honest unavailable); instead assert the
-    // deterministic history-count and available-vs-finite contracts.
+    // Sample 1: primes CPU/network baselines and captures memory/power.
     mm_monitor_sample_light(m, true, 0, &snap);
     assert_snapshot_invariants(&snap);
     assert(!snap.cpuAvailable);
     assert(snap.cpuHistoryCount == 1);
     assert(isnan(snap.cpuHistory[0]));
-    assert(snap.gpuHistoryCount == 1);
-    assert(isfinite(snap.gpuHistory[0]) == snap.gpuAvailable);
     assert(snap.memHistoryCount == 1);
     assert(isfinite(snap.memHistory[0]) == snap.memoryAvailable);
 
@@ -141,14 +129,12 @@ int main(void) {
     // Wait >0.4 s so the second sample exercises the real CPU/rate delta paths.
     sleep_ms(500);
 
-    // Sample 2: full sample including disk volume, IP lookup, and CPU delta.
+    // Sample 2: full sample including disk volume, IP lookup, CPU delta & top procs baseline.
     MMStatusRefresh refresh = mm_monitor_sample_full(m, true, true, 0, &snap);
     assert(refresh.networkAttempted && refresh.diskAttempted);
     assert_snapshot_invariants(&snap);
     assert(snap.cpuHistoryCount == 2);
     assert(isfinite(snap.cpuHistory[1]) == snap.cpuAvailable);
-    assert(snap.gpuHistoryCount == 2);
-    assert(isfinite(snap.gpuHistory[1]) == snap.gpuAvailable);
     assert(snap.memHistoryCount == 2);
     assert(isfinite(snap.memHistory[1]) == snap.memoryAvailable);
 
@@ -189,7 +175,6 @@ int main(void) {
     mm_monitor_sample_full(m, false, false, 0, &snap);
     assert_snapshot_invariants(&snap);
     assert(snap.cpuHistoryCount == 0);
-    assert(snap.gpuHistoryCount == 0);
     assert(snap.memHistoryCount == 0);
     assert(snap.netHistoryCount == 0);
     assert(snap.diskIOHistoryCount == 0);

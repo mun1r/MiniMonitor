@@ -34,7 +34,16 @@ extension MMMonitorSnapshot {
     var smartModelText: String { cString(smartModel) }
 
     var cpuPoints: [Double] { tupleElements(cpuHistory, count: cpuHistoryCount) }
-    var gpuPoints: [Double] { tupleElements(gpuHistory, count: gpuHistoryCount) }
+    var cpuCoreUsages: [Double] { tupleElements(cpuCoreUsage, count: cpuCoreCount) }
+    var loadAverages: (Double, Double, Double)? {
+        guard loadAvgAvailable else { return nil }
+        return (loadAvg.0, loadAvg.1, loadAvg.2)
+    }
+    var topProcessList: [(pid: Int32, name: String, cpuPercent: Double)] {
+        guard topProcessesAvailable else { return [] }
+        let items: [MMTopProcess] = tupleElements(topProcesses, count: topProcessCount)
+        return items.map { (pid: $0.pid, name: cString($0.name), cpuPercent: $0.cpuPercent) }
+    }
     var memPoints: [Double] { tupleElements(memHistory, count: memHistoryCount) }
     var netInPoints: [Double] { tupleElements(netInHistory, count: netHistoryCount) }
     var netOutPoints: [Double] { tupleElements(netOutHistory, count: netHistoryCount) }
@@ -47,9 +56,8 @@ extension MMMonitorSnapshot {
     }
 
     /// Shared headline-power presentation (source selection and label
-    /// from the pure C logic in CoreHelpers.c). Overview and Power
-    /// detail render this same value so they cannot disagree about
-    /// which source a wattage came from.
+    /// from the pure C logic in CoreHelpers.c). Overview and Thermal & Power
+    /// detail render this same value so they cannot disagree.
     var powerPresentation: PowerPresentation {
         PowerPresentation(mm_power_presentation(hasSmcSystemPower,
                                                 smcSystemPowerW,
@@ -57,15 +65,13 @@ extension MMMonitorSnapshot {
                                                 socPackagePowerW))
     }
 
-    /// Visible label for the power chart's locked source and span. This
-    /// can differ from the current headline source while the locked
-    /// history source is failing but has not yet relocked.
+    /// Visible label for the power chart's locked source and span.
     var powerHistoryLabel: String {
         cLabel(mm_power_history_label(powerHistorySource))
     }
 
     /// "Plugged in" only when a positive adapter reading proves it;
-    /// otherwise "Power unavailable" (never a claim about the plug).
+    /// otherwise "Power unavailable".
     var adapterPowerLabel: String {
         cLabel(mm_adapter_power_label(hasAdapterPower))
     }
@@ -75,17 +81,6 @@ extension MMMonitorSnapshot {
             return "Unknown"
         }
         return String(cString: label)
-    }
-
-    /// Single CPU temperature for the overview: the hotter of the P/E
-    /// cluster hotspots (already trailing-mean smoothed in the sampler).
-    /// Nil when neither cluster answered; deliberately no fallback to the
-    /// SoC/PMU die value, which is not a CPU temperature.
-    var cpuHotspotTempC: Double? {
-        let values = [pCoreHotspot, eCoreHotspot]
-            .filter { $0.available }
-            .map { $0.celsius }
-        return values.max()
     }
 }
 
@@ -110,13 +105,6 @@ struct PowerPresentation {
 private func cLabel(_ pointer: UnsafePointer<CChar>?) -> String {
     guard let pointer else { return "" }
     return String(cString: pointer)
-}
-
-extension MMTempReading {
-    /// "-- °C" when unavailable, never a fabricated 0.
-    var tempText: String {
-        available ? format("%.0f °C", celsius) : "-- °C"
-    }
 }
 
 // MARK: - C formatters (single source of truth for rate/memory strings)

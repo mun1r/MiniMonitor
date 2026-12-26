@@ -25,7 +25,7 @@ case "$WERROR" in
 esac
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    for src in SystemMonitorInternal.h SystemMonitor.c MonitorThermal.c MonitorPower.c MonitorDisk.c MonitorNetwork.c tests/test_smoke_macos.c; do
+    for src in SystemMonitorInternal.h SystemMonitor.c MonitorPower.c MonitorDisk.c MonitorNetwork.c tests/test_smoke_macos.c; do
         [[ -f "$src" ]] || {
             echo "error: required macOS smoke test source missing: $src" >&2
             exit 1
@@ -63,7 +63,7 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     cc -O2 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -UNDEBUG \
         -mmacosx-version-min=27.0 \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
-        SystemMonitor.c MonitorThermal.c MonitorPower.c MonitorDisk.c \
+        SystemMonitor.c MonitorPower.c MonitorDisk.c \
         MonitorNetwork.c CoreHelpers.c tests/test_smoke_macos.c \
         -framework CoreFoundation \
         -framework IOKit \

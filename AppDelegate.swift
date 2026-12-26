@@ -12,7 +12,7 @@ import UserNotifications
 // - `popoverSession` is bumped on every popover open/close and on sleep, so
 //   an async completion from a previous open can never write into the
 //   current dashboard or restart its timer.
-// - `includeDiskDetail`, `alertsSamplingFlag`, and `detailedMenuBarFlag`
+// - `includeDiskDetail` and `alertsSamplingFlag`
 //   are the flags crossed between the two threads (AtomicFlag).
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
@@ -30,19 +30,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var isPopoverOpen = false
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
-    private static let detailedMenuBarKey = "detailedMenuBar"
+    private static let iconOnlyMenuBarKey = "iconOnlyMenuBar"
     private static let alertsEnabledKey = "alertsEnabled"
-    private static let detailedMenuBarImageWidth: CGFloat = 198
-    private static let detailedMenuBarWidth: CGFloat = 206
+    private static let minimalMenuBarImageWidth: CGFloat = 54
+    private static let minimalMenuBarWidth: CGFloat = 60
 
-    private var detailedMenuBar = false
-    private let detailedMenuBarFlag = AtomicFlag()
+    private var iconOnlyMenuBar = false
     private var iconOnlyImage: NSImage?
-    private var lastDetailedValues: DetailedMenuBarValues?
-    /// Main-thread only. True from launch/toggle-on/wake until a
-    /// tick actually samples disk I/O for Detailed, so those renders
-    /// show "--" for Disk instead of a rate of unknown age.
-    private var detailedDiskAwaitingFreshSample = false
+    private var lastMinimalState: MinimalMenuBarState?
     // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
     // are main-thread only; the sampler queue reads the atomic flag
     // to decide whether a background tick also refreshes the
@@ -80,9 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     override init() {
         super.init()
-        detailedMenuBar = UserDefaults.standard.bool(forKey: Self.detailedMenuBarKey)
-        detailedMenuBarFlag.value = detailedMenuBar
-        detailedDiskAwaitingFreshSample = detailedMenuBar
+        iconOnlyMenuBar = UserDefaults.standard.bool(forKey: Self.iconOnlyMenuBarKey)
         alertsEnabled = UserDefaults.standard.bool(forKey: Self.alertsEnabledKey)
         alertsSamplingFlag.value = alertsEnabled
     }
@@ -146,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                       self.popoverSession == launchSession else { return }
                 if let snapshot {
                     self.latestSnapshot = snapshot
-                    self.updateMenuBar(with: snapshot, diskIOFresh: false)
+                    self.updateMenuBar(with: snapshot)
                     // Light sample: CPU/GPU/memory/network rates
                     // plus periodic temperature/fan/power, but no
                     // fresh disk/SMART or IP/configd lookup, so
@@ -218,7 +211,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     @objc private func handleSleep(_ notification: Notification) {
         isSleeping = true
-        detailedDiskAwaitingFreshSample = detailedMenuBar
         // A pre-sleep detail page is stale context after wake, however
         // short the sleep was.
         lastClosedPage = .overview
@@ -271,12 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 guard let self, !self.isSleeping,
                       self.popoverSession == session else { return }
                 self.latestSnapshot = snapshot
-                self.updateMenuBar(with: snapshot, diskIOFresh: false)
-                // A wake sample with the popover open is a full
-                // sample; closed, it is light (rates + periodic
-                // sensors, no fresh disk/SMART/IP). The engine's
-                // debounce, cleared at sleep,
-                // keeps wake interface flaps from alerting.
+                self.updateMenuBar(with: snapshot)
                 self.evaluateAlerts(with: snapshot,
                                     networkFresh: open,
                                     diskFresh: open,
@@ -321,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                     guard let self, !self.isSleeping,
                           self.timerGeneration == generation else { return }
                     self.latestSnapshot = snapshot
-                    self.updateMenuBar(with: snapshot, diskIOFresh: false)
+                    self.updateMenuBar(with: snapshot)
                     self.evaluateAlerts(with: snapshot,
                                         networkFresh: false,
                                         diskFresh: false,
@@ -352,7 +339,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 self.alertTickCount = 0
             }
 
-            let detailedAtSample = self.detailedMenuBarFlag.value
             let diskDetailAtSample = fullMode && self.includeDiskDetail.value
             var refresh = MMStatusRefresh()
             if fullMode {
@@ -366,29 +352,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             }
 
             // SMART health does not need live I/O. Only sample disk I/O
-            // when a visible consumer actually needs its rate/history.
+            // when the Disk detail page is open.
             let smartFresh: Bool
-            if diskDetailAtSample || (detailedAtSample && smartRefresh) {
+            if diskDetailAtSample {
                 smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
+            } else if smartRefresh {
+                smartFresh = mm_monitor_sample_smart(monitor, &snap)
             } else {
-                if detailedAtSample {
-                    mm_monitor_sample_disk_io(monitor, &snap)
-                }
-                if smartRefresh {
-                    smartFresh = mm_monitor_sample_smart(monitor, &snap)
-                } else {
-                    smartFresh = false
-                }
+                smartFresh = false
             }
             let snapshot = snap
             let networkFresh = refresh.networkAttempted
             let diskFresh = refresh.diskAttempted
-            let diskIOFresh = detailedAtSample || diskDetailAtSample
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isSleeping,
-                          self.timerGeneration == generation else { return }
+                      self.timerGeneration == generation else { return }
                 self.latestSnapshot = snapshot
-                self.updateMenuBar(with: snapshot, diskIOFresh: diskIOFresh)
+                self.updateMenuBar(with: snapshot)
                 self.evaluateAlerts(with: snapshot,
                                     networkFresh: networkFresh,
                                     diskFresh: diskFresh,
@@ -476,21 +456,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     // MARK: Menu bar
 
-    private static let detailedPlaceholder = DetailedMenuBarValues(
-        cpu: "--", gpu: "--", ram: "--", powerLabel: "PWR", power: "--",
-        netDown: "--", netUp: "--", diskRead: "--", diskWrite: "--")
+    private static let minimalPlaceholder = MinimalMenuBarState(
+        cpuText: "--%", thermalRawValue: 0)
 
     /// Applies the fixed status-item width and image for the current
-    /// mode: compact icon-only (default) or 2-line detailed metrics.
+    /// mode: minimalist CPU % + thermal pressure dot (default) or icon-only.
     private func applyMenuBarMode() {
         guard let button = statusItem.button else { return }
-        if detailedMenuBar {
-            button.title = ""
-            button.imagePosition = .imageOnly
-            statusItem.length = Self.detailedMenuBarWidth
-            button.image = renderDetailedMenuBarImage(
-                lastDetailedValues ?? Self.detailedPlaceholder)
-        } else {
+        if iconOnlyMenuBar {
             statusItem.length = CGFloat(iconOnlyMenuBarWidth(
                 symbolWidth: iconOnlyImage.map { Double($0.size.width) }))
             if let iconOnlyImage {
@@ -498,119 +471,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 button.imagePosition = .imageOnly
                 button.image = iconOnlyImage
             } else {
-                // SF Symbol lookup failed: a text fallback keeps the
-                // status item visible and clickable instead of an
-                // empty slot. Accessibility label/help and the
-                // tooltip already name it MiniMonitor.
                 button.image = nil
                 button.imagePosition = .noImage
                 button.title = "MM"
             }
+        } else {
+            button.title = ""
+            button.imagePosition = .imageOnly
+            statusItem.length = Self.minimalMenuBarWidth
+            button.image = renderMinimalMenuBarImage(
+                lastMinimalState ?? Self.minimalPlaceholder)
         }
     }
 
-    /// Increase Contrast changed: re-render the Detailed image so
-    /// its column labels pick up the stronger alpha immediately,
-    /// even if the values themselves have not changed.
     @objc private func accessibilityDisplayOptionsDidChange(
         _ notification: Notification) {
-        guard detailedMenuBar, let button = statusItem.button else { return }
-        button.image = renderDetailedMenuBarImage(
-            lastDetailedValues ?? Self.detailedPlaceholder)
+        guard !iconOnlyMenuBar, let button = statusItem.button else { return }
+        button.image = renderMinimalMenuBarImage(
+            lastMinimalState ?? Self.minimalPlaceholder)
     }
 
-    /// 2-line, 4-column template image (CPU/GPU, RAM/SYS-or-SOC, Net ↓/↑,
-    /// live Disk R/W) for the Detailed Menu Bar. Template rendering
-    /// inherits macOS dark/light menu-bar tinting automatically and
-    /// keeps fixed column widths with zero horizontal jitter.
-    private func renderDetailedMenuBarImage(_ v: DetailedMenuBarValues) -> NSImage {
-        let size = NSSize(width: Self.detailedMenuBarImageWidth, height: 20)
-        let image = NSImage(size: size, flipped: true) { _ in
-            let labelAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 8, weight: .medium),
-                .foregroundColor: NSColor.black.withAlphaComponent(
-                    Theme.contrastAlpha(normal: 0.70, increased: 1.0)),
+    /// Minimalist menu-bar item: a small colored Thermal Pressure dot
+    /// (green/yellow/orange/red) beside the CPU percentage in monospaced
+    /// digits. Non-template drawing handler resolves `NSColor.labelColor`
+    /// dynamically for Dark/Light menu bar appearance while preserving
+    /// the thermal dot's semantic color.
+    private func renderMinimalMenuBarImage(_ state: MinimalMenuBarState) -> NSImage {
+        let size = NSSize(width: Self.minimalMenuBarImageWidth, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let dotDiameter: CGFloat = 6.5
+            let dotRect = NSRect(
+                x: 2,
+                y: (size.height - dotDiameter) * 0.5,
+                width: dotDiameter,
+                height: dotDiameter)
+            Theme.thermalIndicatorColor(rawValue: state.thermalRawValue).setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.labelColor,
             ]
-            let valueAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold),
-                .foregroundColor: NSColor.black,
-            ]
-            func drawCell(label: String, value: String,
-                          labelX: CGFloat, valueRightX: CGFloat, y: CGFloat) {
-                (label as NSString).draw(at: NSPoint(x: labelX, y: y + 0.5),
-                                         withAttributes: labelAttrs)
-                let valNS = value as NSString
-                let valW = valNS.size(withAttributes: valueAttrs).width
-                valNS.draw(at: NSPoint(x: valueRightX - valW, y: y),
-                           withAttributes: valueAttrs)
-            }
-            // Top row: CPU, RAM, Network ↓, Disk Read
-            drawCell(label: "CPU", value: v.cpu,       labelX: 0,   valueRightX: 45,  y: 0)
-            drawCell(label: "RAM", value: v.ram,       labelX: 52,  valueRightX: 101, y: 0)
-            drawCell(label: "↓",   value: v.netDown,   labelX: 108, valueRightX: 149, y: 0)
-            drawCell(label: "R",   value: v.diskRead,  labelX: 156, valueRightX: 198, y: 0)
-            // Bottom row: GPU, Power, Network ↑, Disk Write
-            drawCell(label: "GPU", value: v.gpu,       labelX: 0,   valueRightX: 45,  y: 10)
-            drawCell(label: v.powerLabel, value: v.power, labelX: 52,  valueRightX: 101, y: 10)
-            drawCell(label: "↑",   value: v.netUp,     labelX: 108, valueRightX: 149, y: 10)
-            drawCell(label: "W",   value: v.diskWrite, labelX: 156, valueRightX: 198, y: 10)
+            let text = state.cpuText as NSString
+            let textSize = text.size(withAttributes: attrs)
+            let textX = size.width - textSize.width - 2
+            let textY = (size.height - textSize.height) * 0.5 - 0.5
+            text.draw(at: NSPoint(x: max(dotRect.maxX + 4, textX), y: textY),
+                      withAttributes: attrs)
             return true
         }
-        image.isTemplate = true
+        image.isTemplate = false
         return image
     }
 
-    /// `diskIOFresh` is true only when the tick that produced this
-    /// snapshot actually sampled disk I/O. Toggling Detailed on
-    /// re-renders from the latest snapshot without an extra sample,
-    /// whose disk rate may be arbitrarily old, so while
-    /// `detailedDiskAwaitingFreshSample` holds, Disk shows "--"
-    /// until a regular tick samples it. Renders that merely carry
-    /// the last sampled rate forward (popover-open refresh) keep
-    /// showing it once a fresh sample has landed.
-    private func updateMenuBar(with snapshot: MMMonitorSnapshot,
-                               diskIOFresh: Bool) {
-        if diskIOFresh { detailedDiskAwaitingFreshSample = false }
+    private func updateMenuBar(with snapshot: MMMonitorSnapshot) {
         let power = snapshot.powerPresentation
-        let netRatesOK = snapshot.networkAvailable && snapshot.networkRateAvailable
-        let diskRatesOK = !detailedDiskAwaitingFreshSample
-            && snapshot.diskIOAvailable && snapshot.diskIORateAvailable
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let thermal = Theme.thermalStatus(thermalState)
 
         // VoiceOver always gets a concise spoken summary of system status.
-        var parts: [String] = [
+        let parts: [String] = [
             snapshot.cpuAvailable ? format("CPU %.0f percent", snapshot.cpuUsage) : "CPU unavailable",
-            snapshot.gpuAvailable ? format("GPU %.0f percent", snapshot.gpuUsage) : "GPU unavailable",
             snapshot.memoryAvailable ? format("Memory %.0f percent", snapshot.memoryPercent) : "Memory unavailable",
+            "Thermal \(thermal.label)",
             power.available ? format("%@ %.1f W", power.label, power.watts) : "Power unavailable",
         ]
-        if detailedMenuBar {
-            parts.append(netRatesOK
-                ? "Network down \(formatRate(snapshot.netInBps)), up \(formatRate(snapshot.netOutBps))"
-                : "Network rate unavailable")
-            parts.append(diskRatesOK
-                ? "Disk read \(formatRate(snapshot.diskReadBps)), write \(formatRate(snapshot.diskWriteBps))"
-                : "Disk I/O rate unavailable")
-        }
         let accessibilityValue = parts.joined(separator: ", ")
         if accessibilityValue != lastStatusAccessibilityValue {
             lastStatusAccessibilityValue = accessibilityValue
             statusItem.button?.setAccessibilityValue(accessibilityValue)
         }
 
-        guard detailedMenuBar else { return }
-        let values = detailedMenuBarValues(
-            cpuAvailable: snapshot.cpuAvailable, cpuUsage: snapshot.cpuUsage,
-            gpuAvailable: snapshot.gpuAvailable, gpuUsage: snapshot.gpuUsage,
-            memoryAvailable: snapshot.memoryAvailable, memoryPercent: snapshot.memoryPercent,
-            powerAvailable: power.available, powerSourceLabel: power.label,
-            powerWatts: power.watts,
-            networkRateAvailable: netRatesOK,
-            netInBps: snapshot.netInBps, netOutBps: snapshot.netOutBps,
-            diskIORateAvailable: diskRatesOK,
-            diskReadBps: snapshot.diskReadBps, diskWriteBps: snapshot.diskWriteBps)
-        guard values != lastDetailedValues else { return }
-        lastDetailedValues = values
-        statusItem.button?.image = renderDetailedMenuBarImage(values)
+        guard !iconOnlyMenuBar else { return }
+        let state = minimalMenuBarState(
+            cpuAvailable: snapshot.cpuAvailable,
+            cpuUsage: snapshot.cpuUsage,
+            thermalRawValue: thermalState.rawValue)
+        guard state != lastMinimalState else { return }
+        lastMinimalState = state
+        statusItem.button?.image = renderMinimalMenuBarImage(state)
     }
 
     // MARK: Actions
@@ -627,16 +566,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
-    /// The options menu, opened by right-clicking the status
-    /// item (the popover is closed first, so "Open MiniMonitor"
-    /// always applies).
     private func showOptionsMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                          action: #selector(togglePopover(_:)), keyEquivalent: "")
-        let modeItem = menu.addItem(withTitle: "Detailed Menu Bar",
+        let modeItem = menu.addItem(withTitle: "Icon-Only Menu Bar",
                                     action: #selector(toggleMenuBarStyle), keyEquivalent: "")
-        modeItem.state = detailedMenuBar ? .on : .off
+        modeItem.state = iconOnlyMenuBar ? .on : .off
         let alertsItem = menu.addItem(withTitle: "Alerts",
                                       action: #selector(toggleAlerts),
                                       keyEquivalent: "")
@@ -668,19 +604,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     @objc private func toggleMenuBarStyle() {
-        detailedMenuBar.toggle()
-        detailedDiskAwaitingFreshSample = detailedMenuBar
-        detailedMenuBarFlag.value = detailedMenuBar
-        UserDefaults.standard.set(detailedMenuBar, forKey: Self.detailedMenuBarKey)
-        lastDetailedValues = nil
+        iconOnlyMenuBar.toggle()
+        UserDefaults.standard.set(iconOnlyMenuBar, forKey: Self.iconOnlyMenuBarKey)
+        lastMinimalState = nil
         applyMenuBarMode()
         if let latestSnapshot = latestSnapshot {
-            updateMenuBar(with: latestSnapshot, diskIOFresh: false)
+            updateMenuBar(with: latestSnapshot)
         }
-        // No extra sample here: it would reset the CPU averaging window just
-        // to redraw the menu bar. Disk shows "--" in this render (its
-        // rate in the latest snapshot may be stale); the regular timer
-        // samples live disk I/O within 2s.
     }
 
     // MARK: Opt-in alerts
@@ -1032,7 +962,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             return (snap, needsNetWarmup)
         }, onRefresh: { [weak self] snapshot, needsNetWarmup in
             guard let self else { return }
-            self.updateMenuBar(with: snapshot, diskIOFresh: false)
+            self.updateMenuBar(with: snapshot)
             if needsNetWarmup {
                 self.scheduleNetWarmup(session: session)
             }

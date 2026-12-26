@@ -4,12 +4,12 @@ Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, 
 
 ## Features
 
-- **Menu Bar:** Shows an icon by default (`waveform.path.ecg`). Right-click the status item to toggle **Detailed Menu Bar** (fixed-width 2-line readout of CPU, GPU, RAM, Power, Network ↓/↑, and live Disk R/W), **Alerts**, or **Launch at Login**.
-- **Compact Overview:** Single-glance popover covering CPU, GPU, Memory, Network, Storage, and Power/Thermal. Click any section to drill down; reopening within 30 seconds restores the last detail page.
-- **System:** Full-width CPU, GPU, and memory charts, memory breakdown (App/Wired/Compressed/Cache/Free/Swap), and uptime.
-- **Network:** Combined download/upload chart, session totals, Ethernet + Wi-Fi addresses (click an IPv4 address to copy), and a built-in speed test via macOS `networkQuality`.
-- **Disk:** Root volume usage and purgeable space, live read/write I/O chart and session totals across physical drives, and internal NVMe SMART telemetry.
-- **Power & Thermal:** System/SoC power readout and history chart, SoC rail breakdown (CPU/GPU/ANE/DRAM/Other), adapter power, fan RPM, thermal state, and M4 hotspot/die/SSD temperatures — all without `sudo`.
+- **Minimalist Menu Bar:** Shows **CPU %** alongside a color-coded **Apple Silicon Thermal Pressure** dot (green Nominal, yellow Moderate, orange Heavy, red Critical) by default. Right-click to switch to **Icon-Only Menu Bar**, toggle **Alerts**, or enable **Launch at Login**.
+- **Compact Overview:** Single-glance popover covering CPU, Memory, Network throughput, Storage, and Thermal Pressure + Total Power. Click any section to drill down; reopening within 30 seconds restores the last detail page.
+- **System:** CPU usage and 2-minute chart, **per-core CPU utilization bars**, **load average (1m/5m/15m)**, **top CPU processes**, full memory breakdown (App/Wired/Compressed/Cached files/Swap + pressure badge), and uptime.
+- **Thermal & Power:** Apple Silicon **Thermal Pressure** (`Nominal` → `Moderate` → `Heavy` → `Critical`) with throttling explanation, plus total power draw (System/SoC), power history chart, and adapter power — without reverse-engineered °C temperature estimates, GPU, fan RPM, or per-rail breakdowns.
+- **Network:** Combined download/upload throughput chart, session totals, Ethernet + Wi-Fi addresses (click an IPv4 address to copy), and a built-in speed test via macOS `networkQuality`.
+- **Disk:** Root volume usage and purgeable space, live read/write SSD I/O chart and session totals across physical drives, and internal NVMe SMART telemetry.
 - **Opt-in Alerts:** Off by default. Local notifications for sustained thermal or memory pressure, root disk ≥ 90%, internal SSD SMART degradation, and stable Ethernet/Wi-Fi/IPv4 changes.
 
 ## Build & Install

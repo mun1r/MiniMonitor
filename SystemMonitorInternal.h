@@ -6,6 +6,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <net/if.h>
 #include <os/log.h>
 #include <stddef.h>
@@ -19,12 +20,9 @@
 #endif
 
 #define MM_MAX_NET_IFACES 64
-#define MM_MAX_SMC_TEMP_KEYS 128
-#define MM_MAX_PMU_TDIE      14
-#define MM_MAX_PMU2_TDIE     10
-#define MM_TEMP_SMOOTH_SAMPLES 16
 
-// AppleSMC user-client ABI (80 bytes, selector kSMCHandleYPCEvent = 2)
+// AppleSMC user-client ABI (80 bytes, selector kSMCHandleYPCEvent = 2),
+// used only for PSTR/PDTR total system/adapter power.
 typedef struct {
     char     major;
     char     minor;
@@ -61,21 +59,8 @@ typedef struct {
 
 _Static_assert(sizeof(MMSMCKeyData) == 80, "AppleSMC key data struct must be 80 bytes");
 
-typedef CFTypeRef (*MMIOHIDCreateFunc)(CFAllocatorRef);
-typedef void (*MMIOHIDSetMatchingFunc)(CFTypeRef, CFDictionaryRef);
-typedef CFArrayRef (*MMIOHIDCopyServicesFunc)(CFTypeRef);
-typedef CFTypeRef (*MMIOHIDCopyPropertyFunc)(CFTypeRef, CFStringRef);
-typedef CFTypeRef (*MMIOHIDCopyEventFunc)(CFTypeRef, int64_t, int32_t, int64_t);
-typedef double (*MMIOHIDGetFloatValueFunc)(CFTypeRef, uint32_t);
-
-// Private IOReport (libIOReport.dylib), resolved with dlopen/dlsym like the
-// IOHID temperature client, so a future macOS removing it degrades to
-// "power unavailable" instead of a launch failure. Energy is cumulative,
-// so power is delta-energy / delta-time. On macOS 27 the named
-// "Energy Model" mJ rails stop updating for unentitled readers (see
-// CoreHelpers.c), so on this M4 the live source is the AppleCLPC driver's
-// aggregate energy reports, subscribed alongside Energy Model and told
-// apart by their "CLPC" group; Energy Model remains the fallback.
+// Private IOReport (libIOReport.dylib), resolved with dlopen/dlsym so a
+// future macOS removing it degrades cleanly to "power unavailable".
 typedef CFDictionaryRef (*MMIOReportCopyChannelsInGroupFunc)(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t);
 typedef void *(*MMIOReportCreateSubscriptionFunc)(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef);
 typedef CFDictionaryRef (*MMIOReportCreateSamplesFunc)(void *, CFMutableDictionaryRef, CFTypeRef);
@@ -98,23 +83,10 @@ typedef struct {
     double   name_checked_uptime;
 } MMNetIfaceEntry;
 
-// One mapped SMC temperature key with its cached key-info, so periodic
-// reads need only the ReadKey command instead of GetKeyInfo + ReadKey.
 typedef struct {
-    char     key[5];
-    uint32_t data_type;
-    uint32_t data_size;
-    int      group;
-} MMSMCTempKey;
-
-// Trailing-mean state for one hotspot card. Reset whenever the reading's
-// source changes so fallback values never blend with primary ones.
-typedef struct {
-    double times[MM_TEMP_SMOOTH_SAMPLES];
-    double values[MM_TEMP_SMOOTH_SAMPLES];
-    int    count;
-    int    source;
-} MMTempSmoother;
+    int32_t  pid;
+    uint64_t total_cpu_ticks;
+} MMProcCPUSample;
 
 struct MMSystemMonitor {
     MMMonitorSnapshot snap;
@@ -123,10 +95,17 @@ struct MMSystemMonitor {
     double      vm_page_size;
     bool        vm_page_size_known;
     uint64_t    physical_memory_bytes;
+    mach_timebase_info_data_t timebase;
 
     // CPU previous ticks
     processor_info_array_t prev_cpu_info;
     mach_msg_type_number_t prev_cpu_info_count;
+
+    // Per-process CPU baseline for top-N processes (full mode only)
+    MMProcCPUSample *prev_procs;
+    int              prev_proc_count;
+    int              prev_proc_cap;
+    double           last_proc_uptime;
 
     // Network (64-bit NET_RT_IFLIST2)
     uint8_t        *net_sysctl_buf;
@@ -143,65 +122,24 @@ struct MMSystemMonitor {
     double   last_disk_uptime;
     double   last_smart_uptime;
     double   last_power_uptime;
-    double   last_temp_uptime;
-    double   last_sensor_setup_uptime;
-    double   last_fan_setup_uptime;
-    double   last_gpu_retry_uptime;
-    // Bounded-backoff retry state for setup that can fail transiently
-    // at launch/wake (sensor enumeration, IOReport subscription, SMC
-    // reopen, fan discovery). Healthy subsystems are not churned.
-    MMSetupRetryState sensor_setup_retry;
+    // Bounded-backoff retry state for IOReport subscription and SMC reopen.
     MMSetupRetryState ioreport_setup_retry;
     MMSetupRetryState smc_reopen_retry;
-    MMSetupRetryState fan_setup_retry;
-    MMSetupRetryState gpu_retry;
     int               current_thermal_state;
-    int               hid_enumerate_failures;
-    bool              hid_wake_recovery_pending;
     int               smc_power_failures;
-    int               fan_read_failures;
     MMInterfaceTypeCache interface_type_cache;
 
-    // Disk live I/O per-driver state (session baselines captured at launch
-    // for drives present then; later drives baseline at first sight).
+    // Disk live I/O per-driver state
     MMDiskIOState disk_io_state;
 
     // Locked power-history source + consecutive-failure count for relock
-    // (pure state in CoreHelpers.c; snapshot exposes the source).
     MMPowerHistoryState power_history_state;
 
-    // Cached IOKit services
-    io_service_t gpu_service;
+    // Cached AppleSMC connection (total system/adapter power only)
     io_connect_t smc_conn;
-    int          smc_fan_count;
-    bool         logged_temp_ok;
-    bool         logged_fan_ok;
-    bool         logged_gpu_ok;
     bool         logged_power_ok;
-    double       smc_fan_max_rpm[10];
 
-    // Cached temperature sensors (exact-match mapping, see CoreHelpers.c).
-    // IOHID: PMU tdie (SoC/PMU die), PMU2 tdie (separate family), NAND.
-    // SMC: mapped T* keys enumerated via #KEY + key-by-index, info cached.
-    void                    *hid_lib;
-    CFTypeRef                hid_client;
-    MMIOHIDCopyServicesFunc  hid_copy_services;
-    MMIOHIDCopyPropertyFunc  hid_copy_property;
-    MMIOHIDCopyEventFunc     hid_copy_event;
-    MMIOHIDGetFloatValueFunc hid_get_float_value;
-    CFTypeRef                pmu_tdie_services[MM_MAX_PMU_TDIE];
-    int                      pmu_tdie_count;
-    CFTypeRef                pmu2_tdie_services[MM_MAX_PMU2_TDIE];
-    int                      pmu2_tdie_count;
-    CFTypeRef                nand_service;
-    MMSMCTempKey             smc_temp_keys[MM_MAX_SMC_TEMP_KEYS];
-    int                      smc_temp_key_count;
-    MMTempSmoother           p_hotspot_smooth;
-    MMTempSmoother           e_hotspot_smooth;
-    MMTempSmoother           gpu_hotspot_smooth;
-    MMTempSmoother           p_rep_smooth;
-
-    // IOReport Energy Model subscription (SoC power on desktop)
+    // IOReport Energy Model / CLPC subscription (SoC package total power fallback)
     void                                  *ioreport_lib;
     void                                  *ioreport_subscription;
     CFMutableDictionaryRef                 ioreport_subbed_channels;
@@ -214,9 +152,6 @@ struct MMSystemMonitor {
     MMIOReportChannelGetStringFunc         ioreport_channel_group;
     bool                                   ioreport_has_clpc;
     bool                                   ioreport_clpc_expected_missing;
-    // Channel kinds actually present in the subscribed dictionary,
-    // by source (index = mm_ioreport_channel_kind). Desired channels
-    // that the subscription dropped must not count as available.
     bool                                   ioreport_subscribed_clpc_saw[8];
     bool                                   ioreport_subscribed_energy_saw[8];
     int                                    ioreport_sample_failures;
@@ -236,20 +171,9 @@ bool mm_cfnumber_to_int64(CFTypeRef ref, int64_t *out);
 bool mm_copy_cfstring(CFTypeRef ref, char *out, size_t cap);
 bool mm_cfstring_equals(CFTypeRef ref, CFStringRef expected);
 
-// Thermal & AppleSMC (MonitorThermal.c)
-void mm_clear_temp_readings(MMSystemMonitor *m);
-void mm_clear_temp_smoothers(MMSystemMonitor *m);
-void mm_teardown_hid_temp_client(MMSystemMonitor *m);
-bool mm_sensor_setup_complete(MMSystemMonitor *m);
-bool mm_enumerate_hid_temp(MMSystemMonitor *m);
-void mm_update_temperature(MMSystemMonitor *m);
-bool mm_smc_read_key(io_connect_t conn, const char key_str[4], MMSMCKeyData *out_data);
-bool mm_smc_read_float(io_connect_t conn, const char key_str[4], double *out_val);
+// Power, AppleSMC (PSTR/PDTR) & IOReport (MonitorPower.c)
+bool mm_open_smc(MMSystemMonitor *m);
 void mm_close_smc(MMSystemMonitor *m);
-bool mm_setup_smc(MMSystemMonitor *m);
-void mm_update_fan(MMSystemMonitor *m);
-
-// Power & IOReport (MonitorPower.c)
 void mm_clear_soc_power(MMSystemMonitor *m);
 void mm_teardown_ioreport(MMSystemMonitor *m);
 bool mm_ensure_ioreport(MMSystemMonitor *m, double now_uptime);

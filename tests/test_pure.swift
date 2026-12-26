@@ -115,21 +115,6 @@ enum PureTests {
         check(memoryText(usedGB: 10.224, totalGB: 16, detail: true)
               == "10.22 / 16 GB", "detail memory two decimals")
         check(wattsText(3.24) == "3.2 W", "watts spaced")
-        // Other SoC: package remainder, tolerance-clamped, never
-        // invented when components exceed the package implausibly.
-        check(socOtherPowerW(packageW: 0.48, cpuW: 0.18, gpuW: 0.06,
-                             aneW: 0, dramW: 0.06)
-              .map { abs($0 - 0.18) < 0.0001 } == true,
-              "other SoC remainder")
-        check(socOtherPowerW(packageW: 0.30, cpuW: 0.18, gpuW: 0.06,
-                             aneW: 0, dramW: 0.08) == 0,
-              "other SoC tolerance clamps to zero")
-        check(socOtherPowerW(packageW: 0.20, cpuW: 0.18, gpuW: 0.06,
-                             aneW: 0, dramW: 0.06) == nil,
-              "other SoC implausible nil")
-        check(socOtherPowerW(packageW: .nan, cpuW: 0.18, gpuW: 0.06,
-                             aneW: 0, dramW: 0.06) == nil,
-              "other SoC NaN nil")
         check(powerHistoryVisibleLabel("History \u{00B7} System \u{00B7} ~5\u{2013}6 min")
               == "History \u{00B7} System",
               "history visible label drops span")
@@ -141,9 +126,9 @@ enum PureTests {
         check(thermalAccent(available: true, thermalRawValue: 0) == .neutral,
               "thermal nominal neutral")
         check(thermalAccent(available: true, thermalRawValue: 1) == .warn,
-              "thermal fair warn")
+              "thermal moderate warn")
         check(thermalAccent(available: true, thermalRawValue: 2) == .hot,
-              "thermal serious hot")
+              "thermal heavy hot")
         check(thermalAccent(available: true, thermalRawValue: 3) == .hot,
               "thermal critical hot")
         check(thermalAccent(available: false, thermalRawValue: 3)
@@ -151,103 +136,17 @@ enum PureTests {
         check(thermalAccent(available: true, thermalRawValue: 99) == .neutral,
               "thermal unknown neutral")
 
-        // Thermal middle-column text: short visible form fits the
-        // popover; spoken form spells out averaging window/source.
-        // Fallback/unavailable reasons visible, never tooltip-only.
-        check(hotspotThermalDetail(
-                available: true, sourceRawValue: 1, validCount: 14,
-                expectedCount: 14, averageSeconds: 10,
-                representativeAvailable: true,
-                representativeCelsius: 41.4, rawCelsius: 56.2,
-                fallbackText: "TCMz fallback",
-                lastText: "middle-tier median")
-              == ThermalDetailText(
-                    visible: "med 41° · now 56°",
-                    spoken: "10-second trailing average, "
-                        + "representative median 41°, "
-                        + "current raw maximum 56°"),
-              "thermal P detail")
-        check(hotspotThermalDetail(
-                available: true, sourceRawValue: 1, validCount: 9,
-                expectedCount: 9, averageSeconds: 5,
-                representativeAvailable: false,
-                representativeCelsius: 0, rawCelsius: 47,
-                fallbackText: "representative median",
-                lastText: "representative median")
-              == ThermalDetailText(
-                    visible: "med -- · now 47°",
-                    spoken: "5-second trailing average, "
-                        + "representative median unavailable, "
-                        + "current raw maximum 47°"),
-              "thermal GPU detail median unavailable")
-        check(hotspotThermalDetail(
-                available: true, sourceRawValue: 2, validCount: 1,
-                expectedCount: 1, averageSeconds: 10,
-                representativeAvailable: true,
-                representativeCelsius: 41, rawCelsius: 52,
-                fallbackText: "TCMz fallback",
-                lastText: "middle-tier median")
-              == ThermalDetailText(
-                    visible: "TCMz fallback",
-                    spoken: "10-second trailing average, TCMz fallback"),
-              "thermal hotspot fallback detail")
-        check(hotspotThermalDetail(
-                available: false, sourceRawValue: 0, validCount: 2,
-                expectedCount: 6, averageSeconds: 5,
-                representativeAvailable: false,
-                representativeCelsius: 0, rawCelsius: 0,
-                fallbackText: "middle-tier median",
-                lastText: "representative median")
-              == ThermalDetailText(
-                    visible: "Insufficient data",
-                    spoken: "unavailable; insufficient sensor data (2 of 6 sensors)"),
-              "thermal hotspot unavailable detail")
-        check(socThermalDetail(
-                available: true, sourceRawValue: 1, validCount: 14,
-                expectedCount: 14, pmu2Available: true,
-                pmu2SourceRawValue: 1, pmu2Celsius: 36.4)
-              == ThermalDetailText(visible: "PMU2 36°",
-                                   spoken: "PMU2 36°"),
-              "thermal SoC detail")
-        check(socThermalDetail(
-                available: true, sourceRawValue: 2, validCount: 17,
-                expectedCount: 17, pmu2Available: true,
-                pmu2SourceRawValue: 2, pmu2Celsius: 36)
-              == ThermalDetailText(
-                    visible: "TPD fallback · PMU2 36°",
-                    spoken: "SMC TPD median fallback, PMU2 36°, "
-                        + "SMC TRD median fallback"),
-              "thermal SoC fallback detail")
-        check(socThermalDetail(
-                available: false, sourceRawValue: 0, validCount: 0,
-                expectedCount: 14, pmu2Available: false,
-                pmu2SourceRawValue: 0, pmu2Celsius: 0)
-              == ThermalDetailText(
-                    visible: "Insufficient data",
-                    spoken: "unavailable; insufficient sensor data (0 of 14 sensors)"),
-              "thermal SoC unavailable detail")
-        check(ssdThermalDetail(available: true, sourceRawValue: 1,
-                               validCount: 5, expectedCount: 5)
-              == ThermalDetailText(
-                    visible: "NAND + TH",
-                    spoken: "median of NAND and SMC TH sensors"),
-              "thermal SSD detail")
-        check(ssdThermalDetail(available: true, sourceRawValue: 2,
-                               validCount: 1, expectedCount: 1)
-              == ThermalDetailText(visible: "TH0p fallback",
-                                   spoken: "TH0p fallback"),
-              "thermal SSD fallback detail")
-        check(ssdThermalDetail(available: true, sourceRawValue: 3,
-                               validCount: 1, expectedCount: 1)
-              == ThermalDetailText(visible: "NAND only fallback",
-                                   spoken: "NAND only fallback"),
-              "thermal SSD last detail")
-        check(ssdThermalDetail(available: false, sourceRawValue: 0,
-                               validCount: 1, expectedCount: 5)
-              == ThermalDetailText(
-                    visible: "Insufficient data",
-                    spoken: "unavailable; insufficient sensor data (1 of 5 sensors)"),
-              "thermal SSD unavailable detail")
+        // Apple Silicon thermal pressure descriptions.
+        check(thermalPressureDescription(0).contains("No thermal throttling"),
+              "thermal nominal description")
+        check(thermalPressureDescription(1).contains("Elevated"),
+              "thermal moderate description")
+        check(thermalPressureDescription(2).contains("Thermal throttling active"),
+              "thermal heavy description")
+        check(thermalPressureDescription(3).contains("Severe thermal throttling"),
+              "thermal critical description")
+        check(thermalPressureDescription(99).contains("unavailable"),
+              "thermal unknown description")
 
         // Cmd+[: Caps Lock/Function are not inputs, so they cannot
         // reject; Shift/Option/Control do.
@@ -405,26 +304,6 @@ enum PureTests {
               == "-- W · Serious",
               "overview power unavailable serious visible")
 
-        // Detailed menu-bar compact rates: 1024-based bands mirroring
-        // mm_format_rate, rounding-aware promotion, honest "--".
-        check(compactMenuBarRate(0) == "0B", "menu rate zero")
-        check(compactMenuBarRate(542) == "542B", "menu rate bytes")
-        check(compactMenuBarRate(1023.4) == "1023B", "menu rate max bytes")
-        check(compactMenuBarRate(1023.5) == "1K", "menu rate promotes to K")
-        check(compactMenuBarRate(340 * 1024) == "340K", "menu rate K")
-        check(compactMenuBarRate(1_048_576 * 0.95 - 1) == "973K",
-              "menu rate max K")
-        check(compactMenuBarRate(1_048_576) == "1.0M", "menu rate M")
-        check(compactMenuBarRate(45.2 * 1_048_576) == "45.2M",
-              "menu rate M decimal")
-        check(compactMenuBarRate(1_073_741_824 * 0.95 - 1) == "972.8M",
-              "menu rate max M")
-        check(compactMenuBarRate(1_073_741_824) == "1.0G", "menu rate G")
-        check(compactMenuBarRate(1.5 * 1_073_741_824) == "1.5G",
-              "menu rate G decimal")
-        check(compactMenuBarRate(-1) == "--", "menu rate negative")
-        check(compactMenuBarRate(.nan) == "--", "menu rate NaN")
-
         // Icon-only width: symbol width + 2 pt padding per side,
         // 26 pt fallback when the symbol width is unknown.
         check(iconOnlyMenuBarWidth(symbolWidth: 17.2) == 22,
@@ -440,85 +319,19 @@ enum PureTests {
         check(iconOnlyMenuBarWidth(symbolWidth: .nan) == 26,
               "icon width NaN fallback")
 
-        // Detailed 2-line menu bar values: honest "--" when unavailable.
-        check(detailedMenuBarValues(
-                cpuAvailable: true, cpuUsage: 6.4,
-                gpuAvailable: true, gpuUsage: 10.2,
-                memoryAvailable: true, memoryPercent: 64.1,
-                powerAvailable: true, powerSourceLabel: "System",
-                powerWatts: 3.54,
-                networkRateAvailable: true, netInBps: 1_258_291, netOutBps: 348_160,
-                diskIORateAvailable: true, diskReadBps: 12_288, diskWriteBps: 18_432)
-              == DetailedMenuBarValues(
-                    cpu: "6%", gpu: "10%", ram: "64%",
-                    powerLabel: "SYS", power: "3.5W",
-                    netDown: "1.2M", netUp: "340K",
-                    diskRead: "12K", diskWrite: "18K"),
-              "detailed menu bar all available")
-        check(detailedMenuBarValues(
-                cpuAvailable: false, cpuUsage: 0,
-                gpuAvailable: false, gpuUsage: 0,
-                memoryAvailable: false, memoryPercent: 0,
-                powerAvailable: false, powerSourceLabel: "Power",
-                powerWatts: 0,
-                networkRateAvailable: false, netInBps: 0, netOutBps: 0,
-                diskIORateAvailable: false, diskReadBps: 0, diskWriteBps: 0)
-              == DetailedMenuBarValues(
-                    cpu: "--", gpu: "--", ram: "--",
-                    powerLabel: "PWR", power: "--",
-                    netDown: "--", netUp: "--",
-                    diskRead: "--", diskWrite: "--"),
-              "detailed menu bar unavailable stays dashes")
-        // Extreme values still format to the widest strings the
-        // fixed columns were sized for; mixed availability keeps
-        // each column honest independently, and the power label
-        // follows the source (SYS/SOC, PWR when unavailable).
-        check(detailedMenuBarValues(
-                cpuAvailable: true, cpuUsage: 100,
-                gpuAvailable: true, gpuUsage: 99.6,
-                memoryAvailable: true, memoryPercent: 100,
-                powerAvailable: true, powerSourceLabel: "System",
-                powerWatts: 65.04,
-                networkRateAvailable: true,
-                netInBps: 1_073_741_824 * 0.95 - 1,
-                netOutBps: 1.5 * 1_073_741_824,
-                diskIORateAvailable: true,
-                diskReadBps: 1_073_741_824 * 0.95 - 1,
-                // 972.8 MiB exactly is the 0.95 GiB promotion
-                // threshold, so the widest M value is 1 below it.
-                diskWriteBps: 1_073_741_824 * 0.95 - 1)
-              == DetailedMenuBarValues(
-                    cpu: "100%", gpu: "100%", ram: "100%",
-                    powerLabel: "SYS", power: "65.0W",
-                    netDown: "972.8M", netUp: "1.5G",
-                    diskRead: "972.8M", diskWrite: "972.8M"),
-              "detailed menu bar extreme values")
-        check(detailedMenuBarValues(
-                cpuAvailable: true, cpuUsage: 0.4,
-                gpuAvailable: false, gpuUsage: 50,
-                memoryAvailable: true, memoryPercent: 99.6,
-                powerAvailable: true, powerSourceLabel: "SoC",
-                powerWatts: 0.04,
-                networkRateAvailable: false, netInBps: 5000, netOutBps: 5000,
-                diskIORateAvailable: true,
-                diskReadBps: -1, diskWriteBps: 0)
-              == DetailedMenuBarValues(
-                    cpu: "0%", gpu: "--", ram: "100%",
-                    powerLabel: "SOC", power: "0.0W",
-                    netDown: "--", netUp: "--",
-                    diskRead: "--", diskWrite: "0B"),
-              "detailed menu bar mixed availability, SoC label")
-        check(detailedMenuBarValues(
-                cpuAvailable: false, cpuUsage: 0,
-                gpuAvailable: false, gpuUsage: 0,
-                memoryAvailable: false, memoryPercent: 0,
-                powerAvailable: false, powerSourceLabel: "System",
-                powerWatts: 3.5,
-                networkRateAvailable: false, netInBps: 0, netOutBps: 0,
-                diskIORateAvailable: false, diskReadBps: 0, diskWriteBps: 0)
-              .powerLabel == "PWR",
-              "detailed menu bar unavailable power label stays PWR")
-        check(compactMenuBarRate(.infinity) == "--", "menu rate infinite")
+        // Minimal menu bar state (CPU % + thermal pressure raw state).
+        check(minimalMenuBarState(cpuAvailable: true, cpuUsage: 14.4, thermalRawValue: 0)
+              == MinimalMenuBarState(cpuText: "14%", thermalRawValue: 0),
+              "minimal menu bar nominal CPU")
+        check(minimalMenuBarState(cpuAvailable: true, cpuUsage: 99.6, thermalRawValue: 2)
+              == MinimalMenuBarState(cpuText: "100%", thermalRawValue: 2),
+              "minimal menu bar 100% heavy thermal")
+        check(minimalMenuBarState(cpuAvailable: false, cpuUsage: 50.0, thermalRawValue: 1)
+              == MinimalMenuBarState(cpuText: "--%", thermalRawValue: 1),
+              "minimal menu bar unavailable CPU stays dashes")
+        check(minimalMenuBarState(cpuAvailable: true, cpuUsage: .nan, thermalRawValue: 3)
+              == MinimalMenuBarState(cpuText: "--%", thermalRawValue: 3),
+              "minimal menu bar NaN CPU stays dashes")
 
         // Tuple conversion bounds and C-string handling.
         let doubles: (Double, Double, Double) = (1, 2, 3)
