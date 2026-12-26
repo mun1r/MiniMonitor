@@ -6,18 +6,27 @@ enum DetailPage: Equatable {
     case overview
     case cpu
     case memory
+    case memoryProcesses
     case network
     case disk
     case power
 
     var title: String {
         switch self {
-        case .overview: return "MiniMonitor"
-        case .cpu:      return "CPU"
-        case .memory:   return "Memory"
-        case .network:  return "Network"
-        case .disk:     return "Storage"
-        case .power:    return "Thermal & Power"
+        case .overview:        return "MiniMonitor"
+        case .cpu:             return "CPU"
+        case .memory:          return "Memory"
+        case .memoryProcesses: return "Memory Processes"
+        case .network:         return "Network"
+        case .disk:            return "Storage"
+        case .power:           return "Thermal & Power"
+        }
+    }
+
+    var parentPage: DetailPage {
+        switch self {
+        case .memoryProcesses: return .memory
+        default:               return .overview
         }
     }
 }
@@ -97,4 +106,12 @@ func makeKeyValueRow(key: String, value: String, width: CGFloat)
     valLabel.alignment = .right
     let row = makeRow([keyLabel, NSView(), valLabel], width: width)
     return (row, valLabel)
+}
+
+func makeChevron() -> NSTextField {
+    let chevron = makeLabel("›", font: .systemFont(ofSize: 13, weight: .semibold), color: Theme.secondaryText)
+    chevron.alignment = .right
+    chevron.constrain(width: 8)
+    chevron.setContentHuggingPriority(.required, for: .horizontal)
+    return chevron
 }

@@ -229,6 +229,21 @@ int main(void) {
     assert(snap.powerHistoryCount == 0);
     assert(snap.powerHistorySource == MM_POWER_SOURCE_NONE);
 
+    // On-demand top memory processes sampler (physical footprint).
+    mm_monitor_sample_memory_processes(m, true, &snap);
+    assert_snapshot_invariants(&snap);
+    assert(snap.topMemProcessCount >= 0 &&
+           snap.topMemProcessCount <= MM_MAX_TOP_MEM_PROCESSES);
+    if (!snap.topMemProcessesAvailable) assert(snap.topMemProcessCount == 0);
+    if (snap.topMemProcessesAvailable) {
+        for (int i = 0; i < snap.topMemProcessCount; i++) {
+            assert(snap.topMemProcesses[i].pid > 0);
+            assert_nul_terminated(snap.topMemProcesses[i].name,
+                                  sizeof(snap.topMemProcesses[i].name));
+            assert(snap.topMemProcesses[i].footprintBytes > 0);
+        }
+    }
+
     mm_monitor_destroy(m);
 
     printf("macOS C sampler smoke test passed.\n");

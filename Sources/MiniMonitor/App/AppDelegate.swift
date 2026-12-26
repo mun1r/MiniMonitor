@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private let includeCPUDetail = AtomicFlag()
+    private let includeMemoryProcesses = AtomicFlag()
     private var samplerCPUDetailRevision: UInt64? // sampler queue only
     static let alertsEnabledKey = "alertsEnabled"
 
@@ -246,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         lastClosedPage = .overview
         lastClosedAt = nil
         suppressRestoreOnClose = isPopoverOpen
+        includeMemoryProcesses.value = false
         popoverSession += 1
         // A speed test must not saturate the link across sleep or
         // present a pre-sleep run as fresh after wake.
@@ -426,6 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             let selection = self.includeCPUDetail.state
             self.syncCPUDetail(monitor, selection: selection, fullMode: fullMode)
             let diskDetailAtSample = fullMode && self.includeDiskDetail.value
+            let memProcessesAtSample = fullMode && self.includeMemoryProcesses.value
             var refresh = MMStatusRefresh()
             if fullMode {
                 self.sampleWiFi()
@@ -446,6 +449,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 smartFresh = mm_monitor_sample_smart(monitor, &snap)
             } else {
                 smartFresh = false
+            }
+            if memProcessesAtSample {
+                mm_monitor_sample_memory_processes(monitor, false, &snap)
             }
             let snapshot = snap
             let networkFresh = refresh.networkAttempted
@@ -878,6 +884,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         guard let button = statusItem.button else { return }
 
         includeDiskDetail.value = false
+        includeMemoryProcesses.value = false
         setCPUDetailVisible(false)
         popoverSession += 1
         let session = popoverSession
@@ -894,27 +901,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
+            self.includeMemoryProcesses.value = (page == .memoryProcesses)
             self.setCPUDetailVisible(page == .cpu)
-            guard self.isPopoverOpen, page == .disk else { return }
-            let flag = self.includeDiskDetail
-            self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
-                guard flag.value else { return nil }
-                var snap = MMMonitorSnapshot()
-                let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
-                return (snap, smartFresh)
-            }, onRefresh: { [weak self] snapshot, smartFresh in
-                // Off-cadence page refreshes must not advance thermal,
-                // memory, network or capacity debounce. SMART has no
-                // sustained counter, so deliver its actual observation.
-                guard let self, self.alertsEnabled, smartFresh, snapshot.hasSmart,
-                      !self.isSleeping else { return }
-                let smart = AlertSmartState(statusOK: snapshot.smartStatusOK,
-                                            mediaErrors: snapshot.smartMediaErrors)
-                if let event = self.alertEngine.evaluateSmart(
-                    smart, now: ProcessInfo.processInfo.systemUptime) {
-                    self.postAlertNotification(event)
-                }
-            })
+            guard self.isPopoverOpen else { return }
+            if page == .disk {
+                let flag = self.includeDiskDetail
+                self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
+                    guard flag.value else { return nil }
+                    var snap = MMMonitorSnapshot()
+                    let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
+                    return (snap, smartFresh)
+                }, onRefresh: { [weak self] snapshot, smartFresh in
+                    // Off-cadence page refreshes must not advance thermal,
+                    // memory, network or capacity debounce. SMART has no
+                    // sustained counter, so deliver its actual observation.
+                    guard let self, self.alertsEnabled, smartFresh, snapshot.hasSmart,
+                          !self.isSleeping else { return }
+                    let smart = AlertSmartState(statusOK: snapshot.smartStatusOK,
+                                                mediaErrors: snapshot.smartMediaErrors)
+                    if let event = self.alertEngine.evaluateSmart(
+                        smart, now: ProcessInfo.processInfo.systemUptime) {
+                        self.postAlertNotification(event)
+                    }
+                })
+            } else if page == .memoryProcesses {
+                let flag = self.includeMemoryProcesses
+                self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
+                    guard flag.value else { return nil }
+                    var snap = MMMonitorSnapshot()
+                    mm_monitor_sample_memory_processes(monitor, true, &snap)
+                    return (snap, false)
+                }, onRefresh: { _, _ in })
+            }
         }
 
         dashboard = viewController
@@ -998,6 +1016,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         // stale Running state).
         NetworkDetailView.cancelActiveSpeedTest()
         includeDiskDetail.value = false
+        includeMemoryProcesses.value = false
         setCPUDetailVisible(false)
         cancelWarmups()
         stopEventMonitors()
