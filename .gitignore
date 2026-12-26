@@ -6,3 +6,7 @@ MiniMonitor.app/Contents/_CodeSignature/
 *.zip
 .MiniMonitor-build.*/
 .MiniMonitor-build.lock/
+
+# Manual benchmark outputs and Python bytecode
+mm-benchmark-*/
+__pycache__/
