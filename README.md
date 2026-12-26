@@ -28,7 +28,7 @@ The right-click menu displays `MiniMonitor <version> (<build>) · <commit>` so t
 
 ## Optional M4 A/B benchmark
 
-Quit MiniMonitor and run the standalone benchmark from the repository root
+Quit MiniMonitor and close other GPU/SMART monitoring tools, then run the standalone benchmark from the repository root
 with Python 3.9+ and the macOS 27 Xcode/CLT toolchain:
 
 ```sh
@@ -41,8 +41,8 @@ The defaults compare pre-optimization `5d92e09` with merged PR #44
 (`4876070`), using disposable detached worktrees and alternating A/B order.
 Use `--before` / `--after` to select other revisions. No installation or
 sudo is needed; keep the Mac awake and background load comparable. The
-default is two paired 60 s runs per Compact/Detailed mode plus a 120 s
-paired sensor phase (roughly 13 minutes excluding builds).
+default is two paired 60 s resource runs per Compact/Detailed mode plus
+an isolated 120 s sensor window per version (roughly 15–17 minutes excluding builds).
 
 ```sh
 python3 tests/benchmark_minimonitor_m4.py --seconds 120 --rounds 2 \
@@ -50,6 +50,25 @@ python3 tests/benchmark_minimonitor_m4.py --seconds 120 --rounds 2 \
 ```
 
 ### High-load sensor and UI checks
+
+Sensor versions now run in distinct windows, not simultaneously. Each owns
+its sampler and workload, warms up, measures, then exits before cooldown
+and the next version. With two sensor rounds the order is AB then BA.
+There is no extra read of the GPU driver utilization counter, and SMART
+results count fresh attempts only. This avoids contention within the benchmark.
+
+For targeted GPU and SMART validation without repeating the CPU/mixed tests:
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --sensor-only \
+  --sensor-phases gpu-load --sensor-rounds 2 --sensor-seconds 130 \
+  --warmup 20 --cooldown 15 --gpu-load
+```
+
+This uses four isolated windows (about 11 minutes plus builds); SMART's
+60-second attempt cadence is preserved. Include `idle,gpu-load` in
+`--sensor-phases` for an additional idle comparison. The Metal workload
+verifies actual GPU command execution, not a separate utilization sensor.
 
 Run the four sensor phases (idle, CPU-only, native Metal GPU-only, mixed) on
 a Mac mini M4. Eight CPU workers leave some scheduling headroom on the
@@ -60,6 +79,15 @@ benchmarks, disk filling, or deliberate thermal/memory-pressure triggers.
 ```sh
 python3 tests/benchmark_minimonitor_m4.py --sensor-only \
   --sensor-seconds 180 --warmup 30 --cooldown 20 --load-workers 8 --gpu-load
+```
+
+`--sensor-seconds` applies per version and phase. One sensor round is the
+default; use `--sensor-rounds 2` for AB/BA. Four phases now take about 31
+minutes plus builds with one round.
+
+```sh
+# See the precise options
+python3 tests/benchmark_minimonitor_m4.py --help
 ```
 
 For interactive popover and alerts resource measurements under combined
@@ -86,14 +114,16 @@ watchdog. See `--help` for options.
 
 Results go into a timestamped `mm-benchmark-*/` directory (gitignored):
 `report.md`, `resource_comparison.csv` (CPU, RSS and physical footprint),
-`sensor_comparison.csv` (fresh time-paired sensor differences, availability,
-MAE/RMSE/P95), `os_reference_errors.csv` (separate OS CPU/memory/GPU reads),
+`sensor_comparison.csv` (isolated before/after distributions, availability,
+zeros and median differences), `sensor_session_summary.csv` (per-window
+statistics), `sensor_diagnostics.csv` (schedule quality and SMART attempts),
+`os_reference_errors.csv` (independent CPU/memory read MAE/RMSE/P95),
 `load_summary.csv` (observed CPU/GPU levels), `gpu_workload_windows.csv`
 (Metal GPU-command duty), `resource_runs.csv` (UI confirmations,
 notifications and observed host CPU), raw samples, build logs and metadata.
-The driver GPU counter and before/after hardware sensor differences test
-agreement, not absolute calibration; Metal command time is not device
-utilization. Sensor probes are separate from the actual UI process; UI
+The before/after sensor windows are not simultaneous: median differences
+are descriptive agreement checks, not pointwise MAE or absolute calibration.
+Metal command time is not device utilization. Sensor probes are separate from the actual UI process; UI
 observations are manual. Actual hardware benchmarking is manual; CI runs
 the synthetic Python tests and compiles/links the native helpers, but does not
 start the GPU workload, sensor probes or UI benchmark.
