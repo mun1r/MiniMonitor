@@ -4,7 +4,7 @@ Lightweight macOS menu bar system monitor built for a **Mac mini M4** (`arm64`, 
 
 ## Features
 
-- **Minimalist Menu Bar:** Shows **CPU %** alongside a color-coded **Apple Silicon Thermal Pressure** dot (green Nominal, yellow Moderate, orange Heavy, red Critical) by default. Right-click to switch to **Icon-Only Menu Bar**, toggle **Alerts**, or enable **Launch at Login**.
+- **Icon-Only Menu Bar:** Displays a compact icon tinted dynamically by **Apple Silicon Thermal Pressure** (green Nominal, yellow Moderate, orange Heavy, red Critical), with no menu-bar style toggle in the right-click menu. Right-click to toggle **Alerts** or enable **Launch at Login**.
 - **Compact Overview:** Single-glance popover covering CPU, Memory, Network throughput, Storage, and Thermal Pressure + Total Power. Click any section to drill down; reopening within 30 seconds restores the last detail page.
 - **System:** CPU usage and 2-minute chart, **per-core CPU utilization bars**, **load average (1m/5m/15m)**, **top CPU processes**, full memory breakdown (App/Wired/Compressed/Cached files/Swap + pressure badge), and uptime.
 - **Thermal & Power:** Apple Silicon **Thermal Pressure** (`Nominal` → `Moderate` → `Heavy` → `Critical`) with throttling explanation, plus total power draw (System/SoC), power history chart, and adapter power — without reverse-engineered °C temperature estimates, GPU, fan RPM, or per-rail breakdowns.

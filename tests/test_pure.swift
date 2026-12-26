@@ -319,19 +319,19 @@ enum PureTests {
         check(iconOnlyMenuBarWidth(symbolWidth: .nan) == 26,
               "icon width NaN fallback")
 
-        // Minimal menu bar state (CPU % + thermal pressure raw state).
-        check(minimalMenuBarState(cpuAvailable: true, cpuUsage: 14.4, thermalRawValue: 0)
-              == MinimalMenuBarState(cpuText: "14%", thermalRawValue: 0),
-              "minimal menu bar nominal CPU")
-        check(minimalMenuBarState(cpuAvailable: true, cpuUsage: 99.6, thermalRawValue: 2)
-              == MinimalMenuBarState(cpuText: "100%", thermalRawValue: 2),
-              "minimal menu bar 100% heavy thermal")
-        check(minimalMenuBarState(cpuAvailable: false, cpuUsage: 50.0, thermalRawValue: 1)
-              == MinimalMenuBarState(cpuText: "--%", thermalRawValue: 1),
-              "minimal menu bar unavailable CPU stays dashes")
-        check(minimalMenuBarState(cpuAvailable: true, cpuUsage: .nan, thermalRawValue: 3)
-              == MinimalMenuBarState(cpuText: "--%", thermalRawValue: 3),
-              "minimal menu bar NaN CPU stays dashes")
+        // Thermal icon level mapping from ProcessInfo.ThermalState raw values.
+        check(thermalIconLevel(rawValue: 0) == .nominal,
+              "thermal icon level nominal")
+        check(thermalIconLevel(rawValue: 1) == .moderate,
+              "thermal icon level moderate")
+        check(thermalIconLevel(rawValue: 2) == .heavy,
+              "thermal icon level heavy")
+        check(thermalIconLevel(rawValue: 3) == .critical,
+              "thermal icon level critical")
+        check(thermalIconLevel(rawValue: -1) == .unknown,
+              "thermal icon level negative unknown")
+        check(thermalIconLevel(rawValue: 99) == .unknown,
+              "thermal icon level out-of-range unknown")
 
         // Tuple conversion bounds and C-string handling.
         let doubles: (Double, Double, Double) = (1, 2, 3)

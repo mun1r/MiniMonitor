@@ -30,14 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var isPopoverOpen = false
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
-    private static let iconOnlyMenuBarKey = "iconOnlyMenuBar"
     private static let alertsEnabledKey = "alertsEnabled"
-    private static let minimalMenuBarImageWidth: CGFloat = 54
-    private static let minimalMenuBarWidth: CGFloat = 60
 
-    private var iconOnlyMenuBar = false
     private var iconOnlyImage: NSImage?
-    private var lastMinimalState: MinimalMenuBarState?
+    private var lastIconThermalRawValue: Int?
     // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
     // are main-thread only; the sampler queue reads the atomic flag
     // to decide whether a background tick also refreshes the
@@ -75,7 +71,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     override init() {
         super.init()
-        iconOnlyMenuBar = UserDefaults.standard.bool(forKey: Self.iconOnlyMenuBarKey)
         alertsEnabled = UserDefaults.standard.bool(forKey: Self.alertsEnabledKey)
         alertsSamplingFlag.value = alertsEnabled
     }
@@ -128,6 +123,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             self,
             selector: #selector(accessibilityDisplayOptionsDidChange(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(thermalStateDidChange(_:)),
+            name: ProcessInfo.thermalStateDidChangeNotification,
             object: nil)
 
         let launchSession = popoverSession
@@ -205,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         stopTimer()
         stopEventMonitor()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
     }
 
     // MARK: Sleep / wake
@@ -456,72 +457,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     // MARK: Menu bar
 
-    private static let minimalPlaceholder = MinimalMenuBarState(
-        cpuText: "--%", thermalRawValue: 0)
-
-    /// Applies the fixed status-item width and image for the current
-    /// mode: minimalist CPU % + thermal pressure dot (default) or icon-only.
+    /// Applies the fixed status-item width and thermal-tinted icon-only
+    /// image (falling back to "MM" text if the SF Symbol fails to load).
     private func applyMenuBarMode() {
         guard let button = statusItem.button else { return }
-        if iconOnlyMenuBar {
-            statusItem.length = CGFloat(iconOnlyMenuBarWidth(
-                symbolWidth: iconOnlyImage.map { Double($0.size.width) }))
-            if let iconOnlyImage {
-                button.title = ""
-                button.imagePosition = .imageOnly
-                button.image = iconOnlyImage
-            } else {
-                button.image = nil
-                button.imagePosition = .noImage
-                button.title = "MM"
-            }
-        } else {
+        statusItem.length = CGFloat(iconOnlyMenuBarWidth(
+            symbolWidth: iconOnlyImage.map { Double($0.size.width) }))
+        if iconOnlyImage != nil {
             button.title = ""
             button.imagePosition = .imageOnly
-            statusItem.length = Self.minimalMenuBarWidth
-            button.image = renderMinimalMenuBarImage(
-                lastMinimalState ?? Self.minimalPlaceholder)
+            updateThermalIcon(force: true)
+        } else {
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = "MM"
         }
     }
 
     @objc private func accessibilityDisplayOptionsDidChange(
         _ notification: Notification) {
-        guard !iconOnlyMenuBar, let button = statusItem.button else { return }
-        button.image = renderMinimalMenuBarImage(
-            lastMinimalState ?? Self.minimalPlaceholder)
+        updateThermalIcon(force: true)
     }
 
-    /// Minimalist menu-bar item: a small colored Thermal Pressure dot
-    /// (green/yellow/orange/red) beside the CPU percentage in monospaced
-    /// digits. Non-template drawing handler resolves `NSColor.labelColor`
-    /// dynamically for Dark/Light menu bar appearance while preserving
-    /// the thermal dot's semantic color.
-    private func renderMinimalMenuBarImage(_ state: MinimalMenuBarState) -> NSImage {
-        let size = NSSize(width: Self.minimalMenuBarImageWidth, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            let dotDiameter: CGFloat = 6.5
-            let dotRect = NSRect(
-                x: 2,
-                y: (size.height - dotDiameter) * 0.5,
-                width: dotDiameter,
-                height: dotDiameter)
-            Theme.thermalIndicatorColor(rawValue: state.thermalRawValue).setFill()
-            NSBezierPath(ovalIn: dotRect).fill()
+    @objc private func thermalStateDidChange(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.updateThermalIcon()
+            if let latest = self.latestSnapshot {
+                self.updateMenuBar(with: latest)
+            }
+        }
+    }
 
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: NSColor.labelColor,
-            ]
-            let text = state.cpuText as NSString
-            let textSize = text.size(withAttributes: attrs)
-            let textX = size.width - textSize.width - 2
-            let textY = (size.height - textSize.height) * 0.5 - 0.5
-            text.draw(at: NSPoint(x: max(dotRect.maxX + 4, textX), y: textY),
-                      withAttributes: attrs)
+    /// Renders the menu-bar icon tinted with the semantic color for the
+    /// given Apple Silicon Thermal Pressure raw value.
+    private func renderThermalIconImage(thermalRawValue: Int) -> NSImage? {
+        guard let base = iconOnlyImage else { return nil }
+        let image = NSImage(size: base.size, flipped: false) { rect in
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            Theme.thermalIndicatorColor(rawValue: thermalRawValue).setFill()
+            rect.fill(using: .sourceAtop)
             return true
         }
         image.isTemplate = false
         return image
+    }
+
+    private func updateThermalIcon(force: Bool = false) {
+        let rawValue = ProcessInfo.processInfo.thermalState.rawValue
+        if !force && lastIconThermalRawValue == rawValue {
+            return
+        }
+        lastIconThermalRawValue = rawValue
+        guard let button = statusItem.button else { return }
+        if let image = renderThermalIconImage(thermalRawValue: rawValue) {
+            button.image = image
+        } else {
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = "MM"
+        }
     }
 
     private func updateMenuBar(with snapshot: MMMonitorSnapshot) {
@@ -542,14 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             statusItem.button?.setAccessibilityValue(accessibilityValue)
         }
 
-        guard !iconOnlyMenuBar else { return }
-        let state = minimalMenuBarState(
-            cpuAvailable: snapshot.cpuAvailable,
-            cpuUsage: snapshot.cpuUsage,
-            thermalRawValue: thermalState.rawValue)
-        guard state != lastMinimalState else { return }
-        lastMinimalState = state
-        statusItem.button?.image = renderMinimalMenuBarImage(state)
+        updateThermalIcon()
     }
 
     // MARK: Actions
@@ -570,9 +558,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let menu = NSMenu()
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                          action: #selector(togglePopover(_:)), keyEquivalent: "")
-        let modeItem = menu.addItem(withTitle: "Icon-Only Menu Bar",
-                                    action: #selector(toggleMenuBarStyle), keyEquivalent: "")
-        modeItem.state = iconOnlyMenuBar ? .on : .off
         let alertsItem = menu.addItem(withTitle: "Alerts",
                                       action: #selector(toggleAlerts),
                                       keyEquivalent: "")
@@ -601,16 +586,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         menu.popUp(positioning: nil,
                    at: NSPoint(x: 0, y: button.bounds.height + 4),
                    in: button)
-    }
-
-    @objc private func toggleMenuBarStyle() {
-        iconOnlyMenuBar.toggle()
-        UserDefaults.standard.set(iconOnlyMenuBar, forKey: Self.iconOnlyMenuBarKey)
-        lastMinimalState = nil
-        applyMenuBarMode()
-        if let latestSnapshot = latestSnapshot {
-            updateMenuBar(with: latestSnapshot)
-        }
     }
 
     // MARK: Opt-in alerts
