@@ -6,7 +6,9 @@ Run from a GUI Terminal, with MiniMonitor quit:
 
 Uses temporary detached git worktrees. No sudo, installs, script-written
 preferences, checkout of your current branch, or killing other applications.
-Alerts mode requires pre-authorized notifications and verifies in-process state automatically.
+Alerts mode checks notification permission in a separate preflight process.
+In a GUI Terminal it may request OS consent before starting a fresh measured app.
+The measured app verifies authorization and in-process state automatically.
 Synthetic checks exercise each revision without touching hardware or sending notifications.
 Resource and isolated sensor phases are separate. Optional CPU and Metal GPU
 workloads run only during bounded warm-up/measurement windows. Stop with
@@ -621,14 +623,19 @@ class Workload:
         self.close()
 
 
-def alert_environment(token=None, delivery=False):
+def alert_environment(token=None, delivery=False, request_permission=False):
+    if delivery and request_permission:
+        raise ValueError("A permission preflight cannot also test delivery.")
     env = dict(os.environ)
     env.pop("MM_ALERT_BENCH_TOKEN", None)
     env.pop("MM_ALERT_BENCH_DELIVERY", None)
+    env.pop("MM_ALERT_BENCH_REQUEST_PERMISSION", None)
     if token:
         env["MM_ALERT_BENCH_TOKEN"] = token
         if delivery:
             env["MM_ALERT_BENCH_DELIVERY"] = "1"
+        if request_permission:
+            env["MM_ALERT_BENCH_REQUEST_PERMISSION"] = "1"
     return env
 
 
@@ -642,8 +649,33 @@ def app_launch_args(tree, mode):
     return args + ["-alertsEnabled", "YES" if mode == "alerts" else "NO"]
 
 
+def authorization_preflight(tree, out, tag):
+    """Obtain consent for the exact signed build, without alerts or workload.
+
+    Start a separate process even if already authorized, giving both
+    revisions the same launch protocol. Its PID/evidence and CPU time
+    cannot enter measured results. Stop only the process we own.
+    """
+    ensure_quit()
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    token = uuid.uuid4().hex
+    log_path = out / (tag + "-authorization.log")
+    print(f"  [PERMISSION] {tag}: checking notification authorization before warm-up.", flush=True)
+    proc = None
+    with log_path.open("w") as log:
+        try:
+            proc = subprocess.Popen(app_launch_args(tree, "compact"),
+                                    stdout=log, stderr=subprocess.STDOUT,
+                                    env=alert_environment(token, request_permission=interactive))
+            alerts.wait_authorization(log_path, token, proc, interactive)
+        finally:
+            stop(proc)
+    print("  [PERMISSION] Authorized. Starting a fresh app process.", flush=True)
+
+
 def delivery_smoke(version, tree, out):
     """One clearly labelled real delivery test, outside any resource measurement."""
+    authorization_preflight(tree, out, f"alerts-delivery-{version}")
     ensure_quit()
     token = uuid.uuid4().hex
     log_path = out / f"alerts-delivery-{version}.log"
@@ -709,6 +741,9 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
     page = resource_page(mode, detail_source)
     tag = f"{profile}-{mode}-r{round_no}-{version}"
     seconds = args.alerts_seconds if mode == "alerts" and args.alerts_seconds else args.seconds
+    if mode == "alerts":
+        authorization_preflight(tree, out, tag)
+        ensure_quit()
     print(f"\n[RESOURCE] {tag} | warm-up {args.warmup}s + measure {seconds}s", flush=True)
     workload = Workload(profile, helper.parent, out, tag, args)
     rows = []
@@ -1216,6 +1251,68 @@ def report(out, meta, runs, rows, alert_checks=(), delivery_checks=()):
 
 def self_test():
     alerts.self_test()
+    permission_key = "MM_ALERT_BENCH_REQUEST_PERMISSION"
+    old_permission = os.environ.get(permission_key)
+    try:
+        # Never inherit an opt-in from the caller into a measured app.
+        os.environ[permission_key] = "1"
+        assert permission_key not in alert_environment("measured")
+        assert permission_key not in alert_environment("delivery", delivery=True)
+        assert permission_key not in alert_environment()
+        assert alert_environment("preflight", request_permission=True)[permission_key] == "1"
+        assert "-alertsEnabled" in app_launch_args(pathlib.Path("."), "compact")
+        assert app_launch_args(pathlib.Path("."), "compact")[-1] == "NO"
+        try:
+            alert_environment("invalid", delivery=True, request_permission=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a delivery process must never request permission")
+    finally:
+        if old_permission is None:
+            os.environ.pop(permission_key, None)
+        else:
+            os.environ[permission_key] = old_permission
+    # The authorization process must always be stopped, on both
+    # success and failure, before any measured app/workload starts.
+    from unittest import mock
+    with tempfile.TemporaryDirectory() as temp:
+        tree = out = pathlib.Path(temp)
+        for interactive in (True, False):
+            process = mock.Mock(pid=123)
+            with mock.patch.dict(globals(), {"ensure_quit": mock.Mock(),
+                    "stop": mock.Mock()}), \
+                 mock.patch.object(sys.stdin, "isatty", return_value=interactive), \
+                 mock.patch.object(sys.stdout, "isatty", return_value=interactive), \
+                 mock.patch.object(subprocess, "Popen", return_value=process) as launch, \
+                 mock.patch.object(alerts, "wait_authorization") as wait, \
+                 mock.patch("builtins.print"):
+                authorization_preflight(tree, out, "success")
+                assert launch.call_args.args[0][-2:] == ["-alertsEnabled", "NO"]
+                assert (permission_key in launch.call_args.kwargs["env"]) == interactive
+                wait.assert_called_once()
+                stop.assert_called_once_with(process)
+                stop.reset_mock()
+                wait.side_effect = RuntimeError("permission denied")
+                try:
+                    authorization_preflight(tree, out, "failure")
+                except RuntimeError as exc:
+                    assert str(exc) == "permission denied"
+                else:
+                    raise AssertionError("denial must abort preflight")
+                stop.assert_called_once_with(process)
+        with mock.patch.dict(globals(), {"ensure_quit": mock.Mock(),
+                "authorization_preflight": mock.Mock(side_effect=RuntimeError("permission denied")),
+                "Workload": mock.Mock()}), mock.patch.object(subprocess, "Popen") as launch:
+            args = argparse.Namespace(seconds=60, alerts_seconds=360)
+            try:
+                app_run("before", "alerts", 1, tree, tree / "helper", out, args)
+            except RuntimeError as exc:
+                assert str(exc) == "permission denied"
+            else:
+                raise AssertionError("unauthorized run must stop before measuring")
+            Workload.assert_not_called()
+            launch.assert_not_called()
     assert percentile([1, 3], .95) == 2.9
     assert errors([-2, 2])["mae"] == 2 and errors([-2, 2])["bias"] == 0
     assert errors([])["n"] == 0 and errors([])["mae"] is None
@@ -1269,7 +1366,6 @@ def self_test():
     # Probe while the previous one is live fails the test; test AB/BA and cleanup
     # on error without launching real hardware work.
     from types import SimpleNamespace
-    from unittest import mock
     events = []
     class FakeClock:
         now = 0.0
@@ -1620,7 +1716,7 @@ def main():
     alert_checks, delivery_checks = [], []
     instrument_alerts = not args.sensor_only and "alerts" in args.modes
     if instrument_alerts:
-        meta["alerts_method"] = "benchmark-overlay-automatic-v1"
+        meta["alerts_method"] = "benchmark-overlay-automatic-v2-interactive-preflight"
         (out/"metadata.json").write_text(json.dumps(meta,indent=2)+"\n")
     # No current checkout modification. Only the script-owned worktrees are removed.
     with tempfile.TemporaryDirectory(prefix="minimonitor-ab-") as directory:
