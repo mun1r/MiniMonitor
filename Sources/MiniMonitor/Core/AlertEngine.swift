@@ -26,6 +26,43 @@ import Foundation
 //   stale values. Unknown thermal/memory readings reset the
 //   consecutive count without re-arming an episode.
 
+// Captured on the serial sampler queue, never reconstructed during UI delivery.
+struct AlertCapture {
+    let revision: UInt64
+    let sampledAt: Double
+    let thermalRawValue: Int
+}
+
+struct AlertFreshnessGate {
+    enum Decision: Equatable { case reject, accept, acceptAfterGap }
+    // Allow normal 2 s timer leeway and one missed tick, but not a backlog.
+    static let maximumAge = 6.5
+    private var lastAcceptedAt: Double?
+    private var lastRegularAt: Double?
+
+    init() {}
+
+    mutating func reset() { self = AlertFreshnessGate() }
+
+    mutating func accept(_ capture: AlertCapture?, revision: UInt64,
+                         now: Double, regular: Bool) -> Decision {
+        guard let capture, capture.revision == revision,
+              capture.sampledAt.isFinite, now.isFinite,
+              capture.sampledAt >= 0, capture.sampledAt <= now,
+              now - capture.sampledAt <= Self.maximumAge,
+              lastAcceptedAt.map({ capture.sampledAt > $0 }) ?? true
+        else { return .reject }
+
+        lastAcceptedAt = capture.sampledAt
+        guard regular else { return .accept }
+        let gap = lastRegularAt.map {
+            capture.sampledAt - $0 > Self.maximumAge
+        } ?? false
+        lastRegularAt = capture.sampledAt
+        return gap ? .acceptAfterGap : .accept
+    }
+}
+
 enum AlertCategory: String, Equatable {
     case thermal
     case memoryPressure
