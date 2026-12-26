@@ -21,6 +21,9 @@ SKELETON_ICON="$APP_DIR/Contents/Resources/AppIcon.icns"
 SWIFT_SOURCES=(
     Sources/MiniMonitor/App/AppDelegate.swift
     Sources/MiniMonitor/App/AppDelegate+Actions.swift
+    Sources/MiniMonitor/App/AppDelegate+MenuBarIcon.swift
+    Sources/MiniMonitor/App/AppDelegate+Popover.swift
+    Sources/MiniMonitor/App/AppDelegate+Sampling.swift
     Sources/MiniMonitor/App/LoginItem.swift
     Sources/MiniMonitor/App/main.swift
     Sources/MiniMonitor/Core/AlertEngine.swift
