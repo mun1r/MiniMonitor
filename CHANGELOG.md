@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Refactor only, no behavior change: split `AppDelegate.swift` into
+  cohesive extension files (`AppDelegate+Sampling.swift`,
+  `AppDelegate+Popover.swift`, and `AppDelegate+MenuBarIcon.swift`),
+  keeping stored properties and lifecycle/sleep-wake in `AppDelegate.swift`,
+  and update `build.sh`, `tests/benchmark_alerts.py`, and `REWRITE.md`.
 - Ignore activating clicks targeting the popover window itself in the
   global outside-click monitor (matching `event.windowNumber` against
   the popover window number) so clicking inside an open popover does

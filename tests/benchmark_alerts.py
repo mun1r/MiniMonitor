@@ -114,10 +114,9 @@ SWIFT_MEMBERS = r'''
 def instrument(sources):
     """Fail closed on an unsupported historical AppDelegate layout.
 
-    `sources` maps filename -> text; anchors may live in
-    AppDelegate.swift or, after the monolith split,
-    AppDelegate+Actions.swift. Each anchor must occur exactly once
-    across all files.
+    `sources` maps filename -> text; anchors may live across
+    AppDelegate.swift and its AppDelegate+*.swift extension files.
+    Each anchor must occur exactly once across all files.
     """
     def replace(old, new):
         hits = [name for name, text in sources.items() if text.count(old)]
@@ -188,6 +187,15 @@ def install_overlay(tree):
         "AppDelegate+Actions.swift": (
             "Sources/MiniMonitor/App/AppDelegate+Actions.swift",
             "AppDelegate+Actions.swift",
+        ),
+        "AppDelegate+MenuBarIcon.swift": (
+            "Sources/MiniMonitor/App/AppDelegate+MenuBarIcon.swift",
+        ),
+        "AppDelegate+Popover.swift": (
+            "Sources/MiniMonitor/App/AppDelegate+Popover.swift",
+        ),
+        "AppDelegate+Sampling.swift": (
+            "Sources/MiniMonitor/App/AppDelegate+Sampling.swift",
         ),
     }
     paths = {}
@@ -364,20 +372,30 @@ def self_test():
     assert verify_window(rows + [rec("popover", 11, **{**state, "popover_open": True})], 1, 20)["ui_verified"] == "no"
     assert verify_window(rows + [rec("sleep", 11, **{**state, "sleeping": True})], 1, 20)["ui_verified"] == "no"
     root = pathlib.Path(__file__).resolve().parent.parent
-    app_path = _find_in_tree(root, "Sources/MiniMonitor/App/AppDelegate.swift", "AppDelegate.swift")
-    actions_path = _find_in_tree(root, "Sources/MiniMonitor/App/AppDelegate+Actions.swift", "AppDelegate+Actions.swift")
-    if app_path is not None and actions_path is not None:
-        app_src = app_path.read_text()
-        actions_src = actions_path.read_text()
-        split = instrument({"AppDelegate.swift": app_src,
-                            "AppDelegate+Actions.swift": actions_src})
+    candidates = {
+        "AppDelegate.swift": ("Sources/MiniMonitor/App/AppDelegate.swift", "AppDelegate.swift"),
+        "AppDelegate+Actions.swift": ("Sources/MiniMonitor/App/AppDelegate+Actions.swift", "AppDelegate+Actions.swift"),
+        "AppDelegate+MenuBarIcon.swift": ("Sources/MiniMonitor/App/AppDelegate+MenuBarIcon.swift",),
+        "AppDelegate+Popover.swift": ("Sources/MiniMonitor/App/AppDelegate+Popover.swift",),
+        "AppDelegate+Sampling.swift": ("Sources/MiniMonitor/App/AppDelegate+Sampling.swift",),
+    }
+    loaded = {}
+    for name, rels in candidates.items():
+        path = _find_in_tree(root, *rels)
+        if path is not None:
+            loaded[name] = path.read_text()
+    if "AppDelegate.swift" in loaded and len(loaded) > 1:
+        split = instrument(dict(loaded))
         private_names = re.findall(r"\bprivate\s+(?:let|var|func)\s+(\w+)", SWIFT_MEMBERS)
         assert private_names
-        for name in private_names:
-            assert not re.search(rf"\b{re.escape(name)}\b", split["AppDelegate+Actions.swift"]), (
-                f"private benchmark member referenced across extension file: {name}"
-            )
-        combined = (app_src + "\n" + actions_src).replace(
+        for ext_name, ext_text in split.items():
+            if ext_name == "AppDelegate.swift":
+                continue
+            for name in private_names:
+                assert not re.search(rf"\b{re.escape(name)}\b", ext_text), (
+                    f"private benchmark member referenced across extension file {ext_name}: {name}"
+                )
+        combined = "\n".join(loaded.values()).replace(
             "    var alertsEnabled = false", "    private var alertsEnabled = false", 1
         )
         single = instrument({"AppDelegate.swift": combined})
