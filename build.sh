@@ -20,9 +20,13 @@ SKELETON_ICON="$APP_DIR/Contents/Resources/AppIcon.icns"
 
 SWIFT_SOURCES=(
     AppDelegate.swift
+    AlertEngine.swift
+    AppDelegate+Actions.swift
+    CopyIPControl.swift
     CInterop.swift
     CPUDetailView.swift
     Dashboard.swift
+    InteractiveControls.swift
     DetailShared.swift
     DiskDetailView.swift
     LoginItem.swift
@@ -41,6 +45,9 @@ C_SOURCES=(
     MonitorDisk.c
     MonitorNetwork.c
     CoreHelpers.c
+    CounterState.c
+    FormatHelpers.c
+    PowerHelpers.c
 )
 
 fail() {

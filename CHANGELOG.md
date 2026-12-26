@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Refactor only, no behavior change: split the monoliths per domain
+  (`AppDelegate+Actions.swift`, `InteractiveControls.swift`,
+  `CopyIPControl.swift`, `AlertEngine.swift`, `CounterState.c`,
+  `FormatHelpers.c`, `PowerHelpers.c`) and unify the duplicated disk
+  I/O and network counter state machines into one generic two-direction
+  core in `CounterState.c`, preserving rate/session/baseline
+  definitions, unavailable reasons, and the network warmup
+  `commit=false` path exactly.
 - Consistency fixes: session byte totals now use decimal (1000-based)
   units throughout, matching Apple's file-size convention and the
   decimal GB already used for storage capacity, with promotion at each

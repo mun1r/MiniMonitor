@@ -8,7 +8,7 @@ for tool in cc mktemp rm mkdir; do
         exit 1
     }
 done
-for src in CoreHelpers.c tests/test_core.c SystemMonitor.h PureLogic.swift tests/test_pure.swift; do
+for src in CoreHelpers.c CounterState.c FormatHelpers.c PowerHelpers.c tests/test_core.c SystemMonitor.h PureLogic.swift AlertEngine.swift tests/test_pure.swift; do
     [[ -f "$src" ]] || {
         echo "error: required test source missing: $src" >&2
         exit 1
@@ -50,7 +50,8 @@ trap 'exit 143' TERM
 # #error guard in test_core.c keep assert() from becoming a silent no-op.
 cc -O2 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -UNDEBUG \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    CoreHelpers.c tests/test_core.c -lm -o "$TMP_DIR/test_core"
+    CoreHelpers.c CounterState.c FormatHelpers.c PowerHelpers.c \
+    tests/test_core.c -lm -o "$TMP_DIR/test_core"
 
 ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1}" \
 UBSAN_OPTIONS="${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1}" \
@@ -64,7 +65,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
         -mmacosx-version-min=27.0 \
         -fsanitize=address,undefined -fno-sanitize-recover=all \
         SystemMonitor.c MonitorPower.c MonitorDisk.c \
-        MonitorNetwork.c CoreHelpers.c tests/test_smoke_macos.c \
+        MonitorNetwork.c CoreHelpers.c CounterState.c FormatHelpers.c \
+        PowerHelpers.c tests/test_smoke_macos.c \
         -framework CoreFoundation \
         -framework IOKit \
         -framework SystemConfiguration \
@@ -82,7 +84,7 @@ fi
 # without swiftc so the C tests still run there. On macOS a missing
 # swiftc is a hard failure, never a silent skip.
 if command -v swiftc >/dev/null 2>&1; then
-    SWIFTC_TEST_ARGS=(PureLogic.swift tests/test_pure.swift -o "$TMP_DIR/test_pure")
+    SWIFTC_TEST_ARGS=(PureLogic.swift AlertEngine.swift tests/test_pure.swift -o "$TMP_DIR/test_pure")
     if [[ "$WERROR" == "1" ]]; then
         SWIFTC_TEST_ARGS=(-warnings-as-errors "${SWIFTC_TEST_ARGS[@]}")
     fi

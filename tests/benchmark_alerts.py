@@ -107,14 +107,26 @@ SWIFT_MEMBERS = r'''
 '''
 
 
-def instrument(source):
-    """Fail closed on an unsupported historical AppDelegate layout."""
+def instrument(sources):
+    """Fail closed on an unsupported historical AppDelegate layout.
+
+    `sources` maps filename -> text; anchors may live in
+    AppDelegate.swift or, after the monolith split,
+    AppDelegate+Actions.swift. Each anchor must occur exactly once
+    across all files.
+    """
     def replace(old, new):
-        nonlocal source
-        if source.count(old) != 1:
+        hits = [name for name, text in sources.items() if text.count(old)]
+        if sum(sources[name].count(old) for name in hits) != 1:
             raise RuntimeError("Unsupported AppDelegate for alerts benchmark: " + old[:100])
-        source = source.replace(old, new, 1)
-    replace("    private var alertsEnabled = false", SWIFT_MEMBERS + "\n    private var alertsEnabled = false")
+        name = hits[0]
+        sources[name] = sources[name].replace(old, new, 1)
+    # alertsEnabled lost `private` when the alerts section moved to an
+    # extension file; historical layouts still declare it private.
+    decl = ("    var alertsEnabled = false"
+            if any("    var alertsEnabled = false" in t for t in sources.values())
+            else "    private var alertsEnabled = false")
+    replace(decl, SWIFT_MEMBERS + "\n" + decl)
     replace("        reconcileAlertsAuthorization()\n", "        reconcileAlertsAuthorization()\n"
             '        mmBenchState("launch")\n        mmBenchCheckAuthorization()\n')
     # Do not persist a benchmark-only toggle or authorization reconciliation
@@ -137,12 +149,15 @@ def instrument(source):
             "        for event in events {")
     replace("        UNUserNotificationCenter.current().add(\n            request, withCompletionHandler: nil)",
             "        mmBenchPost(request, event: event)")
-    return source
+    return sources
 
 
 def install_overlay(tree):
-    path = tree / "AppDelegate.swift"
-    path.write_text(instrument(path.read_text()))
+    names = ["AppDelegate.swift", "AppDelegate+Actions.swift"]
+    sources = {name: (tree / name).read_text()
+               for name in names if (tree / name).exists()}
+    for name, text in instrument(sources).items():
+        (tree / name).write_text(text)
 
 
 def read_records(log, token, pid):
@@ -239,7 +254,11 @@ def run_scenarios(pure_logic, executable, version):
     # terms. Select by the old presentation API, not the event messages.
     defines = (["-D", "MM_BENCH_THERMAL_PRESSURE"]
                if "func thermalPressureDescription(" in pure_logic.read_text() else [])
-    subprocess.run(["swiftc", "-warnings-as-errors", *defines, str(pure_logic), str(SCENARIOS),
+    # AlertEngine was split out of PureLogic.swift; include it when it
+    # sits beside the given file (historical extractions have none).
+    alert_engine = pure_logic.with_name("AlertEngine.swift")
+    extra = [str(alert_engine)] if alert_engine.exists() else []
+    subprocess.run(["swiftc", "-warnings-as-errors", *defines, str(pure_logic), *extra, str(SCENARIOS),
                     "-o", str(executable)], check=True)
     raw = subprocess.check_output([str(executable)], text=True)
     rows = []
@@ -296,7 +315,7 @@ def self_test():
     assert verify_window(rows + [rec("popover", 11, **{**state, "popover_open": True})], 1, 20)["ui_verified"] == "no"
     assert verify_window(rows + [rec("sleep", 11, **{**state, "sleeping": True})], 1, 20)["ui_verified"] == "no"
     try:
-        instrument("unrelated code")
+        instrument({"AppDelegate.swift": "unrelated code"})
     except RuntimeError:
         pass
     else:
