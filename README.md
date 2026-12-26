@@ -22,7 +22,7 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 | Memory | Memory Pressure (click to view Top 10 app groups by physical footprint, aggregated across `.app` bundles on demand), Physical Memory, Memory Used, App Memory, Wired Memory, Compressed, Cached Files, Swap Used, Swap Allocated and history |
 | Network | Download and upload rates, session totals, Ethernet and Wi-Fi IPv4 addresses, and an on-demand speed test using `networkQuality` |
 | Storage | Startup disk capacity and purgeable space, all physical-drive read/write activity, compact internal SSD SMART status (`Verified`, with error details only when unhealthy) and mounted External Volumes (on demand) |
-| Thermal & Power | macOS thermal state, System or SoC Power (source explicitly labeled), power history, and AC Power readings |
+| Thermal & Power | macOS thermal state, System or SoC Power (source explicitly labeled), and power history |
 
 CPU Usage is normalized across the whole CPU; process percentages use 100% per logical core. Load average is not a percentage. Memory values use binary units with GB/MB/KB labels; storage capacity, session totals and transfer rates use decimal units.
 
