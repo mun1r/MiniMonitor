@@ -35,7 +35,8 @@ private final class CoreUsageGridView: NSView {
             setAccessibilityValue("Unavailable")
         } else {
             let summary = usages.enumerated().map { idx, val in
-                format("Core %d %.0f%%", idx + 1, val)
+                val.isFinite ? format("Core %d %.0f%%", idx + 1, val)
+                    : format("Core %d unavailable", idx + 1)
             }.joined(separator: ", ")
             setAccessibilityValue(summary)
         }
@@ -82,7 +83,16 @@ private final class CoreUsageGridView: NSView {
                 borderPath.stroke()
             }
 
-            let pct = usages[i].isFinite ? min(max(usages[i] / 100.0, 0.0), 1.0) : 0.0
+            guard usages[i].isFinite else {
+                let dash = NSBezierPath()
+                dash.move(to: NSPoint(x: trackRect.minX, y: trackRect.midY))
+                dash.line(to: NSPoint(x: trackRect.maxX, y: trackRect.midY))
+                Theme.secondaryText.setStroke()
+                dash.lineWidth = 1
+                dash.stroke()
+                continue
+            }
+            let pct = min(max(usages[i] / 100.0, 0.0), 1.0)
             let fillH = max(pct > 0.01 ? 2 : 0, bounds.height * CGFloat(pct))
             if fillH > 0 {
                 let fillRect = NSRect(x: x, y: 0, width: barWidth, height: fillH)
@@ -152,7 +162,7 @@ final class SystemDetailView: NSView {
             procRows.append((row, nameLbl, pctLbl))
         }
         topProcRows = procRows
-        topProcEmptyLabel = makeLabel("Sampling processes…",
+        topProcEmptyLabel = makeLabel("Process samples unavailable",
                                       font: .systemFont(ofSize: 11),
                                       color: Theme.tertiaryText)
 
@@ -190,8 +200,13 @@ final class SystemDetailView: NSView {
 
         cpuChart.constrain(width: width, height: 42)
 
-        let topProcTitle = makeSectionTitle("Top processes")
-        var procViews: [NSView] = [topProcTitle, topProcEmptyLabel]
+        let topProcTitle = makeSectionTitle("Top CPU processes")
+        let unitLabel = makeLabel("100% = 1 core",
+                                  font: .systemFont(ofSize: 10.5),
+                                  color: Theme.secondaryText)
+        unitLabel.setAccessibilityLabel("100 percent equals one logical CPU core. Multi-core processes may exceed 100 percent.")
+        let topProcHeader = makeRow([topProcTitle, NSView(), unitLabel], width: width)
+        var procViews: [NSView] = [topProcHeader, topProcEmptyLabel]
         procViews.append(contentsOf: topProcRows.map { $0.row })
         let topProcStack = makeStack(procViews, orientation: .vertical, alignment: .leading, spacing: 3)
 
@@ -241,11 +256,14 @@ final class SystemDetailView: NSView {
 
         let procs = m.topProcessList
         if !m.topProcessesAvailable {
-            topProcEmptyLabel.setText("Sampling processes…")
+            topProcEmptyLabel.setText("Process samples unavailable")
+            topProcEmptyLabel.setAccessibilityHelpIfChanged(
+                "Waiting for a process CPU baseline, or process counters could not be read")
             topProcEmptyLabel.isHidden = false
             for entry in topProcRows { entry.row.isHidden = true }
         } else if procs.isEmpty {
-            topProcEmptyLabel.setText("All processes idle")
+            topProcEmptyLabel.setText("No active sampled processes")
+            topProcEmptyLabel.setAccessibilityHelpIfChanged(nil)
             topProcEmptyLabel.isHidden = false
             for entry in topProcRows { entry.row.isHidden = true }
         } else {

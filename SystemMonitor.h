@@ -30,15 +30,17 @@ typedef struct {
 
 /// Flat, self-contained snapshot passed by value from background .utility queue to UI.
 typedef struct {
-    // CPU (overall, per-core, load average, and top processes in full mode)
+    // CPU (overall always; per-core, load average and top processes on System detail)
     bool         cpuAvailable;
     double       cpuUsage;
     int          cpuCoreCount;
     double       cpuCoreUsage[MM_MAX_CPU_CORES];
     bool         loadAvgAvailable;
     double       loadAvg[3];
+    // Available iff a readable process had a comparable delta. Entries
+    // rank measured processes (not necessarily all system processes).
     bool         topProcessesAvailable;
-    int          topProcessCount;
+    int          topProcessCount; // may be zero if all measured rates <0.1%
     MMTopProcess topProcesses[MM_MAX_TOP_PROCESSES];
     int          cpuHistoryCount;
     double       cpuHistory[MM_HISTORY_LEN];
@@ -168,6 +170,11 @@ void mm_monitor_destroy(MMSystemMonitor *m);
 void mm_monitor_reset_histories(MMSystemMonitor *m);
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m);
 void mm_monitor_handle_wake(MMSystemMonitor *m);
+// Opt in only while the System detail page is visible. Call on the sampler
+// queue before sampling and on page exit/close. False clears cached detail
+// and process baselines immediately. Light/alerts samples and wake also
+// disable this opt-in; explicitly enable it again if the page is visible.
+void mm_monitor_set_system_detail_visible(MMSystemMonitor *m, bool visible);
 
 void mm_monitor_record_wifi(MMSystemMonitor *m,
                             bool power_on,
@@ -612,6 +619,32 @@ bool mm_smc_response_ok(bool kern_success, uint8_t result_byte);
 // buffer is malformed and fails the whole enumeration.
 bool mm_network_record_is_valid(size_t remaining, size_t msglen,
                                 bool is_ifinfo2, size_t ifinfo2_size);
+
+// Top process CPU sampling is on-demand, with a minimum 5 s interval
+// between attempts and at most 15 s of baseline continuity.
+#define MM_TOP_PROCESS_INTERVAL_SECONDS 5.0
+// Actual per-PID reads may be slightly closer than scan attempts because
+// enumeration order/latency can vary. Validate the measured interval.
+#define MM_TOP_PROCESS_MIN_DELTA_SECONDS 0.4
+#define MM_TOP_PROCESS_MAX_DELTA_SECONDS 15.0
+
+typedef struct {
+    int32_t pid;
+    uint64_t start_sec;
+    uint64_t start_usec;
+    uint64_t total_cpu_ticks;
+    double sample_uptime; // midpoint of this PID's counter read
+} MMProcCPUSample;
+
+bool mm_top_process_attempt_due(bool full_mode, bool detail_visible,
+                                double now, double last_attempt);
+// True only for the same process with a valid, non-decreasing counter
+// and timebase, using each PID's own measured interval. A measured 0%
+// is valid (not a missing sample).
+bool mm_proc_cpu_percent(const MMProcCPUSample *prev,
+                         const MMProcCPUSample *curr,
+                         uint32_t timebase_numer, uint32_t timebase_denom,
+                         double *out_percent);
 
 // Pure helper: insert a candidate process into a descending top-N list
 // (ties broken by ascending PID). Non-finite or <= 0% entries are ignored.

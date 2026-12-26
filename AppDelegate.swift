@@ -12,7 +12,7 @@ import UserNotifications
 // - `popoverSession` is bumped on every popover open/close and on sleep, so
 //   an async completion from a previous open can never write into the
 //   current dashboard or restart its timer.
-// - `includeDiskDetail` and `alertsSamplingFlag`
+// - `includeDiskDetail`, `includeSystemDetail` and `alertsSamplingFlag`
 //   are the flags crossed between the two threads (AtomicFlag).
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
@@ -30,10 +30,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var isPopoverOpen = false
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
+    private let includeSystemDetail = AtomicFlag()
+    private var samplerSystemDetailRevision: UInt64? // sampler queue only
     private static let alertsEnabledKey = "alertsEnabled"
 
     private var iconOnlyImage: NSImage?
     private var lastIconThermalRawValue: Int?
+    private var lastIconAppearanceName: NSAppearance.Name?
     // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
     // are main-thread only; the sampler queue reads the atomic flag
     // to decide whether a background tick also refreshes the
@@ -94,7 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             button.toolTip = "MiniMonitor — click for system status, right-click for options"
             button.setAccessibilityLabel("MiniMonitor")
             button.setAccessibilityHelp("Opens the MiniMonitor popover. Right-click for options.")
-            button.setAccessibilityValue("System status unavailable")
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -223,6 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         NetworkDetailView.cancelActiveSpeedTest()
         cancelWarmups()
         stopTimer()
+        if let latestSnapshot {
+            let cleared = snapshotWithoutSystemDetail(latestSnapshot)
+            self.latestSnapshot = cleared
+            if isPopoverOpen { dashboard?.update(with: cleared) }
+        }
         alertEngine.noteSleepWakeBoundary()
     }
 
@@ -250,6 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 return
             }
             mm_monitor_handle_wake(monitor)
+            let selection = self.includeSystemDetail.state
+            self.syncSystemDetail(monitor, selection: selection, fullMode: open)
             var snap = MMMonitorSnapshot()
             let thermal = Int32(
                 ProcessInfo.processInfo.thermalState.rawValue)
@@ -263,6 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isSleeping,
                       self.popoverSession == session else { return }
+                let snapshot = self.currentPageSnapshot(snapshot, revision: selection.revision)
                 self.latestSnapshot = snapshot
                 self.updateMenuBar(with: snapshot)
                 self.evaluateAlerts(with: snapshot,
@@ -279,6 +289,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 }
             }
         }
+    }
+
+    // Main-thread page selection. Queue every exit before a later re-entry
+    // can sample, so even rapid navigation establishes a fresh baseline.
+    private func setSystemDetailVisible(_ visible: Bool) {
+        guard includeSystemDetail.value != visible else { return }
+        includeSystemDetail.value = visible
+        if !visible {
+            samplerQueue.async { [weak self] in
+                guard let monitor = self?.monitor else { return }
+                mm_monitor_set_system_detail_visible(monitor, false)
+            }
+            if let latestSnapshot {
+                let cleared = snapshotWithoutSystemDetail(latestSnapshot)
+                self.latestSnapshot = cleared
+                dashboard?.update(with: cleared)
+            }
+        }
+    }
+
+    // A queued timer may start after a rapid page round trip, but before
+    // its queued exit callback. Reset on the sampled revision as well.
+    private func syncSystemDetail(_ monitor: OpaquePointer,
+                                  selection: (visible: Bool, revision: UInt64),
+                                  fullMode: Bool) {
+        if samplerSystemDetailRevision != selection.revision {
+            mm_monitor_set_system_detail_visible(monitor, false)
+            samplerSystemDetailRevision = selection.revision
+        }
+        mm_monitor_set_system_detail_visible(monitor, fullMode && selection.visible)
+    }
+
+    private func snapshotWithoutSystemDetail(_ snapshot: MMMonitorSnapshot) -> MMMonitorSnapshot {
+        var result = snapshot
+        result.cpuCoreCount = 0
+        result.loadAvgAvailable = false
+        result.topProcessesAvailable = false
+        result.topProcessCount = 0
+        return result
+    }
+
+    private func currentPageSnapshot(_ snapshot: MMMonitorSnapshot,
+                                     revision: UInt64) -> MMMonitorSnapshot {
+        let selection = includeSystemDetail.state
+        return selection.visible && selection.revision == revision
+            ? snapshot : snapshotWithoutSystemDetail(snapshot)
     }
 
     // MARK: Sampling timer & warmups
@@ -340,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 self.alertTickCount = 0
             }
 
+            let selection = self.includeSystemDetail.state
+            self.syncSystemDetail(monitor, selection: selection, fullMode: fullMode)
             let diskDetailAtSample = fullMode && self.includeDiskDetail.value
             var refresh = MMStatusRefresh()
             if fullMode {
@@ -368,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.isSleeping,
                       self.timerGeneration == generation else { return }
+                let snapshot = self.currentPageSnapshot(snapshot, revision: selection.revision)
                 self.latestSnapshot = snapshot
                 self.updateMenuBar(with: snapshot)
                 self.evaluateAlerts(with: snapshot,
@@ -393,11 +452,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let work = DispatchWorkItem { [weak self] in
             guard let self, let monitor = self.monitor else { return }
             var snap = MMMonitorSnapshot()
+            let selection = self.includeSystemDetail.state
+            self.syncSystemDetail(monitor, selection: selection, fullMode: true)
             mm_monitor_sample_network_warmup(monitor, &snap)
             let snapshot = snap
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPopoverOpen, !self.isSleeping,
                       self.popoverSession == session, let dashboard = self.dashboard else { return }
+                let snapshot = self.currentPageSnapshot(snapshot, revision: selection.revision)
                 self.latestSnapshot = snapshot
                 dashboard.update(with: snapshot)
                 self.resizePopoverToFit()
@@ -457,51 +519,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     // MARK: Menu bar
 
-    /// Applies the fixed status-item width and thermal-tinted icon-only
-    /// image (falling back to "MM" text if the SF Symbol fails to load).
+    /// The ECG takes only its intrinsic width plus padding. Thermal
+    /// transitions and accessibility symbols never resize the status item.
     private func applyMenuBarMode() {
-        guard let button = statusItem.button else { return }
         statusItem.length = CGFloat(iconOnlyMenuBarWidth(
             symbolWidth: iconOnlyImage.map { Double($0.size.width) }))
-        if iconOnlyImage != nil {
-            button.title = ""
-            button.imagePosition = .imageOnly
-            updateThermalIcon(force: true)
-        } else {
-            button.image = nil
-            button.imagePosition = .noImage
-            button.title = "MM"
-        }
+        updateMenuBarAccessibility(with: latestSnapshot)
+        updateThermalIcon(force: true)
     }
 
     @objc private func accessibilityDisplayOptionsDidChange(
         _ notification: Notification) {
-        updateThermalIcon(force: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.updateThermalIcon(force: true)
+        }
     }
 
     @objc private func thermalStateDidChange(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let latest = self.latestSnapshot {
-                self.updateMenuBar(with: latest)
-                if self.isPopoverOpen {
-                    self.dashboard?.update(with: latest)
-                    self.resizePopoverToFit()
-                }
-            } else {
-                self.updateThermalIcon()
+            self.updateMenuBarAccessibility(with: self.latestSnapshot)
+            self.updateThermalIcon()
+            if let latest = self.latestSnapshot, self.isPopoverOpen {
+                self.dashboard?.update(with: latest)
+                self.resizePopoverToFit()
             }
         }
     }
 
-    /// Renders the menu-bar icon tinted with the semantic color for the
-    /// given Apple Silicon Thermal Pressure raw value.
-    private func renderThermalIconImage(thermalRawValue: Int) -> NSImage? {
+    /// Render an ECG by default, or a state-specific glyph for the system's
+    /// Differentiate Without Color option. Both use the original icon canvas.
+    private func renderThermalIconImage(thermalRawValue: Int,
+                                        differentiateWithoutColor: Bool,
+                                        increasedContrast: Bool,
+                                        appearance: NSAppearance) -> NSImage? {
         guard let base = iconOnlyImage else { return nil }
+        let symbolName = thermalIconSymbolName(rawValue: thermalRawValue,
+                                               differentiateWithoutColor: differentiateWithoutColor)
+        let source: NSImage
+        if symbolName == "waveform.path.ecg" {
+            source = base
+        } else {
+            guard let glyph = Symbol.image(name: symbolName, size: 13, weight: .medium)
+            else { return nil }
+            source = glyph
+        }
+        guard source.size.width > 0, source.size.height > 0 else { return nil }
+
         let image = NSImage(size: base.size, flipped: false) { rect in
-            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            Theme.thermalIndicatorColor(rawValue: thermalRawValue).setFill()
-            rect.fill(using: .sourceIn)
+            let scale = min(rect.width / source.size.width, rect.height / source.size.height)
+            let size = NSSize(width: source.size.width * scale,
+                              height: source.size.height * scale)
+            let fitted = NSRect(x: rect.midX - size.width / 2,
+                                y: rect.midY - size.height / 2,
+                                width: size.width, height: size.height)
+            // Use the status button's appearance (not the app/popover's).
+            appearance.performAsCurrentDrawingAppearance {
+                source.draw(in: fitted, from: .zero, operation: .sourceOver, fraction: 1.0)
+                Theme.menuBarThermalIndicatorColor(rawValue: thermalRawValue,
+                                                    increasedContrast: increasedContrast).setFill()
+                rect.fill(using: .sourceIn)
+            }
             return true
         }
         image.isTemplate = false
@@ -509,39 +587,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     private func updateThermalIcon(force: Bool = false) {
+        guard let button = statusItem.button else { return }
         let rawValue = ProcessInfo.processInfo.thermalState.rawValue
-        if !force && lastIconThermalRawValue == rawValue {
+        let appearance = button.effectiveAppearance
+        if !force && lastIconThermalRawValue == rawValue
+            && lastIconAppearanceName == appearance.name {
             return
         }
         lastIconThermalRawValue = rawValue
-        guard let button = statusItem.button else { return }
-        if let image = renderThermalIconImage(thermalRawValue: rawValue) {
+        lastIconAppearanceName = appearance.name
+        // Read accessibility settings only on a redraw (the workspace
+        // notification forces one), not during every sample.
+        let differentiate = Theme.differentiateWithoutColor
+        let contrast = Theme.increaseContrast
+        if let image = renderThermalIconImage(thermalRawValue: rawValue,
+                                              differentiateWithoutColor: differentiate,
+                                              increasedContrast: contrast,
+                                              appearance: appearance) {
+            button.title = ""
+            button.imagePosition = .imageOnly
             button.image = image
         } else {
-            button.image = nil
-            button.imagePosition = .noImage
-            button.title = "MM"
+            // Last-resort vector drawing stays icon-only. If color alone
+            // is insufficient, distinct closed outlines remain identifiable.
+            let fallback = NSImage(size: NSSize(width: 18, height: 14), flipped: false) { rect in
+                appearance.performAsCurrentDrawingAppearance {
+                    Theme.menuBarThermalIndicatorColor(rawValue: rawValue,
+                                                        increasedContrast: contrast).setStroke()
+                    let path = NSBezierPath()
+                    path.lineWidth = 1.5
+                    path.lineCapStyle = .round
+                    path.lineJoinStyle = .round
+                    let level = differentiate ? thermalIconLevel(rawValue: rawValue) : .nominal
+                    switch level {
+                    case .nominal:
+                        path.move(to: NSPoint(x: 1, y: rect.midY))
+                        path.line(to: NSPoint(x: 5, y: rect.midY))
+                        path.line(to: NSPoint(x: 7, y: 11))
+                        path.line(to: NSPoint(x: 10, y: 3))
+                        path.line(to: NSPoint(x: 12, y: rect.midY))
+                        path.line(to: NSPoint(x: 17, y: rect.midY))
+                    case .moderate:
+                        path.append(NSBezierPath(ovalIn: NSRect(x: 4, y: 2, width: 10, height: 10)))
+                    case .heavy:
+                        path.move(to: NSPoint(x: 9, y: 13))
+                        path.line(to: NSPoint(x: 15, y: 7))
+                        path.line(to: NSPoint(x: 9, y: 1))
+                        path.line(to: NSPoint(x: 3, y: 7))
+                        path.close()
+                    case .critical:
+                        path.move(to: NSPoint(x: 9, y: 13))
+                        path.line(to: NSPoint(x: 16, y: 2))
+                        path.line(to: NSPoint(x: 2, y: 2))
+                        path.close()
+                    case .unknown:
+                        path.append(NSBezierPath(rect: NSRect(x: 4, y: 2, width: 10, height: 10)))
+                    }
+                    path.stroke()
+                }
+                return true
+            }
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.image = fallback
         }
     }
 
-    private func updateMenuBar(with snapshot: MMMonitorSnapshot) {
-        let power = snapshot.powerPresentation
-        let thermalState = ProcessInfo.processInfo.thermalState
-        let thermal = Theme.thermalStatus(thermalState)
-
-        // VoiceOver always gets a concise spoken summary of system status.
-        let parts: [String] = [
-            snapshot.cpuAvailable ? format("CPU %.0f percent", snapshot.cpuUsage) : "CPU unavailable",
-            snapshot.memoryAvailable ? format("Memory %.0f percent", snapshot.memoryPercent) : "Memory unavailable",
-            "Thermal \(thermal.label)",
-            power.available ? format("%@ %.1f W", power.label, power.watts) : "Power unavailable",
-        ]
+    private func updateMenuBarAccessibility(with snapshot: MMMonitorSnapshot?) {
+        let thermal = Theme.thermalStatus()
+        var parts = ["Thermal pressure \(thermal.label)"]
+        if let snapshot {
+            let power = snapshot.powerPresentation
+            parts.append(snapshot.cpuAvailable
+                ? format("CPU %.0f percent", snapshot.cpuUsage) : "CPU unavailable")
+            parts.append(snapshot.memoryAvailable
+                ? format("Memory %.0f percent", snapshot.memoryPercent) : "Memory unavailable")
+            parts.append(power.available
+                ? format("%@ %.1f W", power.label, power.watts) : "Power unavailable")
+        } else {
+            parts.append("CPU, memory and power unavailable")
+        }
         let accessibilityValue = parts.joined(separator: ", ")
         if accessibilityValue != lastStatusAccessibilityValue {
             lastStatusAccessibilityValue = accessibilityValue
             statusItem.button?.setAccessibilityValue(accessibilityValue)
         }
+    }
 
+    private func updateMenuBar(with snapshot: MMMonitorSnapshot) {
+        updateMenuBarAccessibility(with: snapshot)
         updateThermalIcon()
     }
 
@@ -834,13 +968,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             if self.monitor == nil {
                 _ = self.ensureMonitorAndSampleLight(force: true)
             }
-            guard let monitor = self.monitor,
-                  let (snapshot, extra) = sample(monitor) else { return }
+            let selection = self.includeSystemDetail.state
+            guard let monitor = self.monitor else { return }
+            self.syncSystemDetail(monitor, selection: selection, fullMode: true)
+            guard let (snapshot, extra) = sample(monitor) else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPopoverOpen,
                       !checkSleeping || !self.isSleeping,
                       self.popoverSession == session,
                       let dashboard = self.dashboard else { return }
+                let snapshot = self.currentPageSnapshot(snapshot, revision: selection.revision)
                 self.latestSnapshot = snapshot
                 dashboard.update(with: snapshot)
                 self.resizePopoverToFit()
@@ -857,6 +994,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
 
         includeDiskDetail.value = false
+        setSystemDetailVisible(false)
         popoverSession += 1
         let session = popoverSession
 
@@ -872,6 +1010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
+            self.setSystemDetailVisible(page == .system)
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
             self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
@@ -974,6 +1113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         // stale Running state).
         NetworkDetailView.cancelActiveSpeedTest()
         includeDiskDetail.value = false
+        setSystemDetailVisible(false)
         cancelWarmups()
         stopEventMonitor()
         popover.contentViewController = nil

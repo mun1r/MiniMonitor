@@ -907,6 +907,87 @@ static uint32_t test_fourcc(const char s[4]) {
            ((uint32_t)(uint8_t)s[2] << 8) | (uint32_t)(uint8_t)s[3];
 }
 
+static void test_top_processes_cadence_and_identity(void) {
+    // Opt-in is strictly scoped to full + System detail. Attempts (even
+    // failures) throttle for five seconds; a reset is immediately due.
+    assert(!mm_top_process_attempt_due(false, false, 5.0, -1.0));
+    assert(!mm_top_process_attempt_due(false, true, 5.0, -1.0));
+    assert(!mm_top_process_attempt_due(true, false, 5.0, -1.0));
+    assert(mm_top_process_attempt_due(true, true, 0.0, -1.0));
+    assert(!mm_top_process_attempt_due(true, true, 4.999, 0.0));
+    assert(mm_top_process_attempt_due(true, true, 5.0, 0.0));
+    assert(mm_top_process_attempt_due(true, true, 10.0, 5.0));
+    assert(mm_top_process_attempt_due(true, true, 0.0, 5.0));
+    assert(!mm_top_process_attempt_due(true, true, NAN, 0.0));
+
+    MMProcCPUSample prev = {
+        .pid = 42, .start_sec = 1000, .start_usec = 10,
+        .total_cpu_ticks = 24000000, .sample_uptime = 10.0
+    };
+    MMProcCPUSample curr = prev;
+    curr.sample_uptime = 15.0;
+    curr.total_cpu_ticks += 120000000;
+    double pct = -1.0;
+    // M4: 24M absolute ticks per second (125/3 ns per tick). One CPU
+    // fully utilized for five seconds is 100%; >100% is valid for threads.
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert_near(pct, 100.0, 1e-9);
+    curr.total_cpu_ticks += 120000000;
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert_near(pct, 200.0, 1e-9);
+    // Two PIDs can be sampled at different points within scans. Use their
+    // actual counter-read intervals (even when one is below scan cadence).
+    curr.sample_uptime = 14.5;
+    curr.total_cpu_ticks = prev.total_cpu_ticks + 108000000;
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert_near(pct, 100.0, 1e-9);
+    MMProcCPUSample other_prev = prev;
+    other_prev.pid = 43;
+    other_prev.sample_uptime = 10.2;
+    MMProcCPUSample other_curr = other_prev;
+    other_curr.sample_uptime = 15.7;
+    other_curr.total_cpu_ticks += 132000000;
+    assert(mm_proc_cpu_percent(&other_prev, &other_curr, 125, 3, &pct));
+    assert_near(pct, 100.0, 1e-9);
+    // First sample or no comparable identity can't establish availability.
+    assert(!mm_proc_cpu_percent(NULL, &curr, 125, 3, &pct));
+    curr.pid++;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.pid = prev.pid;
+    curr.start_usec++;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.start_usec = prev.start_usec;
+    curr.start_sec++;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.start_sec = 0;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.start_sec = prev.start_sec;
+    curr.total_cpu_ticks = prev.total_cpu_ticks - 1;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    // A comparable unchanged counter is a valid 0%, not an error.
+    curr = prev;
+    curr.sample_uptime = 15.0;
+    assert(mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    assert(pct == 0.0);
+    curr.sample_uptime = 10.399;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = 25.001;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = 9.9;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = NAN;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    curr.sample_uptime = 15.0;
+    prev.sample_uptime = INFINITY;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    prev.sample_uptime = -1.0;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, &pct));
+    prev.sample_uptime = 10.0;
+    assert(!mm_proc_cpu_percent(&prev, &curr, 0, 3, &pct));
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 0, &pct));
+    assert(!mm_proc_cpu_percent(&prev, &curr, 125, 3, NULL));
+}
+
 static void test_top_processes_insert(void) {
     MMTopProcess list[3];
     int count = 0;
@@ -1152,6 +1233,7 @@ int main(void) {
     test_disk_io_state_invalid();
     test_ux_timing_and_reason_labels();
     test_smart_helpers();
+    test_top_processes_cadence_and_identity();
     test_top_processes_insert();
     test_smc_decode_value();
     test_ioreport_component_validation();

@@ -37,16 +37,19 @@ python3 tests/benchmark_minimonitor_m4.py
 ```
 
 Or run it directly from `tests/` with `./benchmark_minimonitor_m4.py`.
-The defaults compare pre-optimization `5d92e09` with merged PR #44
-(`4876070`), using disposable detached worktrees and alternating A/B order.
+The defaults compare optimized PR #44 (`4876070`) with the current
+committed `HEAD` (the redesign), using disposable detached worktrees and
+alternating A/B order. Use `--before 5d92e09 --after 4876070` to reproduce
+the original pre-/post-optimization comparison.
 Use `--before` / `--after` to select other revisions. No installation or
 sudo is needed; keep the Mac awake and background load comparable. The
-default is two paired 60 s resource runs per Compact/Detailed mode plus
-an isolated 120 s sensor window per version (roughly 15–17 minutes excluding builds).
+default is two paired 60 s closed-popover runs plus an isolated 120 s sensor
+window per version (roughly 10 minutes excluding builds). The redesigned app
+is icon-only; `detailed` is only accepted when both revisions support it.
 
 ```sh
 python3 tests/benchmark_minimonitor_m4.py --seconds 120 --rounds 2 \
-  --modes compact,detailed,open,alerts --sensor-seconds 180 --load-workers 2
+  --modes compact,open,system,alerts --sensor-seconds 180 --load-workers 2
 ```
 
 ### High-load sensor and UI checks
@@ -69,6 +72,9 @@ This uses four isolated windows (about 11 minutes plus builds); SMART's
 60-second attempt cadence is preserved. Include `idle,gpu-load` in
 `--sensor-phases` for an additional idle comparison. The Metal workload
 verifies actual GPU command execution, not a separate utilization sensor.
+The redesign removed GPU utilization, raw temperatures, fan RPM and per-rail
+power readings; these are explicitly **unsupported**, not failed samples.
+Thermal Pressure is an OS category, not a measured temperature.
 
 Run the four sensor phases (idle, CPU-only, native Metal GPU-only, mixed) on
 a Mac mini M4. Eight CPU workers leave some scheduling headroom on the
@@ -90,25 +96,39 @@ minutes plus builds with one round.
 python3 tests/benchmark_minimonitor_m4.py --help
 ```
 
-For interactive popover and alerts resource measurements under combined
-CPU/GPU load (two paired rounds; about 35–40 minutes plus builds/prompts):
+For popover and automatically verified alerts resource measurements under combined
+CPU/GPU load (two paired rounds; about 40–45 minutes plus builds/prompts):
 
 ```sh
-python3 tests/benchmark_minimonitor_m4.py --modes open,alerts \
+python3 tests/benchmark_minimonitor_m4.py --modes open,system,alerts \
   --resource-loads mixed --load-workers 8 --gpu-load --sensor-seconds 0 \
   --seconds 90 --alerts-seconds 360 --warmup 30 --cooldown 20 --rounds 2
 ```
 
-Open and Alerts modes are interactive. For Open, open the Overview within
-the on-screen countdown and leave it open until the run ends. For Alerts,
-authorize notifications first, verify the Alerts checkmark and keep the
-popover closed. Confirm the intended mode after each run, and record any
-observed notifications. Unconfirmed A/B pairs are excluded from the UI
-comparison. A 360 s alert run covers the approximately five-minute SMART
-cadence. No notification during ordinary load is not an alert failure.
-Actual notifications require the relevant sustained condition/change;
-existing Swift tests cover deterministic alert logic. Do not deliberately
-overheat the Mac or fill its disk to provoke them. Ctrl-C stops the script's
+For `open`, open Overview; for `system`, open the System detail (including
+per-core CPU and top processes) within the countdown and leave that page
+open until the run ends. Confirm the page after each run. For `alerts`,
+authorize MiniMonitor notifications first and keep the popover closed:
+benchmark-only instrumentation verifies authorization, enabled state, and
+alert-engine evaluations automatically. Unverified A/B pairs are excluded.
+A 360 s alert run covers the approximately five-minute SMART cadence.
+No notification during ordinary load is not an alert failure. The
+instrumentation logs OS submission acceptance separately from delivery;
+it is present only in temporary benchmark worktrees, and its overhead is
+included in alerts resource runs on both revisions.
+
+Run safe synthetic notification-decision scenarios without any hardware
+load or real notification:
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --alerts-check-only
+```
+
+Optionally add `--alerts-delivery-test` to a resource run containing
+`alerts`: this posts one clearly labelled test notification per revision,
+outside measured windows, and checks Notification Center. It cannot prove
+that a banner or sound was shown. Never deliberately overheat the Mac,
+fill its disk, or trigger memory pressure to test alerts. Ctrl-C stops the script's
 workloads and removes its worktrees; workloads also have a parent/deadline
 watchdog. See `--help` for options.
 
@@ -120,12 +140,15 @@ statistics), `sensor_diagnostics.csv` (schedule quality and SMART attempts),
 `os_reference_errors.csv` (independent CPU/memory read MAE/RMSE/P95),
 `load_summary.csv` (observed CPU/GPU levels), `gpu_workload_windows.csv`
 (Metal GPU-command duty), `resource_runs.csv` (UI confirmations,
-notifications and observed host CPU), raw samples, build logs and metadata.
+notifications and observed host CPU), `alert_synthetic_summary.csv`,
+`alert_synthetic_steps.csv`, per-run alert evidence, optional
+`alert_delivery.csv`, raw samples, build logs and metadata.
 The before/after sensor windows are not simultaneous: median differences
 are descriptive agreement checks, not pointwise MAE or absolute calibration.
 Metal command time is not device utilization. Sensor probes are separate from the actual UI process; UI
-observations are manual. Actual hardware benchmarking is manual; CI runs
-the synthetic Python tests and compiles/links the native helpers, but does not
+popover observations are manual. Actual hardware benchmarking is manual; CI runs
+the synthetic Python and Swift alert checks, typechecks the benchmark-only
+AppDelegate overlay, and compiles/links the native helpers, but does not
 start the GPU workload, sensor probes or UI benchmark.
 
 ## Notes
