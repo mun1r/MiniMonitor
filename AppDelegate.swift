@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var suppressStatusActionIsRight: Bool?
     private var suppressStatusActionUntil: TimeInterval = 0
     private var lastStatusToggleUptime: TimeInterval = -1
+    private var lastOutsideCloseUptime: TimeInterval = -1
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private let includeCPUDetail = AtomicFlag()
@@ -560,6 +561,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             // outside click: the status-button action owns toggling.
             // Closing here as well made one click toggle twice.
             guard let self, !self.pointerInStatusButton() else { return }
+            self.lastOutsideCloseUptime =
+                ProcessInfo.processInfo.systemUptime
             self.closePopover()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
@@ -578,6 +581,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 || self.isEventOnStatusButton(event) {
                 return event
             }
+            self.lastOutsideCloseUptime =
+                ProcessInfo.processInfo.systemUptime
             self.closePopover()
             return event
         }
@@ -825,6 +830,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             let now = ProcessInfo.processInfo.systemUptime
             if isDuplicateStatusClick(
                 lastToggleUptime: lastStatusToggleUptime, nowUptime: now) {
+                return
+            }
+            // A click on the icon's edge can miss every geometry
+            // test, so the outside-click monitor closes the popover
+            // and this action would reopen it. The action only fires
+            // for clicks on the icon, so an action landing right
+            // after an outside close is that same click: the close
+            // already did the toggling.
+            if isDuplicateStatusClick(
+                lastToggleUptime: lastOutsideCloseUptime,
+                nowUptime: now, window: 0.25) {
+                lastOutsideCloseUptime = -1
                 return
             }
             lastStatusToggleUptime = now
