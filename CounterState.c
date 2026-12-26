@@ -277,19 +277,6 @@ const char *mm_disk_io_unavailable_label(int reason) {
     }
 }
 
-const char *mm_smart_unavailable_label(int reason) {
-    switch (reason) {
-        case MM_SMART_REASON_NOT_CHECKED: return "Not checked yet";
-        case MM_SMART_REASON_SEARCH_FAILED: return "SSD search failed";
-        case MM_SMART_REASON_NO_INTERNAL_SSD: return "No internal SSD found";
-        case MM_SMART_REASON_AMBIGUOUS_INTERNAL: return "Multiple internal drives";
-        case MM_SMART_REASON_READ_FAILED: return "SMART read failed";
-        case MM_SMART_REASON_INVALID_DATA: return "SMART data invalid";
-        case MM_SMART_REASON_NONE:
-        default: return "Unavailable";
-    }
-}
-
 void mm_disk_io_state_init(MMDiskIOState *state) {
     if (!state) return;
     memset(state, 0, sizeof(*state));

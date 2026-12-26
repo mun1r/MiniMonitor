@@ -147,6 +147,16 @@ void mm_interface_type_cache_store(MMInterfaceTypeCache *cache,
     slot->expires_uptime = now_uptime + ttl;
 }
 
+bool mm_interface_name_check_due(double last_checked_uptime,
+                                 double now_uptime) {
+    if (!isfinite(last_checked_uptime) || !isfinite(now_uptime)) return true;
+    // A backwards step (should not happen on the uptime clock) also
+    // revalidates rather than trusting a name from the future.
+    return now_uptime < last_checked_uptime ||
+           now_uptime - last_checked_uptime >=
+               MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS;
+}
+
 const char *mm_memory_pressure_label(MMMemoryPressure p) {
     switch (p) {
         case MMMemoryPressureNormal:   return "Normal";

@@ -2,17 +2,6 @@
 
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
-
-bool mm_interface_name_check_due(double last_checked_uptime,
-                                 double now_uptime) {
-    if (!isfinite(last_checked_uptime) || !isfinite(now_uptime)) return true;
-    // A backwards step (should not happen on the uptime clock) also
-    // revalidates rather than trusting a name from the future.
-    return now_uptime < last_checked_uptime ||
-           now_uptime - last_checked_uptime >=
-               MM_INTERFACE_NAME_CHECK_INTERVAL_SECONDS;
-}
 
 void mm_format_rate(double bps, char *buf, size_t len) {
     if (!buf || len == 0) return;
@@ -181,6 +170,19 @@ bool mm_smart_log_is_valid(int available_spare_percent,
         return false;
     }
     return true;
+}
+
+const char *mm_smart_unavailable_label(int reason) {
+    switch (reason) {
+        case MM_SMART_REASON_NOT_CHECKED: return "Not checked yet";
+        case MM_SMART_REASON_SEARCH_FAILED: return "SSD search failed";
+        case MM_SMART_REASON_NO_INTERNAL_SSD: return "No internal SSD found";
+        case MM_SMART_REASON_AMBIGUOUS_INTERNAL: return "Multiple internal drives";
+        case MM_SMART_REASON_READ_FAILED: return "SMART read failed";
+        case MM_SMART_REASON_INVALID_DATA: return "SMART data invalid";
+        case MM_SMART_REASON_NONE:
+        default: return "Unavailable";
+    }
 }
 
 int mm_nvme_kelvin_to_celsius(int kelvin) {

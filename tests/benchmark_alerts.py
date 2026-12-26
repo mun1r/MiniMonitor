@@ -2,6 +2,7 @@
 import collections
 import json
 import pathlib
+import re
 import subprocess
 import time
 
@@ -12,14 +13,17 @@ MAX_AUTH_AGE = 40.0  # refresh <=30s plus asynchronous callback leeway
 
 # Injected into each detached worktree, including the historical baseline.
 # All output is gated by a per-run token, no preferences/accessibility changes.
+# mmBenchToken, mmBenchRecord, mmBenchState, mmBenchCheckAuthorization, and
+# mmBenchPost are internal because AppDelegate+Actions.swift calls them from
+# a separate file extension.
 SWIFT_MEMBERS = r'''
-    private let mmBenchToken = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_TOKEN"]
+    let mmBenchToken = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_TOKEN"]
     private let mmBenchDelivery = ProcessInfo.processInfo.environment["MM_ALERT_BENCH_DELIVERY"] == "1"
     private var mmBenchLastAuthRequest: Double = -1000
     private var mmBenchAuthInFlight = false
     private var mmBenchTestStarted = false
 
-    private func mmBenchRecord(_ kind: String, _ fields: [String: Any] = [:]) {
+    func mmBenchRecord(_ kind: String, _ fields: [String: Any] = [:]) {
         guard let token = mmBenchToken else { return }
         var row = fields
         row["kind"] = kind
@@ -32,13 +36,13 @@ SWIFT_MEMBERS = r'''
         FileHandle.standardOutput.write(Data(line.utf8))
     }
 
-    private func mmBenchState(_ kind: String) {
+    func mmBenchState(_ kind: String) {
         guard mmBenchToken != nil else { return }
         mmBenchRecord(kind, ["enabled": alertsEnabled, "sampling": alertsSamplingFlag.value,
                              "sleeping": isSleeping, "popover_open": isPopoverOpen])
     }
 
-    private func mmBenchCheckAuthorization() {
+    func mmBenchCheckAuthorization() {
         guard mmBenchToken != nil, !mmBenchAuthInFlight else { return }
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1e9
         guard now - mmBenchLastAuthRequest >= 30 else { return }
@@ -64,7 +68,7 @@ SWIFT_MEMBERS = r'''
         }
     }
 
-    private func mmBenchPost(_ request: UNNotificationRequest, event: AlertEvent) {
+    func mmBenchPost(_ request: UNNotificationRequest, event: AlertEvent) {
         guard mmBenchToken != nil else {
             UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
             return
@@ -314,6 +318,25 @@ def self_test():
     assert verify_window(rows + [rec("authorization", 12, authorized=False)], 1, 20)["ui_verified"] == "no"
     assert verify_window(rows + [rec("popover", 11, **{**state, "popover_open": True})], 1, 20)["ui_verified"] == "no"
     assert verify_window(rows + [rec("sleep", 11, **{**state, "sleeping": True})], 1, 20)["ui_verified"] == "no"
+    root = pathlib.Path(__file__).resolve().parent.parent
+    app_path = root / "AppDelegate.swift"
+    actions_path = root / "AppDelegate+Actions.swift"
+    if app_path.exists() and actions_path.exists():
+        app_src = app_path.read_text()
+        actions_src = actions_path.read_text()
+        split = instrument({"AppDelegate.swift": app_src,
+                            "AppDelegate+Actions.swift": actions_src})
+        private_names = re.findall(r"\bprivate\s+(?:let|var|func)\s+(\w+)", SWIFT_MEMBERS)
+        assert private_names
+        for name in private_names:
+            assert not re.search(rf"\b{re.escape(name)}\b", split["AppDelegate+Actions.swift"]), (
+                f"private benchmark member referenced across extension file: {name}"
+            )
+        combined = (app_src + "\n" + actions_src).replace(
+            "    var alertsEnabled = false", "    private var alertsEnabled = false", 1
+        )
+        single = instrument({"AppDelegate.swift": combined})
+        assert "mmBenchToken" in single["AppDelegate.swift"]
     try:
         instrument({"AppDelegate.swift": "unrelated code"})
     except RuntimeError:
