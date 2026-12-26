@@ -12,6 +12,7 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 - **Details on demand.** Separate CPU and Memory pages, plus Network, Storage, and Thermal & Power. Click a row to see its details.
 - **Low-overhead background sampling.** Per-core CPU usage and CPU process enumeration are enabled only on the CPU page; top memory process groups are sampled only on the Memory Processes sub-page; disk activity and SMART details are sampled when needed.
 - **Optional notifications.** Alerts are off by default. Enable them from the menu bar icon’s contextual menu with notification permission.
+- **Keep Awake.** One opt-in toggle in the same menu prevents automatic system sleep using native macOS power management. The display may still sleep, manual sleep remains possible, and quitting MiniMonitor ends the request. It starts off on every launch.
 - **Accessible.** VoiceOver, Full Keyboard Access, Increase Contrast, and Differentiate Without Color. The icon uses distinct shapes when color alone is insufficient.
 
 ## What it monitors
