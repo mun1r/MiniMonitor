@@ -194,12 +194,12 @@ final class DashboardViewController: NSViewController {
         networkSection.setAccessibilityHelp("Opens network throughput, addresses, and speed test")
         networkSection.setAccessibilityValueIfChanged("Network status unavailable")
 
-        // Compact Storage row (free GB + inline pill bar) -> Disk detail
+        // Compact Storage row (available GB + inline pill bar) -> Disk detail
         let diskIcon = Symbol.iconView(name: "internaldrive", color: Theme.storage, size: 13)
         let diskTitle = makeLabel("Storage", font: .systemFont(ofSize: 12.5, weight: .medium))
         diskTitle.translatesAutoresizingMaskIntoConstraints = false
         diskTitle.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        diskValueLabel = makeLabel("Disk N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        diskValueLabel = makeLabel("N/A", font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
         let diskLeft = makeStack([diskIcon, diskTitle, diskValueLabel],
                                  orientation: .horizontal, alignment: .centerY, spacing: 6)
 
@@ -727,12 +727,12 @@ final class DashboardViewController: NSViewController {
                     : "Network rate unavailable, \(networkUnavailableLabel(m.networkUnavailableReason)), \(netConnectionSummary)")
 
         // Storage
-        diskValueLabel.setText(m.diskAvailable ? format("%.0f GB free", m.diskFreeGB) : "Disk N/A")
+        diskValueLabel.setText(m.diskAvailable ? format("%.0f GB available", m.diskFreeGB) : "N/A")
         diskBar.update(progress: m.diskPercent / 100.0, available: m.diskAvailable)
         diskBar.fillColor = m.diskAvailable ? Theme.diskUsageColor(percent: m.diskPercent) : Theme.secondaryText
         storageSection.setAccessibilityValueIfChanged(
             m.diskAvailable
-                ? format("%.0f GB free, %.0f%% used", m.diskFreeGB, m.diskPercent)
+                ? format("%.0f GB available, %.0f%% used", m.diskFreeGB, m.diskPercent)
                 : "Storage volume unavailable")
 
         // Thermal state and power

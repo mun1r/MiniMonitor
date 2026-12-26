@@ -135,7 +135,7 @@ final class CPUDetailView: NSView {
         let (loadRow, loadLbl) = makeKeyValueRow(key: "Load Average (1/5/15m)", value: "-- · -- · --", width: width)
         loadAvgLabel = loadLbl
 
-        coreCountLabel = makeLabel("Per-core usage", font: .systemFont(ofSize: 11), color: Theme.secondaryText)
+        coreCountLabel = makeLabel("Per-Core Usage", font: .systemFont(ofSize: 11), color: Theme.secondaryText)
         coreGrid = CoreUsageGridView()
         coreGrid.constrain(width: width, height: 22)
 
@@ -211,7 +211,7 @@ final class CPUDetailView: NSView {
         }
 
         let cores = m.cpuCoreUsages
-        coreCountLabel.setText(cores.isEmpty ? "Per-core usage" : "Per-core usage (\(cores.count) cores)")
+        coreCountLabel.setText(cores.isEmpty ? "Per-Core Usage" : "Per-Core Usage (\(cores.count) cores)")
         coreGrid.update(usages: cores)
 
         let procs = m.topProcessList
