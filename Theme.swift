@@ -60,6 +60,7 @@ enum Theme {
     private static func color(for accent: ThermalAccent) -> NSColor {
         switch accent {
         case .warn: return warn
+        case .heavy: return heavy
         case .hot: return hot
         case .secondaryNeutral: return secondaryText
         case .neutral: return .labelColor
@@ -97,10 +98,9 @@ enum Theme {
             : NSColor(white: 0.0, alpha: increased ? 0.84 : 0.58)
     }
 
-    /// Third level for the small Thermal context column and its
-    /// averaging-window footnote. Clearly dimmer than secondaryText
-    /// so the headline value stays primary, but still lifted under
-    /// Increase Contrast.
+    /// Third level for muted empty-state and secondary hints (such as
+    /// `topProcEmptyLabel`). Clearly dimmer than secondaryText so primary
+    /// values stay prominent, but still lifted under Increase Contrast.
     static let tertiaryText = NSColor(name: nil) { appearance in
         let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua

@@ -214,14 +214,17 @@ enum ThermalAccent: Equatable {
     case neutral
     case secondaryNeutral
     case warn
+    case heavy
     case hot
 }
 
 func thermalAccent(available: Bool, thermalRawValue: Int) -> ThermalAccent {
     guard available else { return .secondaryNeutral }
     switch thermalRawValue {
+    case 0: return .neutral
     case 1: return .warn
-    case 2, 3: return .hot
+    case 2: return .heavy
+    case 3: return .hot
     default: return .neutral
     }
 }

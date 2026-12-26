@@ -14,10 +14,18 @@ private final class CoreUsageGridView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel("Per-core CPU utilization")
+        setAccessibilityValue("Unavailable")
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isOpaque: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     func update(usages: [Double]) {
@@ -39,8 +47,17 @@ private final class CoreUsageGridView: NSView {
         let trackColor = NSColor.labelColor.withAlphaComponent(
             Theme.contrastAlpha(normal: 0.08, increased: 0.18))
         guard count > 0 else {
+            let emptyPath = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
             trackColor.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
+            emptyPath.fill()
+            if Theme.increaseContrast {
+                let borderPath = NSBezierPath(
+                    roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                    xRadius: 2.5, yRadius: 2.5)
+                NSColor.labelColor.withAlphaComponent(0.35).setStroke()
+                borderPath.lineWidth = 1
+                borderPath.stroke()
+            }
             return
         }
 
@@ -52,8 +69,18 @@ private final class CoreUsageGridView: NSView {
         for i in 0..<count {
             let x = CGFloat(i) * (barWidth + gap)
             let trackRect = NSRect(x: x, y: 0, width: barWidth, height: bounds.height)
+            let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius)
             trackColor.setFill()
-            NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius).fill()
+            trackPath.fill()
+            if Theme.increaseContrast {
+                let borderRadius = max(0, radius - 0.5)
+                let borderPath = NSBezierPath(
+                    roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5),
+                    xRadius: borderRadius, yRadius: borderRadius)
+                NSColor.labelColor.withAlphaComponent(0.35).setStroke()
+                borderPath.lineWidth = 1
+                borderPath.stroke()
+            }
 
             let pct = usages[i].isFinite ? min(max(usages[i] / 100.0, 0.0), 1.0) : 0.0
             let fillH = max(pct > 0.01 ? 2 : 0, bounds.height * CGFloat(pct))
