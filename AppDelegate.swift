@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var iconOnlyImage: NSImage?
     private var lastIconThermalRawValue: Int?
     private var lastIconAppearanceName: NSAppearance.Name?
+    private var appearanceObservation: NSKeyValueObservation?
     // Opt-in alerts (default off). `alertsEnabled` and `alertEngine`
     // are main-thread only; the sampler queue reads the atomic flag
     // to decide whether a background tick also refreshes the
@@ -105,6 +106,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
         popover.behavior = .transient
         popover.delegate = self
+        applySystemAppearanceToPopover()
+        // NSPopover's nil appearance defaults to vibrant light, while an
+        // NSMenu follows its presenting view. Observe the app's effective
+        // appearance so both surfaces stay in the system light/dark family,
+        // including Auto transitions while the popover is open.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            self?.applySystemAppearanceToPopover()
+        }
         // Foreground presentation only; setting the delegate does
         // not request notification permission. That happens when
         // the user turns Alerts on.
@@ -203,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     private func cleanup() {
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
         cancelWarmups()
         stopTimer()
         stopEventMonitor()
@@ -679,6 +690,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         updateThermalIcon()
     }
 
+    /// Keep the popover in the same light/dark family as macOS and the
+    /// right-click menu. The vibrant variants preserve NSPopover's native
+    /// glass material; assigning nil would reset it to vibrant light even
+    /// when the system is dark.
+    private func applySystemAppearanceToPopover() {
+        let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let appearance = NSAppearance(named: isDark ? .vibrantDark : .vibrantLight)
+        if popover.appearance?.name != appearance?.name {
+            popover.appearance = appearance
+        }
+    }
+
     // MARK: Actions
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
@@ -695,6 +718,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     private func showOptionsMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
+        // Explicitly use the app/system appearance instead of inheriting
+        // the status button's menu-bar appearance, which can differ from
+        // the system light/dark setting.
+        menu.appearance = NSApp.effectiveAppearance
         _ = menu.addItem(withTitle: "Open MiniMonitor",
                          action: #selector(togglePopover(_:)), keyEquivalent: "")
         let alertsItem = menu.addItem(withTitle: "Alerts",
@@ -1035,7 +1062,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
         dashboard = viewController
         popover.contentViewController = viewController
-        popover.appearance = nil
+        applySystemAppearanceToPopover()
 
         _ = viewController.view
         if let initial = latestSnapshot {
@@ -1089,7 +1116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     }
 
     func popoverWillShow(_ notification: Notification) {
-        popover.appearance = nil
+        applySystemAppearanceToPopover()
         isPopoverOpen = true
         startTimer(interval: 2, leeway: 0.25, fullMode: true)
         startEventMonitor()

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Match the popover and right-click menu to the macOS system appearance:
+  the popover now uses vibrant light/dark from `NSApp.effectiveAppearance`
+  instead of resetting to its vibrant-light default, the options menu uses
+  the same effective appearance explicitly, and Auto light/dark transitions
+  update an open popover.
+
 - Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
   - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted
     dynamically by **Apple Silicon Thermal Pressure** (green Nominal,
