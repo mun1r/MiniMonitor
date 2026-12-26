@@ -546,12 +546,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         stopEventMonitors()
         globalEventMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
+        ) { [weak self] event in
+            guard let self, self.popover.isShown else { return }
             // The status item lives in the system menu bar process,
             // so its real mouse-down arrives here too. It is not an
             // outside click: the status-button action owns toggling.
             // Closing here as well made one click toggle twice.
-            guard let self, !self.pointerInStatusButton() else { return }
+            guard !self.pointerInStatusButton() else { return }
+            // AppKit may also deliver a copy of an activating click
+            // targeting the popover window itself to global monitors.
+            // That is not an outside click either.
+            if let panelNumber = self.popoverWindow?.windowNumber,
+               panelNumber > 0, event.windowNumber == panelNumber {
+                return
+            }
             self.closePopover()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
@@ -586,12 +594,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
     }
 
+    private var popoverWindow: NSWindow? {
+        dashboard?.view.window ?? popover.contentViewController?.view.window
+    }
+
     private func isEventInsidePopover(_ event: NSEvent) -> Bool {
-        guard let window = dashboard?.view.window
-                ?? popover.contentViewController?.view.window else {
-            return false
-        }
+        guard let window = popoverWindow else { return false }
         return event.window === window
+            || (window.windowNumber > 0 && event.windowNumber == window.windowNumber)
     }
 
     private func isEventOnStatusButton(_ event: NSEvent) -> Bool {
