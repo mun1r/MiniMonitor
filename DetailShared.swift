@@ -4,7 +4,8 @@ import AppKit
 
 enum DetailPage: Equatable {
     case overview
-    case system
+    case cpu
+    case memory
     case network
     case disk
     case power
@@ -12,9 +13,10 @@ enum DetailPage: Equatable {
     var title: String {
         switch self {
         case .overview: return "MiniMonitor"
-        case .system:   return "System"
+        case .cpu:      return "CPU"
+        case .memory:   return "Memory"
         case .network:  return "Network"
-        case .disk:     return "Disk"
+        case .disk:     return "Storage"
         case .power:    return "Thermal & Power"
         }
     }

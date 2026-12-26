@@ -30,7 +30,7 @@ typedef struct {
 
 /// Flat, self-contained snapshot passed by value from background .utility queue to UI.
 typedef struct {
-    // CPU (overall always; per-core, load average and top processes on System detail)
+    // CPU (overall always; per-core, load average and top processes on CPU detail)
     bool         cpuAvailable;
     double       cpuUsage;
     int          cpuCoreCount;
@@ -170,7 +170,7 @@ void mm_monitor_destroy(MMSystemMonitor *m);
 void mm_monitor_reset_histories(MMSystemMonitor *m);
 bool mm_monitor_needs_net_warmup(const MMSystemMonitor *m);
 void mm_monitor_handle_wake(MMSystemMonitor *m);
-// Opt in only while the System detail page is visible. Call on the sampler
+// Opt in only while the CPU detail page is visible. Call on the sampler
 // queue before sampling and on page exit/close. False clears cached detail
 // and process baselines immediately. Light/alerts samples and wake also
 // disable this opt-in; explicitly enable it again if the page is visible.

@@ -96,7 +96,7 @@ struct MMSystemMonitor {
     processor_info_array_t prev_cpu_info;
     mach_msg_type_number_t prev_cpu_info_count;
 
-    // System detail only. Scratch buffers are reused while visible and
+    // CPU detail only. Scratch buffers are reused while visible and
     // released on exit; no per-process work in background/other pages.
     bool             system_detail_visible;
     MMProcCPUSample *prev_procs;

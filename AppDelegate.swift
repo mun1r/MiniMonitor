@@ -12,7 +12,7 @@ import UserNotifications
 // - `popoverSession` is bumped on every popover open/close and on sleep, so
 //   an async completion from a previous open can never write into the
 //   current dashboard or restart its timer.
-// - `includeDiskDetail`, `includeSystemDetail` and `alertsSamplingFlag`
+// - `includeDiskDetail`, `includeCPUDetail` and `alertsSamplingFlag`
 //   are the flags crossed between the two threads (AtomicFlag).
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
@@ -30,8 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     private var isPopoverOpen = false
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
-    private let includeSystemDetail = AtomicFlag()
-    private var samplerSystemDetailRevision: UInt64? // sampler queue only
+    private let includeCPUDetail = AtomicFlag()
+    private var samplerCPUDetailRevision: UInt64? // sampler queue only
     private static let alertsEnabledKey = "alertsEnabled"
 
     private var iconOnlyImage: NSImage?
@@ -226,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         cancelWarmups()
         stopTimer()
         if let latestSnapshot {
-            let cleared = snapshotWithoutSystemDetail(latestSnapshot)
+            let cleared = snapshotWithoutCPUDetail(latestSnapshot)
             self.latestSnapshot = cleared
             if isPopoverOpen { dashboard?.update(with: cleared) }
         }
@@ -257,8 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 return
             }
             mm_monitor_handle_wake(monitor)
-            let selection = self.includeSystemDetail.state
-            self.syncSystemDetail(monitor, selection: selection, fullMode: open)
+            let selection = self.includeCPUDetail.state
+            self.syncCPUDetail(monitor, selection: selection, fullMode: open)
             var snap = MMMonitorSnapshot()
             let thermal = Int32(
                 ProcessInfo.processInfo.thermalState.rawValue)
@@ -293,16 +293,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     // Main-thread page selection. Queue every exit before a later re-entry
     // can sample, so even rapid navigation establishes a fresh baseline.
-    private func setSystemDetailVisible(_ visible: Bool) {
-        guard includeSystemDetail.value != visible else { return }
-        includeSystemDetail.value = visible
+    private func setCPUDetailVisible(_ visible: Bool) {
+        guard includeCPUDetail.value != visible else { return }
+        includeCPUDetail.value = visible
         if !visible {
             samplerQueue.async { [weak self] in
                 guard let monitor = self?.monitor else { return }
                 mm_monitor_set_system_detail_visible(monitor, false)
             }
             if let latestSnapshot {
-                let cleared = snapshotWithoutSystemDetail(latestSnapshot)
+                let cleared = snapshotWithoutCPUDetail(latestSnapshot)
                 self.latestSnapshot = cleared
                 dashboard?.update(with: cleared)
             }
@@ -311,17 +311,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     // A queued timer may start after a rapid page round trip, but before
     // its queued exit callback. Reset on the sampled revision as well.
-    private func syncSystemDetail(_ monitor: OpaquePointer,
+    private func syncCPUDetail(_ monitor: OpaquePointer,
                                   selection: (visible: Bool, revision: UInt64),
                                   fullMode: Bool) {
-        if samplerSystemDetailRevision != selection.revision {
+        if samplerCPUDetailRevision != selection.revision {
             mm_monitor_set_system_detail_visible(monitor, false)
-            samplerSystemDetailRevision = selection.revision
+            samplerCPUDetailRevision = selection.revision
         }
         mm_monitor_set_system_detail_visible(monitor, fullMode && selection.visible)
     }
 
-    private func snapshotWithoutSystemDetail(_ snapshot: MMMonitorSnapshot) -> MMMonitorSnapshot {
+    private func snapshotWithoutCPUDetail(_ snapshot: MMMonitorSnapshot) -> MMMonitorSnapshot {
         var result = snapshot
         result.cpuCoreCount = 0
         result.loadAvgAvailable = false
@@ -332,9 +332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     private func currentPageSnapshot(_ snapshot: MMMonitorSnapshot,
                                      revision: UInt64) -> MMMonitorSnapshot {
-        let selection = includeSystemDetail.state
+        let selection = includeCPUDetail.state
         return selection.visible && selection.revision == revision
-            ? snapshot : snapshotWithoutSystemDetail(snapshot)
+            ? snapshot : snapshotWithoutCPUDetail(snapshot)
     }
 
     // MARK: Sampling timer & warmups
@@ -396,8 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 self.alertTickCount = 0
             }
 
-            let selection = self.includeSystemDetail.state
-            self.syncSystemDetail(monitor, selection: selection, fullMode: fullMode)
+            let selection = self.includeCPUDetail.state
+            self.syncCPUDetail(monitor, selection: selection, fullMode: fullMode)
             let diskDetailAtSample = fullMode && self.includeDiskDetail.value
             var refresh = MMStatusRefresh()
             if fullMode {
@@ -452,8 +452,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let work = DispatchWorkItem { [weak self] in
             guard let self, let monitor = self.monitor else { return }
             var snap = MMMonitorSnapshot()
-            let selection = self.includeSystemDetail.state
-            self.syncSystemDetail(monitor, selection: selection, fullMode: true)
+            let selection = self.includeCPUDetail.state
+            self.syncCPUDetail(monitor, selection: selection, fullMode: true)
             mm_monitor_sample_network_warmup(monitor, &snap)
             let snapshot = snap
             DispatchQueue.main.async { [weak self] in
@@ -627,9 +627,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                         path.line(to: NSPoint(x: 10, y: 3))
                         path.line(to: NSPoint(x: 12, y: rect.midY))
                         path.line(to: NSPoint(x: 17, y: rect.midY))
-                    case .moderate:
+                    case .fair:
                         path.append(NSBezierPath(ovalIn: NSRect(x: 4, y: 2, width: 10, height: 10)))
-                    case .heavy:
+                    case .serious:
                         path.move(to: NSPoint(x: 9, y: 13))
                         path.line(to: NSPoint(x: 15, y: 7))
                         path.line(to: NSPoint(x: 9, y: 1))
@@ -655,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     private func updateMenuBarAccessibility(with snapshot: MMMonitorSnapshot?) {
         let thermal = Theme.thermalStatus()
-        var parts = ["Thermal pressure \(thermal.label)"]
+        var parts = ["Thermal state \(thermal.label)"]
         if let snapshot {
             let power = snapshot.powerPresentation
             parts.append(snapshot.cpuAvailable
@@ -702,7 +702,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                                       keyEquivalent: "")
         alertsItem.state = alertsEnabled ? .on : .off
         let needsApproval = LaunchAtLogin.needsApproval
-        let loginTitle = needsApproval ? "Launch at Login (Approval Required)" : "Launch at Login"
+        let loginTitle = needsApproval ? "Open at Login (Approval Required)" : "Open at Login"
         let loginItem = menu.addItem(withTitle: loginTitle,
                                      action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.state = LaunchAtLogin.isEnabled ? .on : (needsApproval ? .mixed : .off)
@@ -892,7 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         } catch {
             NSApp.activate()
             let alert = NSAlert()
-            alert.messageText = "Could not change Launch at Login"
+            alert.messageText = "Could not change Open at Login"
             alert.informativeText = "Move MiniMonitor.app to /Applications, then try again. "
                 + "You can also add it manually in System Settings > General > "
                 + "Login Items & Extensions.\n\n\(error.localizedDescription)"
@@ -968,9 +968,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             if self.monitor == nil {
                 _ = self.ensureMonitorAndSampleLight(force: true)
             }
-            let selection = self.includeSystemDetail.state
+            let selection = self.includeCPUDetail.state
             guard let monitor = self.monitor else { return }
-            self.syncSystemDetail(monitor, selection: selection, fullMode: true)
+            self.syncCPUDetail(monitor, selection: selection, fullMode: true)
             guard let (snapshot, extra) = sample(monitor) else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPopoverOpen,
@@ -994,7 +994,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
 
         includeDiskDetail.value = false
-        setSystemDetailVisible(false)
+        setCPUDetailVisible(false)
         popoverSession += 1
         let session = popoverSession
 
@@ -1010,7 +1010,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         viewController.onPageChanged = { [weak self] page in
             guard let self else { return }
             self.includeDiskDetail.value = (page == .disk)
-            self.setSystemDetailVisible(page == .system)
+            self.setCPUDetailVisible(page == .cpu)
             guard self.isPopoverOpen, page == .disk else { return }
             let flag = self.includeDiskDetail
             self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
@@ -1113,7 +1113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         // stale Running state).
         NetworkDetailView.cancelActiveSpeedTest()
         includeDiskDetail.value = false
-        setSystemDetailVisible(false)
+        setCPUDetailVisible(false)
         cancelWarmups()
         stopEventMonitor()
         popover.contentViewController = nil

@@ -558,13 +558,13 @@ void mm_format_link_speed(double bits_per_second, char *buf, size_t len) {
     }
 }
 
-// ProcessInfo.ThermalState raw values: nominal 0, fair (Moderate) 1,
-// serious (Heavy) 2, critical 3. Unknown future values read as Unknown.
+// ProcessInfo.ThermalState raw values: nominal 0, fair 1,
+// serious 2, critical 3. Unknown future values read as Unknown.
 const char *mm_thermal_state_label(int raw_state) {
     switch (raw_state) {
         case 0:  return "Nominal";
-        case 1:  return "Moderate";
-        case 2:  return "Heavy";
+        case 1:  return "Fair";
+        case 2:  return "Serious";
         case 3:  return "Critical";
         default: return "Unknown";
     }

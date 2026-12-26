@@ -274,7 +274,7 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
 static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime,
                           bool detail_visible) {
     // Load average (1m / 5m / 15m) is independent of CPU tick delta,
-    // but only consumed by the System detail page.
+    // but only consumed by the CPU detail page.
     double la[3] = {0.0, 0.0, 0.0};
     if (detail_visible && getloadavg(la, 3) == 3 &&
         isfinite(la[0]) && isfinite(la[1]) && isfinite(la[2]) &&
@@ -372,7 +372,7 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
     }
 }
 
-// MARK: - Top CPU Processes (System detail only)
+// MARK: - Top CPU Processes (CPU detail only)
 
 #define MM_PROC_PID_LIMIT 8192
 #define MM_PROC_PID_HEADROOM 64

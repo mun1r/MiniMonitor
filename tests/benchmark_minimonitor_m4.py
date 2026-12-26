@@ -665,8 +665,33 @@ def delivery_smoke(version, tree, out):
             stop(proc)
 
 
+POPOVER_MODES = ("open", "system", "cpu", "memory")
+RESOURCE_MODES = ("compact", "detailed", *POPOVER_MODES, "alerts")
+
+
+def resource_page(mode, detail_source):
+    """Resolve a requested UI workload against the revision's actual navigation.
+
+    Historical System contains CPU and memory. Do not report its cost as
+    equivalent to either split page. The legacy system mode targets CPU
+    on a split version; raw and summarized results name the actual page.
+    """
+    if mode == "open":
+        return "Overview"
+    if mode not in POPOVER_MODES:
+        return "Closed"
+    cases = {line.strip() for line in detail_source.splitlines()}
+    if {"case cpu", "case memory"} <= cases:
+        return "Memory" if mode == "memory" else "CPU"
+    if "case system" in cases:
+        return "System (combined)"
+    raise RuntimeError("Unsupported detail page layout for benchmark revision")
+
+
 def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
     ensure_quit()
+    detail_source = (tree / "DetailShared.swift").read_text() if mode in ("system", "cpu", "memory") else ""
+    page = resource_page(mode, detail_source)
     tag = f"{profile}-{mode}-r{round_no}-{version}"
     seconds = args.alerts_seconds if mode == "alerts" and args.alerts_seconds else args.seconds
     print(f"\n[RESOURCE] {tag} | warm-up {args.warmup}s + measure {seconds}s", flush=True)
@@ -680,11 +705,10 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
             # Argument-domain overrides for this process; do not use defaults write.
             proc = subprocess.Popen(app_launch_args(tree, mode), stdout=log, stderr=subprocess.STDOUT,
                                     env=alert_environment(token))
-            if mode in ("open", "system"):
+            if mode in POPOVER_MODES:
                 if not sys.stdin.isatty():
                     raise RuntimeError("Mode popover membutuhkan Terminal interaktif.")
                 time.sleep(3)
-                page = "System" if mode == "system" else "Overview"
                 input(f"Tekan Enter saat siap. Anda punya 10 detik untuk membuka {page}: ")
                 print("Buka popover sekarang; jangan klik Terminal atau tempat lain sampai pengukuran selesai.",
                       flush=True)
@@ -709,7 +733,7 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
                 if index and elapsed > max(5.0, args.interval * 2.5):
                     raise RuntimeError("Jeda sampling terlalu panjang (sleep/stall); ulangi benchmark.")
                 rows.append({"profile": profile, "mode": mode, "round": round_no, "version": version,
-                             "index": index, "utc": iso_now(), "elapsed_s": cur[0]-base[0],
+                             "ui_page": page, "index": index, "utc": iso_now(), "elapsed_s": cur[0]-base[0],
                              "cpu_total_ns": cur[1], "cpu_interval_pct_one_core": cpu if index else None,
                              "rss_mib": cur[2], "footprint_mib": cur[3],
                              "host_cpu_pct": host_cpu_pct(prev[4], cur[4]) if index else None})
@@ -735,7 +759,7 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
             notifications = ""
             observation = ""
             alert_summary = {}
-            if mode in ("open", "system"):
+            if mode in POPOVER_MODES:
                 print("Pengukuran selesai. Lihat popover sebelum kembali ke Terminal.", flush=True)
                 ui_verified = input(f"{page} tetap terbuka sepanjang run? (yes/no/unknown): ").strip().lower()
                 if ui_verified not in ("yes", "no"):
@@ -752,7 +776,7 @@ def app_run(version, mode, round_no, tree, helper, out, args, profile="idle"):
                       f"{alert_summary['notification_attempts']} real submission attempt(s)", flush=True)
                 csv_file(out / (tag + "-alert-evidence.csv"), evidence)
             summary = {"profile": profile, "mode": mode, "round": round_no, "version": version,
-                       "ui_verified": ui_verified, "observed_notifications": notifications,
+                       "ui_page": page, "ui_verified": ui_verified, "observed_notifications": notifications,
                        "ui_observation": observation, **alert_summary,
                        "duration_s": elapsed, "cpu_seconds": cpu_seconds,
                        "host_cpu_median_pct": median([r["host_cpu_pct"] for r in rows if r["host_cpu_pct"] is not None]),
@@ -897,7 +921,7 @@ def summarize_resources(runs):
     for profile, mode in dict.fromkeys((r.get("profile", "idle"), r["mode"]) for r in runs):
         all_runs = [r for r in runs if r["mode"] == mode and r.get("profile", "idle") == profile]
         # Interactive results are only comparable when the intended UI mode was confirmed.
-        if mode in ("open", "system", "alerts"):
+        if mode in (*POPOVER_MODES, "alerts"):
             rounds = {}
             for run in all_runs:
                 if run.get("ui_verified") == "yes":
@@ -907,15 +931,22 @@ def summarize_resources(runs):
                       and run.get("ui_verified") == "yes"]
         else:
             subset = all_runs
+        # A split page and historical combined System are different workloads.
+        # Preserve descriptive medians/deltas, but withhold a reduction claim.
+        before_pages = sorted({r.get("ui_page", mode) for r in subset if r["version"] == "before"})
+        after_pages = sorted({r.get("ui_page", mode) for r in subset if r["version"] == "after"})
+        same_page = len(before_pages) == 1 and before_pages == after_pages
         for metric in fields:
             before = [r[metric] for r in subset if r["version"] == "before"]
             after = [r[metric] for r in subset if r["version"] == "after"]
             a, b = median(before), median(after)
             rows.append({"profile": profile, "mode": mode, "metric": metric,
+                         "before_page": ", ".join(before_pages), "after_page": ", ".join(after_pages),
+                         "same_page": same_page,
                          "excluded_unverified": len(all_runs)-len(subset), "before_runs": len(before),
                          "after_runs": len(after), "before_median": a,
                          "after_median": b, "after_minus_before": b-a if a is not None and b is not None else None,
-                         "reduction_pct": (100*(a-b)/a) if a is not None and b is not None and a>0 else None})
+                         "reduction_pct": (100*(a-b)/a) if same_page and a is not None and b is not None and a>0 else None})
     return rows
 
 
@@ -1049,16 +1080,17 @@ def report(out, meta, runs, rows, alert_checks=(), delivery_checks=()):
              f"- Resource: {meta['options']['seconds']}s / run, {meta['options']['rounds']} rounds per mode.",
              f"- Sensors: {meta['options'].get('sensor_seconds', 'N/A')}s per version per phase; "
              f"{meta['options'].get('sensor_rounds', 1)} round(s), isolated AB/BA.",
-             "- Popover closed and Alerts disabled for compact/detailed. Overview/System popovers are user-confirmed; Alerts is automatically verified with in-process state, notification authorization and engine heartbeats. Incomplete A/B pairs are excluded but retained in raw CSV.",
+             "- Popover closed and Alerts disabled for compact/detailed. Overview, CPU, Memory and historical System popovers are user-confirmed; Alerts is automatically verified with in-process state, notification authorization and engine heartbeats. Incomplete A/B pairs are excluded but retained in raw CSV.",
              "- The redesigned C probe does not measure the OS thermal state; it is passed as unknown in this probe. Popover/alerts checks exercise the app path separately.",
              "- CPU/GPU load profiles are separated. resource_runs.csv records host CPU median/P95 during app runs. Metal command-buffer timing is workload duty cycle, not the GPU device-utilization percentage.",
-             "- CPU % uses cumulative process CPU time converted from Mach ticks to nanoseconds: 100% = one logical core. Positive reduction is improvement.",
+             "- CPU % uses cumulative process CPU time converted from Mach ticks to nanoseconds: 100% = one logical core. Positive reduction indicates lower measured resource usage for comparable workloads.",
              "- RAM is process RSS and physical footprint in MiB. Footprint is generally more informative on macOS.",
              "", "## Process resource comparison (median of runs)", "",
-             "| Profile | Mode | Metric | Before | After | Reduction % | Unverified runs excluded |",
-             "|---|---|---|---:|---:|---:|---:|"]
+             "- Different actual pages (e.g. legacy System vs split CPU/Memory) are distinct workloads: medians are descriptive and reduction is N/A.", "",
+             "| Profile | Mode | Page before → after | Metric | Before | After | Reduction % | Unverified runs excluded |",
+             "|---|---|---|---|---:|---:|---:|---:|"]
     for r in resource:
-        lines.append(f"| {r['profile']} | {r['mode']} | {r['metric']} | {fmt(r['before_median'])} | "
+        lines.append(f"| {r['profile']} | {r['mode']} | {r['before_page']} → {r['after_page']} | {r['metric']} | {fmt(r['before_median'])} | "
                      f"{fmt(r['after_median'])} | {fmt(r['reduction_pct'],2)} | {r['excluded_unverified']} |")
     if any(r["mode"] == "alerts" for r in runs):
         lines += ["", "## Alerts automatic verification (real workload)",
@@ -1160,8 +1192,10 @@ def report(out, meta, runs, rows, alert_checks=(), delivery_checks=()):
     print("\n=== RESOURCE SUMMARY ===")
     for r in resource:
         if r["metric"] in ("avg_cpu_pct_one_core", "footprint_median_mib", "rss_median_mib"):
+            reduction = r["reduction_pct"]
+            note = f"reduction {fmt(reduction, 2)}%" if reduction is not None else "reduction N/A"
             print(f"{r['profile']:9} {r['mode']:9} {r['metric']:26} {fmt(r['before_median'])} → {fmt(r['after_median'])} "
-                  f"(reduction {fmt(r['reduction_pct'],2)}%)")
+                  f"({note})")
     print(f"\nReport: {out / 'report.md'}", flush=True)
 
 
@@ -1299,6 +1333,25 @@ def self_test():
     result = summarize_resources(checked + unverified)[0]
     assert result["before_runs"] == result["after_runs"] == 1
     assert result["excluded_unverified"] == 2 and result["reduction_pct"] == 50
+    legacy_detail = "    case system\n    case network"
+    split_detail = "    case cpu\n    case memory\n    case network"
+    assert resource_page("open", "") == "Overview"
+    assert resource_page("alerts", "") == "Closed"
+    for mode in ("system", "cpu", "memory"):
+        assert resource_page(mode, legacy_detail) == "System (combined)"
+    assert resource_page("system", split_detail) == "CPU"
+    assert resource_page("cpu", split_detail) == "CPU"
+    assert resource_page("memory", split_detail) == "Memory"
+    for mode in ("system", "cpu", "memory"):
+        different = [dict(x, mode=mode, ui_page=resource_page(mode,
+                     legacy_detail if x["version"] == "before" else split_detail)) for x in checked]
+        comparison = summarize_resources(different)[0]
+        assert not comparison["same_page"] and comparison["reduction_pct"] is None
+        assert comparison["before_median"] == 2 and comparison["after_median"] == 1
+        same = [dict(x, ui_page=resource_page(mode, split_detail)) for x in different]
+        assert summarize_resources(same)[0]["reduction_pct"] == 50
+        invalid = [dict(x, ui_verified="no" if x["version"] == "after" else "yes") for x in same]
+        assert summarize_resources(invalid)[0]["excluded_unverified"] == 2
     with tempfile.TemporaryDirectory() as d:
         # Verify the persistent child cleanup, without exercising Metal or hardware.
         from types import SimpleNamespace
@@ -1338,7 +1391,7 @@ def parse_args():
     p.add_argument("--cooldown", type=float, default=3, help="idle seconds between runs/phases (default 3)")
     p.add_argument("--rounds", type=int, default=2, help="number of paired runs per mode; order AB, BA ...")
     p.add_argument("--interval", type=float, default=2, help="process resource polling interval (seconds)")
-    p.add_argument("--modes", default="compact", help="comma-separated compact,detailed,open,system,alerts (popover modes are interactive; detailed is legacy-only)")
+    p.add_argument("--modes", default="compact", help="comma-separated compact,detailed,open,cpu,memory,system,alerts (system is a legacy CPU-page alias; popover modes are interactive; detailed is legacy-only)")
     p.add_argument("--sensor-seconds", type=float, default=120, help="sensor measurement per version per phase; 0 skips sensors")
     p.add_argument("--sensor-rounds", type=int, default=1, help="isolated A/B rounds per sensor phase (2 gives AB/BA)")
     p.add_argument("--sensor-phases", default=None,
@@ -1376,8 +1429,8 @@ def parse_args():
         p.error("invalid duration, interval, rounds or load workers")
     args.modes = [x.strip() for x in args.modes.split(",") if x.strip()]
     if (not args.modes or len(set(args.modes)) != len(args.modes)
-        or any(x not in ("compact","detailed","open","system","alerts") for x in args.modes)):
-        p.error("--modes expects unique compact,detailed,open,system,alerts values")
+        or any(x not in RESOURCE_MODES for x in args.modes)):
+        p.error("--modes expects unique compact,detailed,open,cpu,memory,system,alerts values")
     args.resource_loads = [x.strip() for x in args.resource_loads.split(",") if x.strip()]
     if (not args.resource_loads or len(set(args.resource_loads)) != len(args.resource_loads)
             or any(x not in ("idle", "cpu-load", "gpu-load", "mixed") for x in args.resource_loads)):
@@ -1402,7 +1455,7 @@ def parse_args():
         p.error("--sensor-only requires --sensor-seconds > 0")
     if args.alerts_delivery_test and (args.sensor_only or "alerts" not in args.modes):
         p.error("--alerts-delivery-test requires alerts resource mode")
-    if not args.alerts_check_only and not args.sensor_only and any(m in args.modes for m in ("open", "system")) and not sys.stdin.isatty():
+    if not args.alerts_check_only and not args.sensor_only and any(m in args.modes for m in POPOVER_MODES) and not sys.stdin.isatty():
         p.error("popover modes require interactive Terminal")
     if args.sensor_seconds and args.sensor_seconds < args.sensor_interval * 3:
         p.error("sensor phase is too short for at least three samples")

@@ -27,8 +27,8 @@ enum Theme {
     /// and Memory purple. Amber/red stay reserved for warning states.
     static let storage = adaptive(dark: (0.24, 0.84, 0.71), light: (0.02, 0.52, 0.46)) // Teal
     static let good = adaptive(dark: (0.34, 0.82, 0.45), light: (0.11, 0.60, 0.25))    // Green (Nominal)
-    static let warn = adaptive(dark: (0.98, 0.78, 0.20), light: (0.85, 0.54, 0.02))    // Yellow/Amber (Moderate)
-    static let heavy = adaptive(dark: (0.98, 0.54, 0.22), light: (0.88, 0.36, 0.04))   // Orange (Heavy)
+    static let warn = adaptive(dark: (0.98, 0.78, 0.20), light: (0.85, 0.54, 0.02))    // Yellow/Amber (Fair)
+    static let serious = adaptive(dark: (0.98, 0.54, 0.22), light: (0.88, 0.36, 0.04))   // Orange (Serious)
     static let hot = adaptive(dark: (0.96, 0.38, 0.40), light: (0.84, 0.15, 0.18))     // Red (Critical)
     // Shared pill geometry: badges, copy rows, and header/footer
     // buttons all use one radius and resting/hover alpha ladder.
@@ -60,19 +60,19 @@ enum Theme {
     private static func color(for accent: ThermalAccent) -> NSColor {
         switch accent {
         case .warn: return warn
-        case .heavy: return heavy
+        case .serious: return serious
         case .hot: return hot
         case .secondaryNeutral: return secondaryText
         case .neutral: return .labelColor
         }
     }
 
-    /// Thermal pressure indicator color (green / yellow / orange / red).
+    /// Thermal state indicator color (green / yellow / orange / red).
     static func thermalIndicatorColor(rawValue: Int) -> NSColor {
         switch thermalIconLevel(rawValue: rawValue) {
         case .nominal:  return good
-        case .moderate: return warn
-        case .heavy:    return heavy
+        case .fair: return warn
+        case .serious:    return serious
         case .critical: return hot
         case .unknown:  return secondaryText
         }
@@ -89,14 +89,14 @@ enum Theme {
         guard increasedContrast else { return thermalIndicatorColor(rawValue: rawValue) }
         switch thermalIconLevel(rawValue: rawValue) {
         case .nominal: return iconGreen
-        case .moderate: return iconAmber
-        case .heavy: return iconOrange
+        case .fair: return iconAmber
+        case .serious: return iconOrange
         case .critical: return iconRed
         case .unknown: return .labelColor
         }
     }
 
-    /// Human-readable label and accent color for macOS thermal pressure.
+    /// Human-readable label and accent color for macOS thermal state.
     static func thermalStatus(
         _ state: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) -> (label: String, color: NSColor) {
@@ -222,7 +222,7 @@ enum Symbol {
 // MARK: - Small view builders
 
 /// One section-title token for every detail page (Memory, Local
-/// IPv4, Live activity, SMART, Thermal Pressure).
+/// IPv4, Live activity, SMART, Thermal State).
 func makeSectionTitle(_ text: String) -> NSTextField {
     makeLabel(text, font: .systemFont(ofSize: 11, weight: .semibold),
               color: Theme.secondaryText)

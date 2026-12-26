@@ -234,8 +234,9 @@ def verify_window(records, start, end):
 
 
 def run_scenarios(pure_logic, executable, version):
-    # Select the public vocabulary by the redesign's separate presentation
-    # API, not by looking at the event messages or engine thresholds.
+    # Historical redesign versions used Moderate/Heavy thermal-pressure
+    # wording. Current and pre-redesign versions use Apple's thermal-state
+    # terms. Select by the old presentation API, not the event messages.
     defines = (["-D", "MM_BENCH_THERMAL_PRESSURE"]
                if "func thermalPressureDescription(" in pure_logic.read_text() else [])
     subprocess.run(["swiftc", "-warnings-as-errors", *defines, str(pure_logic), str(SCENARIOS),
