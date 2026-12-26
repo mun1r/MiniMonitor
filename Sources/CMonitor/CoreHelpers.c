@@ -14,6 +14,13 @@ MMStatusRefresh mm_status_refresh_due(bool full_mode, bool force_status,
     return refresh;
 }
 
+double mm_sample_midpoint(double begin, double end) {
+    if (!isfinite(begin) || !isfinite(end) || begin < 0.0 || end < begin) {
+        return NAN;
+    }
+    return begin + (end - begin) * 0.5;
+}
+
 double mm_clamp(double v, double lo, double hi) {
     if (isnan(v)) return lo;
     if (v < lo) return lo;

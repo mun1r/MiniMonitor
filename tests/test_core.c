@@ -1278,7 +1278,21 @@ static void test_status_refresh_due(void) {
     assert(refresh.networkAttempted && refresh.diskAttempted);
 }
 
+static void test_sample_midpoint(void) {
+    assert(fabs(mm_sample_midpoint(100.0, 100.2) - 100.1) < 1e-9);
+    assert(mm_sample_midpoint(0.0, 0.0) == 0.0);
+    assert(isnan(mm_sample_midpoint(2.0, 1.0)));
+    assert(isnan(mm_sample_midpoint(NAN, 1.0)));
+    assert(isnan(mm_sample_midpoint(0.0, INFINITY)));
+    assert(isnan(mm_sample_midpoint(-1.0, 0.0)));
+    // Counter intervals must follow acquisition, not timer dispatch.
+    double before = mm_sample_midpoint(10.1, 10.3);
+    double after = mm_sample_midpoint(12.9, 13.1);
+    assert(fabs(after - before - 2.8) < 1e-9);
+}
+
 int main(void) {
+    test_sample_midpoint();
     test_energy_unit_scale();
     test_ioreport_channel_kind();
     test_clpc_m4_energy_ids();

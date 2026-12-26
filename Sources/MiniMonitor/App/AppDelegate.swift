@@ -47,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     var alertsEnabled = false
     let alertsSamplingFlag = AtomicFlag()
     var alertEngine = AlertEngine()
+    var alertFreshness = AlertFreshnessGate()
     // Opt-in alert ticks, sampler queue only; counts across popover
     // modes so SMART does not stop while a non-Disk page is open.
     var alertTickCount = 0
@@ -168,15 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 if let snapshot {
                     self.latestSnapshot = snapshot
                     self.updateMenuBar(with: snapshot)
-                    // Light sample: CPU/memory/network rates plus
-                    // periodic total power, but no fresh disk/SMART
-                    // or IP/configd lookup, so those alert baselines
-                    // wait for a fresh sample instead of acting on
-                    // stale data.
-                    self.evaluateAlerts(with: snapshot,
-                                        networkFresh: false,
-                                        diskFresh: false,
-                                        smartFresh: false)
+                    // Startup samples update the UI only; the timer
+                    // establishes the first fresh alert baselines.
                 }
                 // Timer runs even when create failed: it retries
                 // creation with backoff instead of leaving fake
@@ -242,6 +236,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     @objc private func handleSleep(_ notification: Notification) {
         isSleeping = true
+        alertsSamplingFlag.value = false
+        alertFreshness.reset()
         // A pre-sleep detail page is stale context after wake, however
         // short the sleep was.
         lastClosedPage = .overview
@@ -265,6 +261,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     @objc private func handleWake(_ notification: Notification) {
         guard isSleeping else { return }
         isSleeping = false
+        alertsSamplingFlag.value = alertsEnabled
+        alertFreshness.reset()
         let open = isPopoverOpen
         popoverSession += 1
         let session = popoverSession
@@ -304,10 +302,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 let snapshot = self.currentPageSnapshot(snapshot, revision: selection.revision)
                 self.latestSnapshot = snapshot
                 self.updateMenuBar(with: snapshot)
-                self.evaluateAlerts(with: snapshot,
-                                    networkFresh: open,
-                                    diskFresh: open,
-                                    smartFresh: false)
+                // Wake refreshes the UI. The first regular tick
+                // supplies actual status-attempt flags to alerts.
                 if self.isPopoverOpen, let dashboard = self.dashboard {
                     dashboard.update(with: snapshot)
                     self.resizePopoverToFit(resetStableHeight: true)
@@ -395,10 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                           self.timerGeneration == generation else { return }
                     self.latestSnapshot = snapshot
                     self.updateMenuBar(with: snapshot)
-                    self.evaluateAlerts(with: snapshot,
-                                        networkFresh: false,
-                                        diskFresh: false,
-                                        smartFresh: false)
+                    // Recovery is not a regular alert observation.
                     if fullMode, self.isPopoverOpen,
                        let dashboard = self.dashboard,
                        self.popoverSession == session {
@@ -409,15 +402,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 return
             }
             guard let monitor = self.monitor else { return }
+            let alertsSelection = self.alertsSamplingFlag.state
             var snap = MMMonitorSnapshot()
             let thermal = Int32(
                 ProcessInfo.processInfo.thermalState.rawValue)
+            let capture = alertsSelection.visible ? AlertCapture(
+                revision: alertsSelection.revision,
+                sampledAt: ProcessInfo.processInfo.systemUptime,
+                thermalRawValue: Int(thermal)) : nil
             // Opt-in status refreshes: every 30 s in light mode, SMART
             // every 5 min in either mode (60 s internal throttle).
             // Start with real baselines on the first enabled tick.
             var slowRefresh = false
             var smartRefresh = false
-            if self.alertsSamplingFlag.value {
+            if alertsSelection.visible {
                 slowRefresh = !fullMode && self.alertTickCount % 15 == 0
                 smartRefresh = self.alertTickCount % 150 == 0
                 self.alertTickCount = (self.alertTickCount + 1) % 150
@@ -462,7 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
                 let snapshot = self.currentPageSnapshot(snapshot, revision: selection.revision)
                 self.latestSnapshot = snapshot
                 self.updateMenuBar(with: snapshot)
-                self.evaluateAlerts(with: snapshot,
+                self.evaluateAlerts(with: snapshot, capture: capture,
                                     networkFresh: networkFresh,
                                     diskFresh: diskFresh,
                                     smartFresh: smartFresh)
@@ -916,32 +914,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             guard self.isPopoverOpen else { return }
             if page == .disk {
                 let flag = self.includeDiskDetail
-                self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
-                    guard flag.value else { return nil }
-                    var snap = MMMonitorSnapshot()
-                    let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
-                    return (snap, smartFresh)
-                }, onRefresh: { [weak self] snapshot, smartFresh in
-                    // Off-cadence page refreshes must not advance thermal,
-                    // memory, network or capacity debounce. SMART has no
-                    // sustained counter, so deliver its actual observation.
-                    guard let self, self.alertsEnabled, smartFresh, snapshot.hasSmart,
-                          !self.isSleeping else { return }
-                    let smart = AlertSmartState(statusOK: snapshot.smartStatusOK,
-                                                mediaErrors: snapshot.smartMediaErrors)
-                    if let event = self.alertEngine.evaluateSmart(
-                        smart, now: ProcessInfo.processInfo.systemUptime) {
-                        self.postAlertNotification(event)
-                    }
-                })
+                let alertsFlag = self.alertsSamplingFlag
+                self.sampleAndRefresh(session: self.popoverSession, checkSleeping: true,
+                    sample: { monitor -> (MMMonitorSnapshot, (Bool, AlertCapture?))? in
+                        guard flag.value else { return nil }
+                        let selection = alertsFlag.state
+                        let capture = selection.visible ? AlertCapture(
+                            revision: selection.revision,
+                            sampledAt: ProcessInfo.processInfo.systemUptime,
+                            thermalRawValue: -1) : nil
+                        var snap = MMMonitorSnapshot()
+                        let smartFresh = mm_monitor_sample_disk_detail(monitor, &snap)
+                        return (snap, (smartFresh, capture))
+                    }, onRefresh: { [weak self] snapshot, observation in
+                        // Off-cadence SMART must not advance other debounce counts.
+                        guard let self, observation.0, snapshot.hasSmart else { return }
+                        self.evaluateFreshSmart(with: snapshot, capture: observation.1)
+                    })
             } else if page == .memoryProcesses {
                 let flag = self.includeMemoryProcesses
-                self.sampleAndRefresh(session: self.popoverSession, sample: { monitor -> (MMMonitorSnapshot, Bool)? in
-                    guard flag.value else { return nil }
-                    var snap = MMMonitorSnapshot()
-                    mm_monitor_sample_memory_processes(monitor, true, &snap)
-                    return (snap, false)
-                }, onRefresh: { _, _ in })
+                self.sampleAndRefresh(session: self.popoverSession, checkSleeping: true,
+                    sample: { monitor -> (MMMonitorSnapshot, Bool)? in
+                        guard flag.value else { return nil }
+                        var snap = MMMonitorSnapshot()
+                        mm_monitor_sample_memory_processes(monitor, true, &snap)
+                        return (snap, false)
+                    }, onRefresh: { _, _ in })
             }
         }
 

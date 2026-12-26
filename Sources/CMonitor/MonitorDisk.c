@@ -271,8 +271,9 @@ static bool mm_is_virtual_disk_driver(io_registry_entry_t entry) {
 // reporting a partial sum as "all physical drives" would be a fabrication.
 // Zero counters are valid readings.
 bool mm_read_disk_driver_samples(MMDiskDriverSample *samples,
-                                        int *out_count) {
-    if (!samples || !out_count) return false;
+                                        int *out_count, double *sample_uptime) {
+    if (!samples || !out_count || !sample_uptime) return false;
+    double begin = mm_uptime_seconds();
     *out_count = 0;
     io_iterator_t iter = 0;
     if (IOServiceGetMatchingServices(MM_IO_MAIN_PORT, IOServiceMatching("IOBlockStorageDriver"), &iter) != KERN_SUCCESS) {
@@ -326,15 +327,18 @@ bool mm_read_disk_driver_samples(MMDiskDriverSample *samples,
     }
     IOObjectRelease(iter);
     if (!ok || count == 0) return false;
+    *sample_uptime = mm_sample_midpoint(begin, mm_uptime_seconds());
+    if (!isfinite(*sample_uptime)) return false;
     *out_count = count;
     return true;
 }
 
-void mm_update_disk_io(MMSystemMonitor *m, double now_uptime) {
+void mm_update_disk_io(MMSystemMonitor *m) {
+    double now_uptime = 0.0;
     MMDiskDriverSample samples[MM_MAX_DISK_DRIVERS];
     int sample_count = 0;
     MMDiskIOResult result;
-    bool ok = mm_read_disk_driver_samples(samples, &sample_count) &&
+    bool ok = mm_read_disk_driver_samples(samples, &sample_count, &now_uptime) &&
               mm_disk_io_state_update(&m->disk_io_state, samples,
                                       sample_count, now_uptime, &result);
     if (!ok) {

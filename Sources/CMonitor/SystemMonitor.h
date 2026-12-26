@@ -206,7 +206,7 @@ void mm_monitor_record_wifi(MMSystemMonitor *m,
                             const char *iface_name);
 
 // thermal_state_raw is ProcessInfo.ThermalState.rawValue sampled by
-// Swift at dispatch time; it is recorded with each power-history point.
+// Swift on the sampling queue; it is recorded with each power-history point.
 void mm_monitor_sample_light(MMSystemMonitor *m, bool force_sensors,
                              int thermal_state_raw,
                              MMMonitorSnapshot *out_snap);
@@ -246,6 +246,8 @@ MMStatusRefresh mm_status_refresh_due(bool full_mode, bool force_status,
                                      bool missing_ipv4, double ip_age,
                                      double disk_age);
 double mm_clamp(double v, double lo, double hi);
+// Approximate the acquisition time of a counter read, not its caller's tick.
+double mm_sample_midpoint(double begin, double end);
 void mm_history_push(double *arr, int *count, double value);
 // Joules per unit, or -1 for an unknown/absent unit label: an unknown
 // scale is never guessed (it could be off by orders of magnitude).

@@ -15,6 +15,24 @@ enum PureTests {
     }
 
     static func main() {
+        // Delayed delivery, old enable epochs, and SMART-only observations
+        // must not inflate the regular alert debounce.
+        var freshness = AlertFreshnessGate()
+        func capture(_ t: Double, revision: UInt64 = 2) -> AlertCapture {
+            AlertCapture(revision: revision, sampledAt: t, thermalRawValue: 2)
+        }
+        check(freshness.accept(capture(10, revision: 1), revision: 2, now: 10, regular: true) == .reject, "old alert epoch rejected")
+        check(freshness.accept(capture(10), revision: 2, now: 17, regular: true) == .reject, "stale alert rejected")
+        check(freshness.accept(capture(12), revision: 2, now: 11, regular: true) == .reject, "future alert rejected")
+        check(freshness.accept(capture(11), revision: 2, now: 11, regular: true) == .accept, "fresh alert accepted")
+        check(freshness.accept(capture(11), revision: 2, now: 12, regular: true) == .reject, "duplicate alert rejected")
+        check(freshness.accept(capture(10), revision: 2, now: 12, regular: true) == .reject, "out-of-order alert rejected")
+        check(freshness.accept(capture(16), revision: 2, now: 16, regular: false) == .accept, "fresh SMART-only capture accepted")
+        check(freshness.accept(capture(18), revision: 2, now: 18, regular: true) == .acceptAfterGap, "SMART-only capture does not hide regular tick gap")
+        freshness.reset()
+        check(freshness.accept(capture(20, revision: 3), revision: 3, now: 21, regular: true) == .accept, "new epoch accepted after reset")
+        check(freshness.accept(capture(.nan, revision: 3), revision: 3, now: 21, regular: true) == .reject, "invalid timestamp rejected")
+
         // JSON number type rejection: bool/string/null/missing rejected.
         check(jsonNumber(NSNumber(value: 42.5)) == 42.5, "json number accepted")
         check(jsonNumber(NSNumber(value: true)) == nil, "json bool rejected")

@@ -118,10 +118,11 @@ MMSystemMonitor *mm_monitor_create(void) {
     mm_disk_io_state_init(&m->disk_io_state);
     MMDiskDriverSample disk_samples[MM_MAX_DISK_DRIVERS];
     int disk_sample_count = 0;
-    if (mm_read_disk_driver_samples(disk_samples, &disk_sample_count)) {
+    double disk_sample_uptime = 0.0;
+    if (mm_read_disk_driver_samples(disk_samples, &disk_sample_count, &disk_sample_uptime)) {
         MMDiskIOResult disk_result;
         if (mm_disk_io_state_update(&m->disk_io_state, disk_samples,
-                                    disk_sample_count, mm_uptime_seconds(),
+                                    disk_sample_count, disk_sample_uptime,
                                     &disk_result)) {
             m->snap.diskIOAvailable = true;
             m->snap.diskIORateAvailable = false;
@@ -276,8 +277,7 @@ void mm_monitor_handle_wake(MMSystemMonitor *m) {
 
 // MARK: - CPU (overall, per-core, load average)
 
-static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_uptime,
-                          bool detail_visible) {
+static void mm_update_cpu(MMSystemMonitor *m, bool push_history, bool detail_visible) {
     // Load average (1m / 5m / 15m) is independent of CPU tick delta,
     // but only consumed by the CPU detail page.
     double la[3] = {0.0, 0.0, 0.0};
@@ -292,6 +292,7 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
         m->snap.loadAvgAvailable = false;
     }
 
+    double now_uptime = mm_uptime_seconds();
     if (m->prev_cpu_info) {
         double elapsed = now_uptime - m->last_cpu_uptime;
         if (elapsed < 0.4) {
@@ -301,20 +302,13 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
             }
             return;
         }
-        if (elapsed > 15.0) {
-            vm_size_t sz = (vm_size_t)m->prev_cpu_info_count *
-                           sizeof(integer_t);
-            vm_deallocate(mach_task_self_,
-                          (vm_address_t)m->prev_cpu_info, sz);
-            m->prev_cpu_info = NULL;
-            m->prev_cpu_info_count = 0;
-        }
     }
 
     natural_t num_cpus = 0;
     processor_info_array_t info = NULL;
     mach_msg_type_number_t num_info = 0;
 
+    double read_begin = mm_uptime_seconds();
     if (host_processor_info(m->host_port, PROCESSOR_CPU_LOAD_INFO, &num_cpus, &info, &num_info) != KERN_SUCCESS || !info) {
         m->snap.cpuAvailable = false;
         m->snap.cpuCoreCount = 0;
@@ -323,7 +317,17 @@ static void mm_update_cpu(MMSystemMonitor *m, bool push_history, double now_upti
         }
         return;
     }
-    m->last_cpu_uptime = now_uptime;
+    // The host counters were read inside the call, not at tick dispatch.
+    double sampled = mm_sample_midpoint(read_begin, mm_uptime_seconds());
+    if (m->prev_cpu_info && (!isfinite(sampled) || !isfinite(m->last_cpu_uptime) ||
+                            sampled <= m->last_cpu_uptime ||
+                            sampled - m->last_cpu_uptime > 15.0)) {
+        vm_deallocate(mach_task_self_, (vm_address_t)m->prev_cpu_info,
+                      (vm_size_t)m->prev_cpu_info_count * sizeof(integer_t));
+        m->prev_cpu_info = NULL;
+        m->prev_cpu_info_count = 0;
+    }
+    m->last_cpu_uptime = sampled;
 
     double total_user = 0.0, total_sys = 0.0, total_all = 0.0;
     int core_count = 0;
@@ -463,9 +467,8 @@ static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
         // process was measured at the start of the enumeration.
         double read_begin = mm_uptime_seconds();
         int ret = proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &ai, (int)sizeof(ai));
-        double read_end = mm_uptime_seconds();
-        if (!isfinite(read_begin) || read_begin < 0.0 ||
-            !isfinite(read_end) || read_end < read_begin ||
+        double sample_uptime = mm_sample_midpoint(read_begin, mm_uptime_seconds());
+        if (!isfinite(sample_uptime) ||
             ret != (int)sizeof(ai) || ai.pbsd.pbi_pid != (uint32_t)pid ||
             !ai.pbsd.pbi_start_tvsec || ai.pbsd.pbi_start_tvusec >= 1000000 ||
             ai.ptinfo.pti_total_user > UINT64_MAX - ai.ptinfo.pti_total_system) {
@@ -478,7 +481,7 @@ static void mm_update_top_processes(MMSystemMonitor *m, double now_uptime) {
             .start_sec = ai.pbsd.pbi_start_tvsec,
             .start_usec = ai.pbsd.pbi_start_tvusec,
             .total_cpu_ticks = ai.ptinfo.pti_total_user + ai.ptinfo.pti_total_system,
-            .sample_uptime = read_begin + (read_end - read_begin) * 0.5
+            .sample_uptime = sample_uptime
         };
         while (prev_index < m->prev_proc_count &&
                m->prev_procs[prev_index].pid < curr->pid) {
@@ -650,12 +653,12 @@ static MMStatusRefresh mm_sample(MMSystemMonitor *m, bool force_sensors,
 
     if (!full_mode) mm_monitor_set_system_detail_visible(m, false);
     bool detail_visible = full_mode && m->system_detail_visible;
-    mm_update_cpu(m, push_history, now, detail_visible);
-    if (detail_visible) mm_update_top_processes(m, mm_uptime_seconds());
+    mm_update_cpu(m, push_history, detail_visible);
     mm_update_memory(m, push_history);
-    mm_update_network(m, refresh.networkAttempted, push_history, false, true, now);
+    mm_update_network(m, refresh.networkAttempted, push_history, false, true);
 
     bool first_light = !full_mode && m->light_tick_count == 0;
+    now = mm_uptime_seconds();
     if (force_sensors || first_light ||
         (now - m->last_power_uptime) >= (full_mode ? 5.0 : 6.0)) {
         mm_update_power(m);
@@ -663,9 +666,12 @@ static MMStatusRefresh mm_sample(MMSystemMonitor *m, bool force_sensors,
         if (push_history) mm_record_power_history(m);
     }
     if (refresh.diskAttempted) {
+        m->last_disk_uptime = mm_uptime_seconds();
         mm_update_disk(m);
-        m->last_disk_uptime = now;
     }
+    // Process enumeration can be relatively expensive. Keep it after the
+    // primary sensor reads so variable scan time does not skew their timing.
+    if (detail_visible) mm_update_top_processes(m, mm_uptime_seconds());
     if (!full_mode) m->light_tick_count++;
     if (out_snap) *out_snap = m->snap;
     return refresh;
@@ -693,8 +699,7 @@ MMStatusRefresh mm_monitor_sample_alerts(MMSystemMonitor *m,
 
 void mm_monitor_sample_network_warmup(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
     if (!m) return;
-    double now = mm_uptime_seconds();
-    mm_update_network(m, false, false, true, false, now);
+    mm_update_network(m, false, false, true, false);
     if (out_snap) *out_snap = m->snap;
 }
 
@@ -712,7 +717,7 @@ bool mm_monitor_sample_smart(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
 
 bool mm_monitor_sample_disk_detail(MMSystemMonitor *m, MMMonitorSnapshot *out_snap) {
     if (!m) return false;
-    mm_update_disk_io(m, mm_uptime_seconds());
+    mm_update_disk_io(m);
     mm_update_external_volumes(m);
     return mm_monitor_sample_smart(m, out_snap);
 }

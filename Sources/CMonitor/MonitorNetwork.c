@@ -362,8 +362,8 @@ void mm_update_network(MMSystemMonitor *m,
                               bool refresh_ip,
                               bool push_history,
                               bool replace_last,
-                              bool commit_baseline,
-                              double now_uptime) {
+                              bool commit_baseline) {
+    double now_uptime = 0.0;
     m->snap.networkAvailable = false;
     m->snap.networkRateAvailable = false;
     int mib[6] = { CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0 };
@@ -387,6 +387,7 @@ void mm_update_network(MMSystemMonitor *m,
         m->net_sysctl_cap = cap;
     }
     len = m->net_sysctl_cap;
+    double read_begin = mm_uptime_seconds();
     int rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
     if (rc != 0 && errno == ENOMEM) {
         size_t needed = 0;
@@ -402,9 +403,12 @@ void mm_update_network(MMSystemMonitor *m,
         m->net_sysctl_buf = nb;
         m->net_sysctl_cap = needed * 2;
         len = m->net_sysctl_cap;
+        read_begin = mm_uptime_seconds();
         rc = sysctl(mib, 6, m->net_sysctl_buf, &len, NULL, 0);
     }
-    if (rc != 0 || len == 0) {
+    // Retry/setup and parsing are not part of the counter interval.
+    now_uptime = mm_sample_midpoint(read_begin, mm_uptime_seconds());
+    if (rc != 0 || len == 0 || !isfinite(now_uptime)) {
         parse_ok = false;
         goto finish_history;
     }
@@ -484,7 +488,7 @@ void mm_update_network(MMSystemMonitor *m,
     if (!parse_ok) goto finish_history;
 
     if (refresh_ip) {
-        mm_refresh_network_ip(m, has_physical, now_uptime, &lookup);
+        mm_refresh_network_ip(m, has_physical, mm_uptime_seconds(), &lookup);
         ip_refreshed = true;
     }
 
@@ -587,7 +591,7 @@ finish_history:
             for (int i = 0; i < m->net_iface_count; i++) {
                 m->net_ifaces[i].seen_this_tick = false;
             }
-            mm_refresh_network_ip(m, false, now_uptime, &lookup);
+            mm_refresh_network_ip(m, false, mm_uptime_seconds(), &lookup);
         }
         m->snap.networkAvailable = false;
         m->snap.networkRateAvailable = false;
