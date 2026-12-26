@@ -9,6 +9,20 @@
   every logical core is rejected instead of ranking first; and
   `SystemDetailView.swift` is split into `CPUDetailView.swift` and
   `MemoryDetailView.swift` with no behavioral change.
+- Match the popover and right-click menu to the macOS system appearance:
+  the popover now uses vibrant light/dark from `NSApp.effectiveAppearance`
+  instead of resetting to its vibrant-light default, the options menu uses
+  the same effective appearance explicitly, and Auto light/dark transitions
+  update an open popover.
+- Make status-item clicking behave like Vorssaint/system menu bar items:
+  the popover is `.applicationDefined` with instant show/hide
+  (`animates = false`, so no double-flicker), dismissal is owned by
+  MiniMonitor (outside-click monitors that ignore the icon itself, Esc),
+  a right-mouse-up opens the options menu and any other click toggles
+  the popover from `isShown`, with no suppression layers swallowing
+  deliberate clicks. A click that dismisses the options menu only
+  closes the menu, as in Vorssaint.
+
 - Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
   - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted
     dynamically by **Apple Silicon Thermal Pressure** (green Nominal,
