@@ -26,6 +26,43 @@ test -f ./build.sh && ./build.sh && rm -rf /Applications/MiniMonitor.app.new && 
 
 The right-click menu displays `MiniMonitor <version> (<build>) · <commit>` so the running build is always identifiable.
 
+## Optional M4 A/B benchmark
+
+Quit MiniMonitor and run the standalone benchmark from the repository root
+with Python 3.9+ and the macOS 27 Xcode/CLT toolchain:
+
+```sh
+git fetch origin main
+python3 tests/benchmark_minimonitor_m4.py
+```
+
+Or run it directly from `tests/` with `./benchmark_minimonitor_m4.py`.
+The defaults compare pre-optimization `5d92e09` with merged PR #44
+(`4876070`), using disposable detached worktrees and alternating A/B order.
+Use `--before` / `--after` to select other revisions. No installation or
+sudo is needed; keep the Mac awake and background load comparable. The
+default is two paired 60 s runs per Compact/Detailed mode plus a 120 s
+paired sensor phase (roughly 13 minutes excluding builds).
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --seconds 120 --rounds 2 \
+  --modes compact,detailed,open,alerts --sensor-seconds 180 --load-workers 2
+```
+
+Open and Alerts modes are interactive; authorize notifications first for
+Alerts and verify its checkmark. Use a longer measurement (e.g. `--seconds 360`)
+for Alerts to include the ~5-minute SMART cadence. CPU load workers run only
+during the optional sensor-load phase. See `--help` for all options.
+
+Results go into a timestamped `mm-benchmark-*/` directory (gitignored):
+`report.md`, `resource_comparison.csv` (CPU, RSS and physical footprint),
+`sensor_comparison.csv` (fresh time-paired sensor differences, availability,
+MAE/RMSE/P95), `os_reference_errors.csv` (OS CPU/memory cross-checks),
+raw samples, build logs and metadata. Paired hardware sensor differences
+test agreement, not absolute calibration. Actual benchmarking is manual;
+CI runs only `--self-test` and `--check-native` (compile/link the helpers,
+without executing them).
+
 ## Notes
 
 - **macOS 26+ Menu Bar visibility:** If MiniMonitor is running but its icon is hidden, enable it under **System Settings → Menu Bar**.

@@ -26,6 +26,11 @@ jobs:
       - name: Check shell scripts
         run: bash -n build.sh tests/run_tests.sh
 
+      - name: Validate optional benchmark helpers (no measurements)
+        run: |
+          python3 tests/benchmark_minimonitor_m4.py --self-test
+          python3 tests/benchmark_minimonitor_m4.py --check-native
+
       - name: Test, build & verify app bundle
         env:
           MINIMONITOR_WERROR: "1"
