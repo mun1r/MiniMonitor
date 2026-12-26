@@ -64,7 +64,7 @@ struct AlertSample {
     var memoryPressureRawValue: Int
     /// Memory used percent for the message, when available.
     var memoryPercent: Double?
-    /// Root-volume used percent, only on ticks that refreshed it.
+    /// Startup-disk used percent, only on ticks that refreshed it.
     var diskUsedPercent: Double?
     var diskFreeGB: Double?
     /// Internal-SSD SMART, only on ticks that sampled it.
@@ -287,9 +287,9 @@ struct AlertEngine {
             requiredSamples: Self.diskRequiredSamples,
             cooldownSeconds: Self.diskCooldownSeconds,
             now: now) else { return nil }
-        var message = format("Root volume is %.0f%% full.", percent)
+        var message = format("Startup disk is %.0f%% full.", percent)
         if let freeGB = sample.diskFreeGB, freeGB.isFinite {
-            message += format(" %.1f GB free.", freeGB)
+            message += format(" %.1f GB available.", freeGB)
         }
         return AlertEvent(category: .diskFull, severity: severity,
                           message: message)

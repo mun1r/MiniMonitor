@@ -21,10 +21,10 @@ Built with Swift, AppKit and a modular C sampler. No third-party runtime depende
 | CPU | CPU Usage, history, per-core usage, load average (1, 5, and 15 min), top CPU processes and uptime |
 | Memory | Memory Pressure, Physical Memory, Memory Used, App Memory, Wired Memory, Compressed, Cached Files, Swap Used, Swap Allocated and history |
 | Network | Download and upload rates, session totals, Ethernet and Wi-Fi IPv4 addresses, and an on-demand speed test using `networkQuality` |
-| Storage | Startup/root-volume capacity and purgeable space, all physical-drive read/write activity and internal NVMe SMART data (when available) |
+| Storage | Startup disk capacity and purgeable space, all physical-drive read/write activity and internal NVMe SMART data (when available) |
 | Thermal & Power | macOS thermal state, System or SoC Power (source explicitly labeled), power history, and Power Adapter readings |
 
-CPU Usage is normalized across the whole CPU; process percentages use 100% per logical core. Load average is not a percentage. Memory values use binary units with GB/MB/KB labels; storage capacity uses decimal GB.
+CPU Usage is normalized across the whole CPU; process percentages use 100% per logical core. Load average is not a percentage. Memory values use binary units with GB/MB/KB labels; storage capacity, session totals and transfer rates use decimal units.
 
 ### Thermal state
 
@@ -54,9 +54,9 @@ cd MiniMonitor
 
 The build runs C tests (ASan/UBSan), macOS sampler smoke tests and Swift unit tests; compiles the app, ad-hoc signs and verifies a staged bundle, then replaces the local build. The default CPU target is `apple-m4`; `MINIMONITOR_MCPU=apple-m1` through `apple-m4` is available for explicit overrides.
 
-To install, quit MiniMonitor and copy `MiniMonitor.app` to **Applications** using Finder. Confirm replacement if an older copy is installed, then open the installed app. Control-click the menu bar icon to use **Open at Login**. If necessary, manage approval in **System Settings → General → Login Items & Extensions**.
+To install, quit MiniMonitor and copy `MiniMonitor.app` to **Applications** using Finder. Confirm replacement if an older copy is installed, then open the installed app. Control-click the menu bar icon to use **Open at Login**. If necessary, manage approval in **System Settings > General > Login Items & Extensions**.
 
-If the icon is hidden, check **System Settings → Menu Bar**. The contextual menu shows the version, build and source commit.
+If the icon is hidden, check **System Settings > Menu Bar**. The contextual menu shows the version, build and source commit.
 
 ## Benchmark and testing
 

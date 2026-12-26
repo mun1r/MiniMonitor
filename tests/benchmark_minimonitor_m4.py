@@ -1547,7 +1547,7 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupted)
     if platform.system() != "Darwin" or platform.machine() != "arm64":
-        raise RuntimeError("Run natively on Apple Silicon macOS, not Linux or Rosetta.")
+        raise RuntimeError("Run natively on Apple silicon macOS, not Linux or Rosetta.")
     if os.geteuid() == 0:
         raise RuntimeError("Run as normal GUI user, not root/sudo.")
     macos = capture(["sw_vers", "-productVersion"])
