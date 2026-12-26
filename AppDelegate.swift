@@ -37,6 +37,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     // button dismisses the options menu, so the popover can open as
     // soon as menu tracking ends instead of needing a second click.
     private var openPopoverAfterMenuClose = false
+    // On macOS 27 the menu bar is drawn by a system process
+    // (MenuBarAgent): a click on the status item is performed by
+    // AppKit as a synthetic press, and the real mouse-down also
+    // reaches the global event monitor. When a click on the icon
+    // dismisses the options menu, menuDidClose already handles it
+    // (open the popover, or just close the menu); the synthetic
+    // status-button action for that same physical click must not
+    // toggle a second time. Suppress it briefly, by click kind.
+    private var suppressStatusActionIsRight: Bool?
+    private var suppressStatusActionUntil: TimeInterval = 0
     private var isSleeping = false
     private let includeDiskDetail = AtomicFlag()
     private let includeCPUDetail = AtomicFlag()
@@ -109,6 +119,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
             button.setAccessibilityHelp("Opens the MiniMonitor popover. Right-click for options.")
             button.target = self
             button.action = #selector(handleStatusButtonClick(_:))
+            // Keep mouse-up only: on macOS 27 MenuBarAgent performs
+            // the click on press with a synthetic down+up pair, so
+            // adding .leftMouseDown here would fire the action twice
+            // per click. Press-to-toggle already matches system
+            // menu bar items.
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             applyMenuBarMode()
         }
@@ -527,19 +542,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
     // MARK: Event monitors (click outside / Esc closes the popover)
     //
     // The popover is .applicationDefined, so dismissal is owned here:
-    // the global monitor sees mouse-downs in other apps (never our
-    // own), the local monitor sees our own events before dispatch.
-    // Clicks inside the popover and on the status button are left
-    // alone; the status button's mouse-up action owns toggling and
-    // the options menu. Outside clicks are never consumed, so the
-    // click still reaches the app or window it was aimed at.
+    // the global monitor sees mouse-downs in other apps, the local
+    // monitor sees our own events before dispatch. Clicks inside the
+    // popover and on the status button are left alone; the status
+    // button's action owns toggling and the options menu, acting on
+    // press like system menu bar items. Outside clicks are never
+    // consumed, so the click still reaches its target.
 
     private func startEventMonitors() {
         stopEventMonitors()
         globalEventMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
         ) { [weak self] _ in
-            self?.closePopover()
+            // The status item lives in the system menu bar process,
+            // so its real mouse-down arrives here too. It is not an
+            // outside click: the status-button action owns toggling.
+            // Closing here as well made one click toggle twice.
+            guard let self, !self.pointerInStatusButton() else { return }
+            self.closePopover()
         }
         localEventMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .keyDown]
@@ -588,6 +608,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         }
         return button.convert(button.bounds, to: nil)
             .contains(event.locationInWindow)
+    }
+
+    /// Real cursor position against the status button's screen frame.
+    /// Synthetic click events on macOS 27 carry a fake centre
+    /// location, so this is the reliable "clicked the icon" test.
+    private func pointerInStatusButton() -> Bool {
+        guard let button = statusItem.button, let window = button.window
+        else { return false }
+        let frameOnScreen = window.convertToScreen(
+            button.convert(button.bounds, to: nil))
+        return frameOnScreen.contains(NSEvent.mouseLocation)
     }
 
     // MARK: Menu bar
@@ -768,8 +799,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
+        // macOS 27 performs right clicks as ordinary clicks and the
+        // synthetic event may look like a left click with empty
+        // modifiers, so also ask the real mouse/modifier state: the
+        // action runs on press, while the button is still held.
         let isRightClick = event?.type == .rightMouseUp
+            || event?.type == .rightMouseDown
+            || NSEvent.pressedMouseButtons & (1 << 1) != 0
+            || NSEvent.modifierFlags.contains(.control)
             || event?.modifierFlags.contains(.control) == true
+        if suppressStatusActionIsRight == isRightClick,
+           ProcessInfo.processInfo.systemUptime
+               < suppressStatusActionUntil {
+            suppressStatusActionIsRight = nil
+            return
+        }
+        suppressStatusActionIsRight = nil
         if isRightClick {
             closePopover()
             showOptionsMenu(from: sender)
@@ -845,17 +890,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate,
         let rightMouseDown = pressed & 2 != 0
             || currentType == .rightMouseDown
             || currentType == .rightMouseUp
-        var pointerInStatusButton = false
-        if let button = statusItem.button, let window = button.window {
-            let frameOnScreen = window.convertToScreen(
-                button.convert(button.bounds, to: nil))
-            pointerInStatusButton = frameOnScreen
-                .contains(NSEvent.mouseLocation)
+        let controlDown = NSEvent.modifierFlags.contains(.control)
+        let pointerInStatusButton = pointerInStatusButton()
+        if pointerInStatusButton, leftMouseDown || rightMouseDown {
+            // This physical click dismissed the menu and is handled
+            // here; swallow the synthetic status-button action for
+            // the same click so it does not toggle a second time.
+            suppressStatusActionIsRight = rightMouseDown || controlDown
+            suppressStatusActionUntil =
+                ProcessInfo.processInfo.systemUptime + 0.4
         }
         openPopoverAfterMenuClose = shouldOpenPopoverAfterMenuClose(
             leftMouseDown: leftMouseDown,
             rightMouseDown: rightMouseDown,
-            controlDown: NSEvent.modifierFlags.contains(.control),
+            controlDown: controlDown,
             pointerInStatusButton: pointerInStatusButton)
         if openPopoverAfterMenuClose {
             // showOptionsMenu also checks this flag right after

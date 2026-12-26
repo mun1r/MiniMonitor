@@ -15,7 +15,13 @@
   the close animation is queued rather than eaten, and a plain left click
   on the icon that dismisses the options menu switches straight to the
   popover. Right-clicking the icon again, Control-click, Esc, outside
-  clicks, and menu item selection still only close the menu.
+  clicks, and menu item selection still only close the menu. The icon
+  click itself now behaves like a system menu bar item on macOS 27:
+  one press toggles once, the global outside-click monitor ignores the
+  icon (its real mouse-down arrives there because the menu bar is a
+  system process), right clicks are detected from the real pressed-
+  button state, and the synthetic action for a click that dismissed
+  the menu is swallowed so it cannot toggle a second time.
 
 - Redesign MiniMonitor around "Minimalist Menu Bar, Detailed Popover":
   - Replace the menu bar readout with an **Icon-Only Menu Bar** tinted
