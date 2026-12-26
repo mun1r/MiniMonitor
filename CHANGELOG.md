@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add an MIT `LICENSE` (Copyright (c) 2026 mun1r) and a `NOTICE` file
+  carrying the macmon CLPC protocol-facts attribution.
 - Consistency fixes: session byte totals now use decimal (1000-based)
   units throughout, matching Apple's file-size convention and the
   decimal GB already used for storage capacity, with promotion at each

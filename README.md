@@ -77,3 +77,8 @@ For CPU/Memory detail, load profiles, Alerts verification, raw output files, and
 - [Architecture and implementation notes](REWRITE.md) — sampler lifecycle, sources and metric definitions.
 - [Changelog](CHANGELOG.md) — release history.
 - Apple references: [Activity Monitor CPU](https://support.apple.com/guide/activity-monitor/view-cpu-activity-actmntr43452/mac), [Activity Monitor Memory](https://support.apple.com/guide/activity-monitor/actmntr1004/mac), [Login Items & Extensions](https://support.apple.com/guide/mac-help/mtusr003/mac).
+
+## License
+
+MiniMonitor is released under the [MIT License](LICENSE). Third-party
+attributions are listed in [NOTICE](NOTICE).
