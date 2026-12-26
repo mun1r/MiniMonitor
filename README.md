@@ -49,19 +49,54 @@ python3 tests/benchmark_minimonitor_m4.py --seconds 120 --rounds 2 \
   --modes compact,detailed,open,alerts --sensor-seconds 180 --load-workers 2
 ```
 
-Open and Alerts modes are interactive; authorize notifications first for
-Alerts and verify its checkmark. Use a longer measurement (e.g. `--seconds 360`)
-for Alerts to include the ~5-minute SMART cadence. CPU load workers run only
-during the optional sensor-load phase. See `--help` for all options.
+### High-load sensor and UI checks
+
+Run the four sensor phases (idle, CPU-only, native Metal GPU-only, mixed) on
+a Mac mini M4. Eight CPU workers leave some scheduling headroom on the
+10-core M4; actual load is recorded rather than assumed. The Metal workload
+uses a bounded compute dispatch and a 16 MiB GPU buffer. No sudo, external
+benchmarks, disk filling, or deliberate thermal/memory-pressure triggers.
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --sensor-only \
+  --sensor-seconds 180 --warmup 30 --cooldown 20 --load-workers 8 --gpu-load
+```
+
+For interactive popover and alerts resource measurements under combined
+CPU/GPU load (two paired rounds; about 35–40 minutes plus builds/prompts):
+
+```sh
+python3 tests/benchmark_minimonitor_m4.py --modes open,alerts \
+  --resource-loads mixed --load-workers 8 --gpu-load --sensor-seconds 0 \
+  --seconds 90 --alerts-seconds 360 --warmup 30 --cooldown 20 --rounds 2
+```
+
+Open and Alerts modes are interactive. For Open, open the Overview within
+the on-screen countdown and leave it open until the run ends. For Alerts,
+authorize notifications first, verify the Alerts checkmark and keep the
+popover closed. Confirm the intended mode after each run, and record any
+observed notifications. Unconfirmed A/B pairs are excluded from the UI
+comparison. A 360 s alert run covers the approximately five-minute SMART
+cadence. No notification during ordinary load is not an alert failure.
+Actual notifications require the relevant sustained condition/change;
+existing Swift tests cover deterministic alert logic. Do not deliberately
+overheat the Mac or fill its disk to provoke them. Ctrl-C stops the script's
+workloads and removes its worktrees; workloads also have a parent/deadline
+watchdog. See `--help` for options.
 
 Results go into a timestamped `mm-benchmark-*/` directory (gitignored):
 `report.md`, `resource_comparison.csv` (CPU, RSS and physical footprint),
 `sensor_comparison.csv` (fresh time-paired sensor differences, availability,
-MAE/RMSE/P95), `os_reference_errors.csv` (OS CPU/memory cross-checks),
-raw samples, build logs and metadata. Paired hardware sensor differences
-test agreement, not absolute calibration. Actual benchmarking is manual;
-CI runs only `--self-test` and `--check-native` (compile/link the helpers,
-without executing them).
+MAE/RMSE/P95), `os_reference_errors.csv` (separate OS CPU/memory/GPU reads),
+`load_summary.csv` (observed CPU/GPU levels), `gpu_workload_windows.csv`
+(Metal GPU-command duty), `resource_runs.csv` (UI confirmations,
+notifications and observed host CPU), raw samples, build logs and metadata.
+The driver GPU counter and before/after hardware sensor differences test
+agreement, not absolute calibration; Metal command time is not device
+utilization. Sensor probes are separate from the actual UI process; UI
+observations are manual. Actual hardware benchmarking is manual; CI runs
+the synthetic Python tests and compiles/links the native helpers, but does not
+start the GPU workload, sensor probes or UI benchmark.
 
 ## Notes
 
