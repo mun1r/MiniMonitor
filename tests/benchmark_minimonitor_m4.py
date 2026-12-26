@@ -8,6 +8,10 @@ Uses temporary detached git worktrees. No sudo, installs, script-written
 preferences, checkout of your current branch, or killing other applications.
 Optional alerts mode requires pre-authorized notifications and manual verification.
 Resource and paired sensor phases are separate.
+CPU counters are converted from Mach ticks to nanoseconds; metadata records
+the timebase. Older results without cpu_timebase mislabeled raw ticks as ns:
+multiply absolute CPU percentages by the measured numer/denom on that Mac.
+Relative CPU reductions on the same machine are unaffected.
 """
 import argparse
 import csv
@@ -32,21 +36,56 @@ SOURCES = ("SystemMonitor.c", "MonitorThermal.c", "MonitorPower.c",
 MIB = 1024 * 1024
 RESOURCE_C = r"""
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <sys/resource.h>
 #include <stdint.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+// XNU task CPU counters use Mach absolute time units, not nanoseconds.
+// Widen before the addition and multiplication to prevent overflow.
+static int ticks_to_ns(uint64_t user, uint64_t system, uint32_t numer,
+                       uint32_t denom, uint64_t *ns) {
+    if (!numer || !denom) return 0;
+    __uint128_t value = ((__uint128_t)user + system) * numer / denom;
+    if (value > UINT64_MAX) return 0;
+    *ns = (uint64_t)value;
+    return 1;
+}
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+    mach_timebase_info_data_t tb = {0};
+    if (mach_timebase_info(&tb) != 0 || !tb.numer || !tb.denom) {
+        fprintf(stderr, "mach_timebase_info failed\n"); return 1;
+    }
+    if (strcmp(argv[1], "--timebase") == 0) {
+        printf("%" PRIu32 ",%" PRIu32 "\n", tb.numer, tb.denom);
+        return 0;
+    }
+    if (strcmp(argv[1], "--self-test") == 0) {
+        uint64_t ns = 0;
+        if (!ticks_to_ns(20000000, 4000000, 125, 3, &ns) || ns != 1000000000 ||
+            !ticks_to_ns(20, 4, 1, 1, &ns) || ns != 24 ||
+            !ticks_to_ns(10, 0, 125, 3, &ns) || ns != 416 ||
+            ticks_to_ns(1, 1, 1, 0, &ns) ||
+            ticks_to_ns(1, 1, 0, 1, &ns) ||
+            ticks_to_ns(UINT64_MAX, 1, 1, 1, &ns)) {
+            fprintf(stderr, "CPU time conversion self-test failed\n"); return 1;
+        }
+        puts("PASS: Mach CPU time conversion");
+        return 0;
+    }
     struct rusage_info_v2 r;
     memset(&r, 0, sizeof(r));
     if (proc_pid_rusage(atoi(argv[1]), RUSAGE_INFO_V2, (rusage_info_t *)&r) != 0) {
         perror("proc_pid_rusage"); return 1;
     }
-    printf("%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
-           (uint64_t)(r.ri_user_time + r.ri_system_time),
+    uint64_t cpu_ns;
+    if (!ticks_to_ns(r.ri_user_time, r.ri_system_time, tb.numer, tb.denom, &cpu_ns)) {
+        fprintf(stderr, "Invalid process CPU time\n"); return 1;
+    }
+    printf("%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n", cpu_ns,
            (uint64_t)r.ri_resident_size, (uint64_t)r.ri_phys_footprint);
     return 0;
 }
@@ -293,6 +332,7 @@ def compile_helpers(work, trees, out, include_sensors):
            "-Wall", "-Wextra", "-mmacosx-version-min=27.0"]
     with (out / "helper-build.log").open("w") as log:
         call(cmd + [resource, "-o", work / "process_usage"], stdout=log, stderr=subprocess.STDOUT)
+        call([work / "process_usage", "--self-test"], stdout=log, stderr=subprocess.STDOUT)
         if not include_sensors:
             return
         source = work / "sensor_probe.c"
@@ -583,7 +623,7 @@ def report(out, meta, runs, rows):
              f"- Hardware: {meta['chip']} | {meta['macos']}",
              f"- Resource: {meta['options']['seconds']}s / run, {meta['options']['rounds']} rounds per mode.",
              "- Popover closed and Alerts disabled for compact/detailed. Optional alerts mode requires user confirmation that Alerts is checked; open mode requires manual interaction. UI states are not automatically verified.",
-             "- CPU % uses cumulative process CPU time: 100% = one logical core. Positive reduction is improvement.",
+             "- CPU % uses cumulative process CPU time converted from Mach ticks to nanoseconds: 100% = one logical core. Positive reduction is improvement.",
              "- RAM is process RSS and physical footprint in MiB. Footprint is generally more informative on macOS.",
              "", "## Process resource comparison (median of runs)", "",
              "| Mode | Metric | Before | After | Reduction % |",
@@ -722,7 +762,7 @@ def check_native(repo_path):
             if log.exists():
                 print(log.read_text(), file=sys.stderr)
             raise
-    print("PASS: native process-usage and sensor helpers compiled and linked (no hardware sampling).")
+    print("PASS: native helpers compiled and linked; CPU time conversion tested (no sensor sampling).")
 
 
 def main():
@@ -779,6 +819,11 @@ def main():
                 with (out / ("build-"+version+".log")).open("w") as log:
                     call(["bash","build.sh"], cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT)
             compile_helpers(work, trees, out, bool(args.sensor_seconds))
+            numer, denom = map(int, capture([work / "process_usage", "--timebase"]).split(","))
+            if numer <= 0 or denom <= 0:
+                raise RuntimeError("Invalid Mach timebase")
+            meta["cpu_timebase"] = {"numer": numer, "denom": denom, "counter_unit": "nanoseconds"}
+            (out/"metadata.json").write_text(json.dumps(meta,indent=2)+"\n")
             for mode in args.modes:
                 for round_no in range(1,args.rounds+1):
                     order = ("before","after") if round_no%2 else ("after","before")
